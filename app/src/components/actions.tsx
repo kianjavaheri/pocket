@@ -1,0 +1,261 @@
+import type { Track } from '@shared/types';
+import * as Clipboard from 'expo-clipboard';
+import { router } from 'expo-router';
+import {
+  CloudOff,
+  CloudDownload,
+  ImageIcon,
+  Link2,
+  Pencil,
+  Play,
+  Tag as TagIcon,
+  Trash2,
+  Upload,
+  Check,
+  Plus,
+} from 'lucide-react-native';
+import { Platform, ScrollView, Share as RNShare, View } from 'react-native';
+
+import { api, ApiError } from '@/lib/api';
+import { pickAudio, pickImage } from '@/lib/pick';
+import { useDownloads } from '@/stores/downloads';
+import { useLibrary } from '@/stores/library';
+import { usePlayer } from '@/stores/player';
+import { type SheetAction, ui, useUi } from '@/stores/ui';
+import { useUploads } from '@/stores/uploads';
+import { colors, tints } from '@/theme';
+import { Text, Touchable } from './primitives';
+import { closeTrackSheetIfOpen } from './TrackSheet';
+
+const web = Platform.OS === 'web';
+const ic = { size: 20, color: colors.text, strokeWidth: 1.6 };
+const icDanger = { ...ic, color: colors.danger };
+
+const report = (e: unknown) => ui.toast(e instanceof ApiError ? e.message : 'Something went wrong.');
+
+export async function shareLink(id: string, title: string) {
+  try {
+    const share = await api.createShare(id);
+    if (Platform.OS === 'web') {
+      await Clipboard.setStringAsync(share.url);
+      ui.toast('Share link copied');
+    } else {
+      await RNShare.share({ url: share.url, message: Platform.OS === 'ios' ? undefined : share.url, title });
+    }
+  } catch (e) {
+    report(e);
+  }
+}
+
+export function openTrackActions(track: Track, opts: { withPlay?: boolean; extra?: SheetAction[] } = {}) {
+  const dl = useDownloads.getState();
+  const mode = dl.modeFor(track);
+  const actions: SheetAction[] = [];
+
+  if (opts.withPlay) {
+    actions.push({ label: 'Play', icon: <Play {...ic} />, onPress: () => void usePlayer.getState().playTracks([track.id]) });
+  }
+  if (opts.extra) actions.push(...opts.extra);
+  if (dl.supported) {
+    const vid = track.currentVersion?.id;
+    const downloaded = vid ? !!dl.files[vid] : false;
+    const downloading = vid ? dl.progress[vid] !== undefined || (mode === 'offline' && !dl.failed[vid]) : false;
+    actions.push(
+      downloaded
+        ? { label: 'Remove download', icon: <CloudOff {...ic} />, onPress: () => dl.setMode(track.id, 'cloud') }
+        : downloading
+          ? { label: 'Cancel download', icon: <CloudOff {...ic} />, onPress: () => dl.setMode(track.id, 'cloud') }
+          : { label: 'Download', icon: <CloudDownload {...ic} />, onPress: () => dl.setMode(track.id, 'offline') },
+    );
+  }
+  actions.push(
+    { label: 'Tags', icon: <TagIcon {...ic} />, onPress: () => openTagPicker(track), separatorBefore: actions.length > 0 },
+    { label: 'Upload new version', icon: <Upload {...ic} />, onPress: () => uploadNewVersion(track) },
+    { label: 'Copy share link', icon: <Link2 {...ic} />, onPress: () => shareLink(track.id, track.title) },
+    { label: 'Rename', icon: <Pencil {...ic} />, onPress: () => renameTrack(track), separatorBefore: true },
+    { label: track.coverUrl ? 'Change cover' : 'Add cover', icon: <ImageIcon {...ic} />, onPress: () => changeCover(track) },
+    { label: 'Delete', icon: <Trash2 {...icDanger} />, destructive: true, onPress: () => deleteTrack(track), separatorBefore: true },
+  );
+  if (Platform.OS !== 'web') actions[actions.findIndex((a) => a.label === 'Copy share link')]!.label = 'Share link';
+  ui.actions({ title: track.title, subtitle: track.versionCount > 1 ? `${track.versionCount} versions` : undefined, actions });
+}
+
+export async function uploadNewVersion(track: Track) {
+  const sources = await pickAudio(false);
+  if (!sources.length) return;
+  useUploads.getState().enqueue(sources, { trackId: track.id });
+}
+
+async function renameTrack(track: Track) {
+  const title = await ui.prompt({ title: 'Rename track', initial: track.title, confirmLabel: 'Save' });
+  if (!title || title === track.title) return;
+  try {
+    useLibrary.getState().upsertTrack(await api.updateTrack(track.id, { title }));
+  } catch (e) {
+    report(e);
+  }
+}
+
+async function changeCover(track: Track) {
+  if (track.coverUrl) {
+    ui.actions({
+      title: 'Cover',
+      actions: [
+        { label: 'Choose image', icon: <ImageIcon {...ic} />, onPress: () => void uploadCover(track) },
+        {
+          label: 'Use monogram',
+          icon: <Trash2 {...icDanger} />,
+          destructive: true,
+          onPress: () => void api.removeCover(track.id).then(useLibrary.getState().upsertTrack, report),
+        },
+      ],
+    });
+  } else await uploadCover(track);
+}
+
+async function uploadCover(track: Track) {
+  const img = await pickImage();
+  if (!img) return;
+  try {
+    useLibrary.getState().upsertTrack(await api.uploadCover(track.id, img.body, img.type));
+  } catch (e) {
+    report(e);
+  }
+}
+
+async function deleteTrack(track: Track) {
+  const ok = await ui.confirm({
+    title: `Delete “${track.title}”?`,
+    message: `This removes ${track.versionCount > 1 ? `all ${track.versionCount} versions` : 'the file'} from every device. This can't be undone.`,
+    confirmLabel: 'Delete',
+    destructive: true,
+  });
+  if (!ok) return;
+  try {
+    await api.deleteTrack(track.id);
+    const player = usePlayer.getState();
+    if (player.queue[player.index]?.trackId === track.id) player.stop();
+    useLibrary.getState().removeTrack(track.id);
+    useDownloads.getState().sync();
+    if (closeTrackSheetIfOpen(track.id)) {
+      // Closed interactive iOS Track sheet.
+    } else if (useUi.getState().path === `/track/${track.id}`) {
+      if (Platform.OS === 'web') router.replace('/');
+      else if (router.canGoBack()) router.back();
+    }
+  } catch (e) {
+    report(e);
+  }
+}
+
+// ---------------------------------------------------------------- tags
+
+export function openTagPicker(track: Track) {
+  ui.custom({ title: 'Tags', render: () => <TagPicker trackId={track.id} /> });
+}
+
+function TagPicker({ trackId }: { trackId: string }) {
+  const tags = useLibrary((s) => s.tags);
+  const track = useLibrary((s) => s.tracks.find((t) => t.id === trackId));
+  if (!track) return null;
+  const toggle = async (tagId: string) => {
+    const has = track.tagIds.includes(tagId);
+    const tagIds = has ? track.tagIds.filter((t) => t !== tagId) : [...track.tagIds, tagId];
+    useLibrary.getState().upsertTrack({ ...track, tagIds });
+    try {
+      useLibrary.getState().upsertTrack(await api.updateTrack(track.id, { tagIds }));
+    } catch (e) {
+      useLibrary.getState().upsertTrack(track);
+      report(e);
+    }
+  };
+  const create = async () => {
+    const name = await ui.prompt({ title: 'New tag', placeholder: 'e.g. Jazz, Chill, Needs mix', confirmLabel: 'Create' });
+    if (!name) return;
+    try {
+      const tag = await api.createTag(name, tints[tags.length % tints.length]!);
+      useLibrary.getState().upsertTag(tag);
+      const latest = useLibrary.getState().tracks.find((t) => t.id === trackId)!;
+      useLibrary.getState().upsertTrack(await api.updateTrack(trackId, { tagIds: [...latest.tagIds, tag.id] }));
+    } catch (e) {
+      report(e);
+    }
+  };
+  return (
+    <ScrollView style={{ maxHeight: 420 }}>
+      <Row label="New tag" icon={<Plus {...ic} />} onPress={create} />
+      {tags.map((t) => (
+        <Row
+          key={t.id}
+          label={t.name}
+          icon={<View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: t.color, margin: 5 }} />}
+          checked={track.tagIds.includes(t.id)}
+          onPress={() => toggle(t.id)}
+        />
+      ))}
+    </ScrollView>
+  );
+}
+
+export function openTagActions(tagId: string) {
+  const tag = useLibrary.getState().tags.find((t) => t.id === tagId);
+  if (tag) ui.custom({ title: tag.name, render: () => <TagEditor tagId={tagId} /> });
+}
+
+function TagEditor({ tagId }: { tagId: string }) {
+  const tag = useLibrary((s) => s.tags.find((t) => t.id === tagId));
+  if (!tag) return null;
+  const setColor = (color: string) => {
+    useLibrary.getState().upsertTag({ ...tag, color });
+    api.updateTag(tag.id, { color }).then(useLibrary.getState().upsertTag, report);
+  };
+  return (
+    <View>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: web ? 8 : 14, paddingVertical: web ? 8 : 14, paddingHorizontal: web ? 4 : 0 }}>
+        {tints.map((c) => (
+          <Touchable key={c} onPress={() => setColor(c)} haptics accessibilityLabel={`Color ${c}`}>
+            <View
+              style={{
+                width: web ? 20 : 30,
+                height: web ? 20 : 30,
+                borderRadius: 15,
+                backgroundColor: c,
+                borderWidth: 2,
+                borderColor: c === tag.color ? colors.text : 'transparent',
+              }}
+            />
+          </Touchable>
+        ))}
+      </View>
+      <Row
+        label="Rename"
+        icon={<Pencil {...ic} />}
+        onPress={async () => {
+          const name = await ui.prompt({ title: 'Rename tag', initial: tag.name, confirmLabel: 'Save' });
+          if (name && name !== tag.name) api.updateTag(tag.id, { name }).then(useLibrary.getState().upsertTag, report);
+        }}
+      />
+      <Row
+        label="Delete tag"
+        icon={<Trash2 {...icDanger} />}
+        onPress={async () => {
+          if (!(await ui.confirm({ title: `Delete tag “${tag.name}”?`, message: 'Tracks keep playing; only the label is removed.', confirmLabel: 'Delete', destructive: true }))) return;
+          api.deleteTag(tag.id).then(() => useLibrary.getState().removeTag(tag.id), report);
+        }}
+      />
+    </View>
+  );
+}
+
+function Row({ label, sub, icon, checked, onPress }: { label: string; sub?: string; icon?: React.ReactNode; checked?: boolean; onPress: () => void }) {
+  return (
+    <Touchable onPress={onPress} haptics style={{ flexDirection: 'row', alignItems: 'center', gap: web ? 9 : 14, paddingVertical: web ? 6 : 12, paddingHorizontal: web ? 4 : 0 }}>
+      {icon ? <View style={web ? { transform: [{ scale: 0.8 }] } : undefined}>{icon}</View> : <View style={{ width: 20 }} />}
+      <View style={{ flex: 1 }}>
+        <Text variant={web ? 'body' : 'label'}>{label}</Text>
+        {sub ? <Text variant="caption" style={{ fontSize: 13 }}>{sub}</Text> : null}
+      </View>
+      {checked ? <Check size={web ? 15 : 20} color={colors.text} strokeWidth={2} /> : null}
+    </Touchable>
+  );
+}

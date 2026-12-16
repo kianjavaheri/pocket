@@ -1,0 +1,67 @@
+import type { AuthResponse, User } from '@shared/types';
+import { Platform } from 'react-native';
+import { create } from 'zustand';
+
+import { api, setAuthToken, setUnauthorizedHandler } from '@/lib/api';
+import { isDesktop } from '@/lib/desktop';
+import { kv, secure } from '@/lib/storage';
+
+const TOKEN_KEY = 'pocket.token';
+const USER_KEY = 'pocket.user';
+
+interface AuthState {
+  status: 'loading' | 'signedOut' | 'signedIn';
+  user: User | null;
+  init(): Promise<void>;
+  signedIn(res: AuthResponse): Promise<void>;
+  setUser(user: User): void;
+  signOut(): Promise<void>;
+}
+
+export const deviceName = () => (isDesktop ? 'Desktop' : Platform.OS === 'web' ? 'Web' : Platform.OS === 'ios' ? 'iPhone' : Platform.OS);
+
+export const useAuth = create<AuthState>((set, get) => ({
+  status: 'loading',
+  user: null,
+
+  async init() {
+    const [token, user] = await Promise.all([secure.get(TOKEN_KEY), kv.get<User>(USER_KEY)]);
+    if (!token || !user) {
+      set({ status: 'signedOut' });
+      return;
+    }
+    // Optimistically signed in so the cached library + offline files work without network.
+    setAuthToken(token);
+    set({ status: 'signedIn', user });
+    api
+      .me()
+      .then((fresh) => {
+        set({ user: fresh });
+        kv.set(USER_KEY, fresh);
+      })
+      .catch(() => {});
+  },
+
+  async signedIn({ token, user }) {
+    setAuthToken(token);
+    await Promise.all([secure.set(TOKEN_KEY, token), kv.set(USER_KEY, user)]);
+    set({ status: 'signedIn', user });
+  },
+
+  setUser(user) {
+    set({ user });
+    kv.set(USER_KEY, user);
+  },
+
+  async signOut() {
+    if (get().status === 'signedIn') await api.logout().catch(() => {});
+    setAuthToken(null);
+    await Promise.all([secure.remove(TOKEN_KEY), kv.remove(USER_KEY)]);
+    set({ status: 'signedOut', user: null });
+  },
+}));
+
+setUnauthorizedHandler(() => {
+  // Session revoked/expired server-side.
+  void useAuth.getState().signOut();
+});

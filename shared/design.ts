@@ -1,0 +1,44 @@
+// Design tokens shared by the app and server-rendered pages (share links).
+
+export const colors = {
+	bg: "#0A0A0B",
+	/** Desktop sidebar / player bar — a hair lighter than the workspace. */
+	panel: "#0F0F11",
+	surface: "#161618",
+	surfaceHigh: "#1F1F22",
+	hover: "#1A1A1D",
+	border: "#222226",
+	text: "#F4F2EC",
+	textDim: "#8E8C88",
+	textFaint: "#5C5B58",
+	accent: "#F2EFE6", // the cream "+" button
+	accentText: "#111111",
+	danger: "#F07A6E",
+} as const;
+
+/** Muted tints for monogram covers and tag dots — readable on the dark background. */
+export const tints = ["#8B7CF6", "#E879B9", "#F08A7E", "#F2B880", "#9FD8A4", "#7CC4E8", "#C3A6F2", "#E8D27C"] as const;
+
+/** Stable small hash so a title always maps to the same tint. */
+export function hashString(s: string): number {
+	let h = 2166136261;
+	for (let i = 0; i < s.length; i++) {
+		h ^= s.charCodeAt(i);
+		h = Math.imul(h, 16777619);
+	}
+	return h >>> 0;
+}
+
+export function monogram(title: string): { letter: string; tint: string } {
+	const letter = (title.match(/[\p{L}\p{N}]/u)?.[0] ?? "#").toUpperCase();
+	return { letter, tint: tints[hashString(title.toLowerCase()) % tints.length]! };
+}
+
+export function formatDuration(ms: number | null | undefined): string {
+	if (ms == null) return "";
+	const s = Math.round(ms / 1000);
+	const h = Math.floor(s / 3600);
+	const m = Math.floor((s % 3600) / 60);
+	const sec = String(s % 60).padStart(2, "0");
+	return h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
+}

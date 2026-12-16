@@ -1,0 +1,236 @@
+import { Check } from 'lucide-react-native';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
+import Animated from 'react-native-reanimated';
+
+import { type Dialog, ui, useUi } from '@/stores/ui';
+import { colors, fonts } from '@/theme';
+import { Button, Field, Text } from './primitives';
+
+/*
+ * Desktop/web dialogs: actions and custom content open as a menu at the pointer (like a native
+ * context menu); prompt/confirm open as a small centered dialog. Escape or clicking away closes.
+ */
+
+let lastPointer = { x: 0, y: 0 };
+if (typeof window !== 'undefined') {
+  const track = (e: MouseEvent) => (lastPointer = { x: e.clientX, y: e.clientY });
+  window.addEventListener('pointerdown', track, true);
+  window.addEventListener('contextmenu', track, true);
+}
+
+const MENU_W = 248;
+const popIn = {
+  animationName: { from: { opacity: 0, transform: [{ scale: 0.96 }, { translateY: -4 }] }, to: { opacity: 1, transform: [{ scale: 1 }, { translateY: 0 }] } },
+  animationDuration: '130ms',
+  animationTimingFunction: 'ease-out',
+} as const;
+const fadeIn = { animationName: { from: { opacity: 0 }, to: { opacity: 1 } }, animationDuration: '120ms' } as const;
+
+export function DialogHost(_: { scope?: string; inline?: boolean }) {
+  const dialog = useUi((s) => s.dialog);
+  const close = useUi((s) => s.close);
+
+  useEffect(() => {
+    if (!dialog) return;
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close();
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [dialog, close]);
+
+  if (!dialog) return null;
+  const centered = dialog.kind === 'prompt' || dialog.kind === 'confirm';
+
+  return (
+    <View style={styles.layer}>
+      {centered ? <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.scrim, fadeIn]} /> : null}
+      <Pressable style={StyleSheet.absoluteFill} onPress={close} accessibilityLabel="Close" />
+      {centered ? (
+        <View pointerEvents="box-none" style={styles.center}>
+          <Animated.View style={[styles.card, popIn]}>
+            {dialog.kind === 'prompt' ? <PromptBody key={dialog.title + (dialog.initial ?? '')} dialog={dialog} onCancel={close} /> : null}
+            {dialog.kind === 'confirm' ? <ConfirmBody dialog={dialog} onCancel={close} /> : null}
+          </Animated.View>
+        </View>
+      ) : (
+        <Menu key={JSON.stringify([dialog.kind, dialog.title])} dialog={dialog} />
+      )}
+    </View>
+  );
+}
+
+function Menu({ dialog }: { dialog: Extract<Dialog, { kind: 'actions' | 'custom' }> }) {
+  const { width, height } = useWindowDimensions();
+  const [anchor] = useState(lastPointer);
+  const [size, setSize] = useState<{ w: number; h: number } | null>(null);
+  const ref = useRef<React.ComponentRef<typeof View>>(null);
+
+  useLayoutEffect(() => {
+    const el = ref.current as unknown as HTMLElement | null;
+    if (el?.getBoundingClientRect) {
+      const r = el.getBoundingClientRect();
+      setSize({ w: r.width, h: r.height });
+    }
+  }, []);
+
+  // Open down-right of the pointer; flip when it would run off the window.
+  const w = size?.w ?? MENU_W;
+  const h = size?.h ?? 0;
+  const left = anchor.x + w + 8 > width ? Math.max(8, anchor.x - w) : anchor.x;
+  const top = anchor.y + h + 8 > height ? Math.max(8, anchor.y - h) : anchor.y + 2;
+
+  return (
+    <Animated.View ref={ref} style={[styles.menu, popIn, { left, top, opacity: size ? 1 : 0, maxHeight: height - 16 }]}>
+      {dialog.title ? (
+        <View style={styles.menuHeader}>
+          <Text numberOfLines={1} style={styles.menuTitle}>
+            {dialog.title}
+          </Text>
+          {dialog.kind === 'actions' && dialog.subtitle ? <Text style={styles.menuSub}>{dialog.subtitle}</Text> : null}
+        </View>
+      ) : null}
+      {dialog.kind === 'actions'
+        ? dialog.actions.map((a) => (
+            <View key={a.label}>
+              {a.separatorBefore ? <View style={styles.sep} /> : null}
+              <MenuItem
+                label={a.label}
+                icon={a.icon}
+                destructive={a.destructive}
+                selected={a.selected}
+                onPress={() => {
+                  ui.dismiss();
+                  a.onPress();
+                }}
+              />
+            </View>
+          ))
+        : <View style={{ paddingHorizontal: 6, paddingBottom: 4 }}>{dialog.render()}</View>}
+    </Animated.View>
+  );
+}
+
+function MenuItem({ label, icon, destructive, selected, onPress }: { label: string; icon?: React.ReactNode; destructive?: boolean; selected?: boolean; onPress: () => void }) {
+  return (
+    <Pressable onPress={onPress} style={({ hovered }: { hovered?: boolean }) => [styles.item, hovered && { backgroundColor: colors.surfaceHigh }]}>
+      <View style={styles.itemIcon}>{icon}</View>
+      <Text style={[styles.itemLabel, destructive && { color: colors.danger }]}>{label}</Text>
+      {selected ? <Check size={15} color={colors.text} strokeWidth={2} /> : null}
+    </Pressable>
+  );
+}
+
+function PromptBody({ dialog, onCancel }: { dialog: Extract<Dialog, { kind: 'prompt' }>; onCancel: () => void }) {
+  const [text, setText] = useState(dialog.initial ?? '');
+  const submit = () => {
+    const v = text.trim();
+    if (!v) return;
+    dialog.resolve(v);
+    ui.dismiss();
+  };
+  return (
+    <View style={{ gap: 14 }}>
+      <Text style={styles.dialogTitle}>{dialog.title}</Text>
+      <Field
+        autoFocus
+        value={text}
+        onChangeText={setText}
+        placeholder={dialog.placeholder}
+        onSubmitEditing={dialog.multiline ? undefined : submit}
+        onKeyPress={(e) => {
+          const ne = e.nativeEvent as unknown as KeyboardEvent;
+          if (dialog.multiline && ne.key === 'Enter' && (ne.metaKey || ne.ctrlKey)) submit();
+        }}
+        multiline={dialog.multiline}
+        style={[styles.field, dialog.multiline ? { height: 96, paddingTop: 10, textAlignVertical: 'top' } : null]}
+        selectTextOnFocus
+      />
+      <View style={styles.buttons}>
+        <Button size="sm" title="Cancel" variant="secondary" onPress={onCancel} />
+        <Button size="sm" title={dialog.confirmLabel ?? 'OK'} onPress={submit} disabled={!text.trim()} />
+      </View>
+    </View>
+  );
+}
+
+function ConfirmBody({ dialog, onCancel }: { dialog: Extract<Dialog, { kind: 'confirm' }>; onCancel: () => void }) {
+  return (
+    <View style={{ gap: 8 }}>
+      <Text style={styles.dialogTitle}>{dialog.title}</Text>
+      {dialog.message ? <Text style={{ fontSize: 13, lineHeight: 19, color: colors.textDim }}>{dialog.message}</Text> : null}
+      <View style={[styles.buttons, { marginTop: 10 }]}>
+        <Button size="sm" title="Cancel" variant="secondary" onPress={onCancel} />
+        <Button
+          size="sm"
+          title={dialog.confirmLabel ?? 'OK'}
+          variant={dialog.destructive ? 'danger' : 'primary'}
+          autoFocus
+          onPress={() => {
+            dialog.resolve(true);
+            ui.dismiss();
+          }}
+        />
+      </View>
+    </View>
+  );
+}
+
+export function Toast(_: { scope?: string }) {
+  const toast = useUi((s) => s.toast);
+  if (!toast) return null;
+  return (
+    <View pointerEvents="none" style={styles.toastWrap}>
+      <Animated.View key={toast.id} style={[styles.toast, popIn]}>
+        <Text style={{ fontFamily: fonts.medium, fontSize: 13, color: colors.text }}>{toast.message}</Text>
+      </Animated.View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  layer: { position: 'fixed' as 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 1000 },
+  scrim: { backgroundColor: 'rgba(0,0,0,0.5)' },
+  center: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', padding: 24 },
+  card: {
+    width: '100%',
+    maxWidth: 380,
+    backgroundColor: colors.surface,
+    borderRadius: 12,
+    padding: 18,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: '#2E2E33',
+    boxShadow: '0 24px 64px rgba(0,0,0,0.6)',
+  },
+  dialogTitle: { fontFamily: fonts.semibold, fontSize: 15, color: colors.text, letterSpacing: -0.2 },
+  field: { height: 38, fontSize: 14, borderRadius: 8, paddingHorizontal: 12 },
+  buttons: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8 },
+  menu: {
+    position: 'absolute',
+    width: MENU_W,
+    backgroundColor: '#18181B',
+    borderRadius: 10,
+    paddingVertical: 5,
+    paddingHorizontal: 5,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: '#303036',
+    boxShadow: '0 12px 40px rgba(0,0,0,0.55)',
+    overflow: 'scroll' as 'hidden',
+  },
+  menuHeader: { paddingHorizontal: 9, paddingTop: 5, paddingBottom: 6 },
+  menuTitle: { fontFamily: fonts.semibold, fontSize: 12, color: colors.textDim },
+  menuSub: { fontSize: 11, color: colors.textFaint, marginTop: 1 },
+  sep: { height: StyleSheet.hairlineWidth, backgroundColor: '#303036', marginVertical: 4, marginHorizontal: 4 },
+  item: { flexDirection: 'row', alignItems: 'center', gap: 9, height: 30, paddingHorizontal: 8, borderRadius: 6, cursor: 'default' as 'auto' },
+  itemIcon: { width: 16, alignItems: 'center', transform: [{ scale: 0.8 }] },
+  itemLabel: { flex: 1, fontFamily: fonts.regular, fontSize: 13, color: colors.text },
+  toastWrap: { position: 'fixed' as 'absolute', left: 0, right: 0, bottom: 96, alignItems: 'center', zIndex: 1100 },
+  toast: {
+    backgroundColor: '#1D1D21',
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: '#34343A',
+    boxShadow: '0 8px 28px rgba(0,0,0,0.5)',
+  },
+});

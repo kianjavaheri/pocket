@@ -1,1 +1,108 @@
-# pocket
+# Pocket
+
+Drop a bounce on your computer, hear it on your phone. A personal audio locker for producers:
+upload exports from anywhere, stream or keep them offline on every device, with versions,
+tags, timestamped notes and share links.
+
+**UI by platform.** iPhone: floating Liquid Glass tab bar (Library, Profile, detached “+” import)
+built on expo-router's headless tabs + expo-glass-effect, now-playing capsule above it; track view
+opens as a sheet. Desktop/web: collapsible sidebar track list, tabbed workspace (one track per
+tab), transport + volume bar along the bottom, context menus on right-click.
+Shortcuts: Space play/pause, ⌘F search, ⌘O import, ⌘T new tab, ⌘⇧[ / ⌘⇧] or ⌃Tab switch tabs,
+⌘\ toggle sidebar, ⌘, settings, ⌘+ / ⌘− / ⌘0 zoom (desktop app), ⌘←/→ previous/next.
+Click a track to open it in the current tab, ⌘-click or middle-click for a new tab.
+
+Routes live in `app/src/app/(app)/`: `_layout.tsx` (iPhone stack) vs `_layout.web.tsx`
+(desktop shell); `(tabs)/_layout.tsx` (glass tab bar) vs `(tabs)/_layout.web.tsx` (plain slot).
+
+(The API still has `/api/packs` routes and tables from the first version; the apps no longer use them.)
+
+Live: https://pocket.kianjavaheri911.workers.dev (web app + API on one Worker)
+
+## Layout
+
+```
+api/      Cloudflare Worker (Hono) — REST API, media streaming, share pages; also serves the web app
+  migrations/   D1 schema
+  scripts/      smoke.mjs (end-to-end API test)
+app/      Expo (React Native) app — iOS + web from one codebase
+  src/app/      screens (expo-router)
+  src/stores/   zustand stores: auth, library, downloads (offline), uploads, player, ui
+  src/lib/      API client, platform-specific upload/offline helpers (*.web.ts = browser variant)
+shared/   Dependency-free TS shared by api/ and app/: wire types, design tokens, title→version matching
+```
+
+## How it works
+
+- **Storage**: audio + covers in R2 (`pocket-audio`), metadata in D1 (`pocket-db`). Every upload
+  gets a fresh immutable R2 key, so media responses are cached aggressively.
+- **Uploads**: R2 multipart through the Worker binding in 16 MiB parts (3 in parallel, retried),
+  so multi-GB WAVs work and no S3 keys are needed. Web/desktop decode the file locally for the
+  duration + a 200-point waveform.
+- **Versions**: an upload whose title normalizes to an existing track's (`Song v2.wav`,
+  `song (1).wav`) becomes the next version. Switching versions on the track screen keeps the
+  playhead for A/B comparisons.
+- **Streaming**: signed, expiring URLs (`/api/media/...?exp&sig`) with HTTP Range support.
+- **Offline (iOS)**: every track auto-downloads to the device unless set to “Keep in cloud
+  only” (per track, per device). Playback prefers the local file.
+- **Auth**: email/password (PBKDF2) and Sign in with Apple; opaque bearer session tokens
+  (hashed in D1, 180-day sliding expiry).
+- **Share links**: `/s/<token>` is a standalone player page; links can be revoked.
+
+## Develop
+
+```sh
+# API (http://localhost:8788)
+cd api
+cf d1 migrations apply 71fe079c-8020-4bf8-b58d-569288f3c0f5 --local
+cf dev --port 8788
+node scripts/smoke.mjs                 # 48 end-to-end checks
+
+# App — web against local API
+cd app
+EXPO_PUBLIC_API_URL=http://localhost:8788 npx expo start --web
+```
+
+`api/.dev.vars` holds the local `MEDIA_SECRET` (gitignored).
+
+## Deploy
+
+```sh
+cd app && npm run build:web        # exports app/dist (served as Worker static assets)
+cd ../api && cf deploy             # API + web app
+cf d1 migrations apply 71fe079c-8020-4bf8-b58d-569288f3c0f5   # when migrations change
+```
+
+## iOS (Xcode)
+
+```sh
+cd app
+npm run ios          # opens Xcode + starts Metro; regenerates ios/ only if native config changed
+npm run ios:clean    # force-regenerate ios/ (prebuild + pod install)
+```
+
+In Xcode pick your iPhone and hit Run (⌘R). Debug builds load JS from Metro (phone + Mac on the
+same Wi‑Fi), so after the first install **JS changes need no rebuild** — save and the app
+fast-refreshes. Only native changes (app.json, adding a native module) need a rebuild, and
+`npm run ios` detects those itself (it hashes app.json + dependency versions into
+`ios/.pocket-native-hash`). Regenerating `ios/` rewrites the Xcode project and forces a slow full
+build, which is why it's skipped otherwise. Don't run two Xcode builds of the same project at
+once (that's the "database is locked / not attached" error). For a build that works away from
+your Mac, set *Product → Scheme → Edit Scheme → Run → Build Configuration* to **Release**.
+
+`ios/` is generated (gitignored) — change native settings in `app/app.json`. Signing uses team
+`78842M9R35`, bundle ID `com.kianjavaheri.pocket`.
+
+## Desktop (macOS / Windows)
+
+Tauri shell around the web build (overlay title bar — no visible title bar, traffic lights sit in
+the sidebar), plus an **export-folder watcher**: sidebar → “Watch export folder…” (or Profile →
+Export folder) → pick FL Studio's render folder; new/re-rendered audio uploads automatically.
+
+```sh
+cd desktop
+npm run dev          # starts Expo web + opens the desktop window
+npm run build        # builds app/dist then bundles Pocket.app / .dmg (on Windows: .msi/.exe)
+```
+
+Windows installers must be built on Windows (or CI) — `npm run build` there produces them.

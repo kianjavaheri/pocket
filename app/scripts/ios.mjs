@@ -1,0 +1,81 @@
+#!/usr/bin/env node
+// `npm run ios` — open the iOS project in Xcode, fast.
+//
+// Regenerating ios/ (expo prebuild + pod install) rewrites the Xcode project, which throws away
+// Xcode's incremental build cache and forces a multi-minute full rebuild. So we only regenerate
+// when something native actually changed (app.json, app icon/splash, config plugins, local native modules, native dependencies), then open Xcode and
+// make sure Metro is running for Debug builds. JS-only changes never need a rebuild: save the
+// file and the app on your phone fast-refreshes.
+//
+//   npm run ios           regenerate only if needed, open Xcode, start Metro
+//   npm run ios -- --force  always regenerate ios/ first (after native config changes it can't see)
+
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+
+const root = path.resolve(import.meta.dirname, '..');
+const iosDir = path.join(root, 'ios');
+const stamp = path.join(iosDir, '.pocket-native-hash');
+const force = process.argv.includes('--force');
+
+function nativeHash() {
+  const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const lock = JSON.parse(readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
+  // Installed versions of every direct dependency (JS-only bumps also count; cheap and safe).
+  const versions = Object.keys(pkg.dependencies ?? {})
+    .sort()
+    .map((name) => `${name}@${lock.packages?.[`node_modules/${name}`]?.version ?? '?'}`);
+  const h = createHash('sha256').update(readFileSync(path.join(root, 'app.json'))).update(versions.join('\n'));
+  // App icon / splash images are baked into the native project too.
+  for (const f of readdirSync(path.join(root, 'assets/images')).sort()) h.update(readFileSync(path.join(root, 'assets/images', f)));
+  // Local config plugins and native modules change the native project too.
+  for (const dir of ['plugins', 'modules']) {
+    const base = path.join(root, dir);
+    if (!existsSync(base)) continue;
+    for (const f of readdirSync(base, { recursive: true }).map(String).sort()) {
+      const full = path.join(base, f);
+      if (statSync(full).isFile()) h.update(f).update(readFileSync(full));
+    }
+  }
+  return h.digest('hex');
+}
+
+function findPod() {
+  for (const p of ['pod', '/opt/homebrew/bin/pod', '/usr/local/bin/pod']) {
+    if (spawnSync(p, ['--version'], { stdio: 'ignore' }).status === 0) return p;
+  }
+  console.error('\nCocoaPods not found. Install it once with:  brew install cocoapods\n');
+  process.exit(1);
+}
+
+const run = (cmd, args, cwd = root) => execFileSync(cmd, args, { cwd, stdio: 'inherit' });
+
+const hash = nativeHash();
+const upToDate = !force && existsSync(path.join(iosDir, 'Pods')) && existsSync(stamp) && readFileSync(stamp, 'utf8') === hash;
+
+if (upToDate) {
+  console.log('› Native project is up to date — skipping prebuild and pod install.');
+} else {
+  console.log('› Native config changed — regenerating ios/ (one-time full Xcode build next).');
+  // --no-install: run CocoaPods ourselves so Expo never tries to (re)install it.
+  run('npx', ['expo', 'prebuild', '-p', 'ios', '--no-install']);
+  run(findPod(), ['install'], iosDir);
+  writeFileSync(stamp, hash);
+}
+
+run('xed', [iosDir]);
+
+// Debug builds load JS from Metro; start it unless it's already running.
+const metroUp = await new Promise((resolve) => {
+  const s = net.connect(8081, '127.0.0.1', () => (s.end(), resolve(true)));
+  s.on('error', () => resolve(false));
+});
+if (metroUp) {
+  console.log('› Metro is already running on :8081. Press ⌘R in Xcode.');
+} else {
+  console.log('› Starting Metro. Press ⌘R in Xcode; after that, saved changes appear on your phone instantly.\n');
+  spawn('npx', ['expo', 'start'], { cwd: root, stdio: 'inherit' }).on('exit', (code) => process.exit(code ?? 0));
+}

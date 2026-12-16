@@ -1,0 +1,161 @@
+import * as Haptics from 'expo-haptics';
+import type { ReactNode } from 'react';
+import {
+  ActivityIndicator,
+  Platform,
+  Pressable,
+  type PressableProps,
+  type StyleProp,
+  StyleSheet,
+  Text as RNText,
+  type TextProps,
+  TextInput,
+  type TextInputProps,
+  View,
+  type ViewStyle,
+} from 'react-native';
+
+import { colors, fonts } from '@/theme';
+
+export const haptic = () => {
+  if (Platform.OS === 'ios') void Haptics.selectionAsync();
+};
+
+type Variant = 'title' | 'heading' | 'body' | 'label' | 'caption' | 'eyebrow';
+
+const web = Platform.OS === 'web';
+
+// Desktop runs ~2pt tighter than iOS, like native Mac vs. iPhone type sizes.
+const variants: Record<Variant, object> = {
+  title: { fontFamily: fonts.bold, fontSize: web ? 22 : 26, letterSpacing: -0.7, color: colors.text },
+  heading: { fontFamily: fonts.semibold, fontSize: web ? 15 : 17, letterSpacing: -0.3, color: colors.text },
+  body: { fontFamily: fonts.regular, fontSize: web ? 13 : 15, color: colors.text },
+  label: { fontFamily: fonts.medium, fontSize: web ? 13 : 15, color: colors.text },
+  caption: { fontFamily: fonts.regular, fontSize: web ? 12 : 13, color: colors.textDim },
+  eyebrow: { fontFamily: fonts.semibold, fontSize: web ? 11 : 12, color: colors.textFaint },
+};
+
+export function Text({ variant = 'body', style, ...rest }: TextProps & { variant?: Variant }) {
+  return <RNText {...rest} style={[variants[variant], style]} />;
+}
+
+/** Pressable with a subtle opacity response and web hover. */
+export function Touchable({ style, children, haptics, ...rest }: PressableProps & { style?: StyleProp<ViewStyle>; haptics?: boolean }) {
+  return (
+    <Pressable
+      {...rest}
+      onPress={(e) => {
+        if (haptics) haptic();
+        rest.onPress?.(e);
+      }}
+      style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
+        Platform.OS === 'web' && ({ cursor: rest.disabled ? 'default' : 'pointer' } as ViewStyle),
+        style,
+        { opacity: rest.disabled ? 0.4 : pressed ? 0.55 : hovered ? 0.8 : 1 },
+      ]}>
+      {children}
+    </Pressable>
+  );
+}
+
+export function IconButton({
+  children,
+  onPress,
+  label,
+  size = web ? 28 : 40,
+  active,
+}: {
+  children: ReactNode;
+  onPress: () => void;
+  label: string;
+  size?: number;
+  active?: boolean;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityLabel={label}
+      {...(web ? ({ title: label } as object) : null)}
+      hitSlop={web ? 2 : 8}
+      style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
+        { width: size, height: size, alignItems: 'center', justifyContent: 'center', borderRadius: web ? 6 : size / 2 },
+        web && ({ cursor: 'default' } as ViewStyle),
+        web && (hovered || active) ? { backgroundColor: colors.surfaceHigh } : null,
+        { opacity: pressed ? 0.6 : 1 },
+      ]}>
+      {children}
+    </Pressable>
+  );
+}
+
+export function Button({
+  title,
+  onPress,
+  variant = 'primary',
+  loading,
+  disabled,
+  icon,
+  size = web ? 'sm' : 'md',
+  autoFocus,
+}: {
+  title: string;
+  onPress: () => void;
+  variant?: 'primary' | 'secondary' | 'danger' | 'ghost';
+  loading?: boolean;
+  disabled?: boolean;
+  icon?: ReactNode;
+  size?: 'sm' | 'md';
+  autoFocus?: boolean;
+}) {
+  const bg = { primary: colors.accent, secondary: colors.surfaceHigh, danger: '#3A1E1C', ghost: 'transparent' }[variant];
+  const fg = { primary: colors.accentText, secondary: colors.text, danger: colors.danger, ghost: colors.textDim }[variant];
+  return (
+    <Touchable
+      onPress={onPress}
+      disabled={disabled || loading}
+      haptics
+      {...(autoFocus && web ? ({ autoFocus: true } as object) : null)}
+      style={[size === 'sm' ? styles.buttonSm : styles.button, { backgroundColor: bg }]}>
+      {loading ? (
+        <ActivityIndicator color={fg} />
+      ) : (
+        <View style={styles.buttonInner}>
+          {icon}
+          <Text style={{ color: fg, fontFamily: fonts.semibold, fontSize: size === 'sm' ? 13 : 15 }}>{title}</Text>
+        </View>
+      )}
+    </Touchable>
+  );
+}
+
+export function Field(props: TextInputProps & { ref?: React.Ref<React.ComponentRef<typeof TextInput>> }) {
+  return (
+    <TextInput
+      placeholderTextColor={colors.textFaint}
+      selectionColor={colors.accent}
+      {...props}
+      style={[styles.field, Platform.OS === 'web' && ({ outlineStyle: 'none' } as object), props.style]}
+    />
+  );
+}
+
+export function Divider() {
+  return <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: colors.border }} />;
+}
+
+const styles = StyleSheet.create({
+  button: { height: 46, borderRadius: 23, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 20 },
+  buttonSm: { height: 30, borderRadius: 7, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12 },
+  buttonInner: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  field: {
+    height: web ? 34 : 44,
+    borderRadius: web ? 8 : 10,
+    backgroundColor: colors.surface,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    paddingHorizontal: web ? 10 : 14,
+    color: colors.text,
+    fontFamily: fonts.regular,
+    fontSize: web ? 13 : 16,
+  },
+});

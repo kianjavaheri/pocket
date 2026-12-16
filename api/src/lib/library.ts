@@ -1,0 +1,148 @@
+import type { Library, Pack, Tag, Track, TrackVersion } from "../../../shared/types.ts";
+import { signMediaUrl } from "./media.ts";
+
+export interface Ctx {
+	env: Env;
+	origin: string;
+}
+
+export interface VersionRow {
+	id: string;
+	track_id: string;
+	user_id: string;
+	version_number: number;
+	r2_key: string;
+	r2_upload_id: string | null;
+	filename: string;
+	mime: string;
+	size_bytes: number;
+	duration_ms: number | null;
+	peaks: string | null;
+	status: "uploading" | "ready";
+	created_at: number;
+}
+
+export interface TrackRow {
+	id: string;
+	user_id: string;
+	title: string;
+	title_key: string;
+	current_version_id: string | null;
+	cover_key: string | null;
+	created_at: number;
+	updated_at: number;
+}
+
+export async function toVersion(ctx: Ctx, v: VersionRow): Promise<TrackVersion> {
+	return {
+		url: await signMediaUrl(ctx.origin, ctx.env.MEDIA_SECRET, v.r2_key),
+		id: v.id,
+		trackId: v.track_id,
+		versionNumber: v.version_number,
+		filename: v.filename,
+		mime: v.mime,
+		sizeBytes: v.size_bytes,
+		durationMs: v.duration_ms,
+		peaks: v.peaks ? (JSON.parse(v.peaks) as number[]) : null,
+		createdAt: v.created_at,
+	};
+}
+
+
+async function cover(ctx: Ctx, key: string | null): Promise<string | null> {
+	return key ? signMediaUrl(ctx.origin, ctx.env.MEDIA_SECRET, key) : null;
+}
+
+/** Load tracks (optionally a single one) for a user, fully hydrated. */
+export async function loadTracks(ctx: Ctx, userId: string, trackId?: string): Promise<Track[]> {
+	const { DB } = ctx.env;
+	const filter = trackId ? "AND t.id = ?2" : "";
+	const params = trackId ? [userId, trackId] : [userId];
+
+	const [tracks, versions, counts, tags] = await DB.batch([
+		DB.prepare(`SELECT * FROM tracks t WHERE t.user_id = ?1 ${filter} ORDER BY t.updated_at DESC`).bind(...params),
+		DB.prepare(
+			`SELECT v.* FROM track_versions v JOIN tracks t ON t.current_version_id = v.id WHERE t.user_id = ?1 ${filter}`,
+		).bind(...params),
+		DB.prepare(
+			`SELECT v.track_id, COUNT(*) AS n FROM track_versions v JOIN tracks t ON t.id = v.track_id
+			 WHERE t.user_id = ?1 AND v.status = 'ready' ${filter} GROUP BY v.track_id`,
+		).bind(...params),
+		DB.prepare(
+			`SELECT tt.track_id, tt.tag_id FROM track_tags tt JOIN tracks t ON t.id = tt.track_id WHERE t.user_id = ?1 ${filter}`,
+		).bind(...params),
+	]);
+
+	const versionById = new Map((versions!.results as unknown as VersionRow[]).map((v) => [v.id, v]));
+	const countByTrack = new Map((counts!.results as { track_id: string; n: number }[]).map((r) => [r.track_id, r.n]));
+	const tagsByTrack = new Map<string, string[]>();
+	for (const r of tags!.results as { track_id: string; tag_id: string }[]) {
+		const list = tagsByTrack.get(r.track_id) ?? [];
+		list.push(r.tag_id);
+		tagsByTrack.set(r.track_id, list);
+	}
+
+	const rows = (tracks!.results as unknown as TrackRow[]).filter((t) => t.current_version_id);
+	return Promise.all(
+		rows.map(async (t) => {
+			const v = t.current_version_id ? versionById.get(t.current_version_id) : undefined;
+			return {
+				id: t.id,
+				title: t.title,
+				currentVersion: v ? await toVersion(ctx, v) : null,
+				versionCount: countByTrack.get(t.id) ?? 0,
+				tagIds: tagsByTrack.get(t.id) ?? [],
+				coverUrl: await cover(ctx, t.cover_key),
+				createdAt: t.created_at,
+				updatedAt: t.updated_at,
+			} satisfies Track;
+		}),
+	);
+}
+
+export async function loadTags(env: Env, userId: string): Promise<Tag[]> {
+	const { results } = await env.DB.prepare("SELECT id, name, color FROM tags WHERE user_id = ? ORDER BY created_at").bind(userId).all<Tag>();
+	return results;
+}
+
+export async function loadPacks(ctx: Ctx, userId: string, packId?: string): Promise<Pack[]> {
+	const { DB } = ctx.env;
+	const filter = packId ? "AND p.id = ?2" : "";
+	const params = packId ? [userId, packId] : [userId];
+	const [packs, items] = await DB.batch([
+		DB.prepare(`SELECT * FROM packs p WHERE p.user_id = ?1 ${filter} ORDER BY p.updated_at DESC`).bind(...params),
+		DB.prepare(
+			`SELECT pt.pack_id, pt.track_id FROM pack_tracks pt JOIN packs p ON p.id = pt.pack_id
+			 WHERE p.user_id = ?1 ${filter} ORDER BY pt.position`,
+		).bind(...params),
+	]);
+	const byPack = new Map<string, string[]>();
+	for (const r of items!.results as { pack_id: string; track_id: string }[]) {
+		const list = byPack.get(r.pack_id) ?? [];
+		list.push(r.track_id);
+		byPack.set(r.pack_id, list);
+	}
+	type PackRow = { id: string; name: string; description: string; cover_key: string | null; created_at: number; updated_at: number };
+	return Promise.all(
+		(packs!.results as unknown as PackRow[]).map(async (p) => ({
+			id: p.id,
+			name: p.name,
+			description: p.description,
+			trackIds: byPack.get(p.id) ?? [],
+			coverUrl: await cover(ctx, p.cover_key),
+			createdAt: p.created_at,
+			updatedAt: p.updated_at,
+		})),
+	);
+}
+
+export async function loadLibrary(ctx: Ctx, userId: string): Promise<Library> {
+	const [tracks, tags, packs] = await Promise.all([loadTracks(ctx, userId), loadTags(ctx.env, userId), loadPacks(ctx, userId)]);
+	return { tracks, tags, packs, serverTime: Date.now() };
+}
+
+/** Delete R2 objects in chunks (R2 delete accepts up to 1000 keys). */
+export async function deleteObjects(bucket: R2Bucket, keys: (string | null | undefined)[]): Promise<void> {
+	const list = keys.filter((k): k is string => !!k);
+	for (let i = 0; i < list.length; i += 1000) await bucket.delete(list.slice(i, i + 1000));
+}

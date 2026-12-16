@@ -1,0 +1,425 @@
+import { Check } from "lucide-react-native";
+import { type ReactNode, useEffect, useState } from "react";
+import {
+  Keyboard,
+  Modal,
+  Pressable,
+  StyleSheet,
+  useWindowDimensions,
+  View,
+} from "react-native";
+import {
+  GestureDetector,
+  GestureHandlerRootView,
+  usePanGesture,
+} from "react-native-gesture-handler";
+import Animated, {
+  Easing,
+  interpolate,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+  withTiming,
+} from "react-native-reanimated";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { scheduleOnRN } from "react-native-worklets";
+
+import { type Dialog, ui, useDialogHost, useUi } from "@/stores/ui";
+import { colors, fonts, MAX_WIDTH } from "@/theme";
+import { Button, Field, Text, Touchable } from "./primitives";
+
+const OPEN = { duration: 320, easing: Easing.out(Easing.cubic) };
+const CLOSE = { duration: 220, easing: Easing.in(Easing.cubic) };
+
+let nextKey = 0;
+const keys = new WeakMap<Dialog, number>();
+const keyOf = (d: Dialog) => {
+  if (!keys.has(d)) keys.set(d, ++nextKey);
+  return keys.get(d)!;
+};
+
+/**
+ * Renders whichever dialog is active (action menu, prompt, confirm, or custom content) as a bottom
+ * sheet that slides up, and closes by tapping outside or dragging it down.
+ *
+ * `inline` draws it as an overlay inside the current screen instead of an RN <Modal>. Screens that
+ * are themselves native sheets (the track view) must use it: iOS won't reliably present a modal
+ * view controller on top of a react-native-screens sheet.
+ */
+export function DialogHost({
+  scope = "root",
+  inline,
+}: {
+  scope?: string;
+  inline?: boolean;
+}) {
+  const active = useDialogHost(scope);
+  const dialog = useUi((s) => (active ? s.dialog : null));
+  const close = useUi((s) => s.close);
+  // Keep showing the last dialog while it animates out.
+  const [shown, setShown] = useState<Dialog | null>(dialog);
+  if (dialog && dialog !== shown) setShown(dialog);
+
+  const body = shown ? (
+    <GestureHandlerRootView style={StyleSheet.absoluteFill}>
+      <BottomSheet
+        key={keyOf(shown)}
+        dialog={shown}
+        closing={!dialog}
+        close={close}
+        onClosed={() => setShown(null)}
+      />
+    </GestureHandlerRootView>
+  ) : null;
+
+  if (inline) {
+    return body ? (
+      <View style={[StyleSheet.absoluteFill, { zIndex: 100 }]}>{body}</View>
+    ) : null;
+  }
+  return (
+    <Modal
+      visible={!!shown}
+      transparent
+      animationType="none"
+      onRequestClose={close}
+      statusBarTranslucent
+    >
+      {body}
+    </Modal>
+  );
+}
+
+function BottomSheet({
+  dialog,
+  closing,
+  close,
+  onClosed,
+}: {
+  dialog: Dialog;
+  closing: boolean;
+  close: () => void;
+  onClosed: () => void;
+}) {
+  const insets = useSafeAreaInsets();
+  const { height: screenH } = useWindowDimensions();
+  const [sheetH, setSheetH] = useState(0);
+  const offset = useSharedValue(screenH); // how far down the sheet is pushed
+  const keyboard = useSharedValue(0);
+  const travel = sheetH || screenH;
+  const padBottom = Math.max(insets.bottom, 16) + 8;
+
+  // Slide out, then unmount.
+  useEffect(() => {
+    if (!closing) return;
+    offset.set(
+      withTiming(travel, CLOSE, (done) => {
+        if (done) scheduleOnRN(onClosed);
+      }),
+    );
+  }, [closing, travel, offset, onClosed]);
+
+  // Sit on top of the keyboard (prompts).
+  useEffect(() => {
+    const show = Keyboard.addListener("keyboardWillShow", (e) => {
+      keyboard.set(
+        withTiming(Math.max(0, e.endCoordinates.height + 12 - padBottom), {
+          duration: e.duration || 250,
+        }),
+      );
+    });
+    const hide = Keyboard.addListener("keyboardWillHide", (e) => {
+      keyboard.set(withTiming(0, { duration: e.duration || 250 }));
+    });
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, [keyboard, padBottom]);
+
+  const pan = usePanGesture({
+    activeOffsetY: 6,
+    failOffsetX: [-24, 24],
+    onUpdate: (e) => {
+      "worklet";
+      // Follow the finger down; resist a little going up.
+      offset.set(
+        e.translationY > 0 ? e.translationY : e.translationY / 6,
+      );
+    },
+    onDeactivate: (e) => {
+      "worklet";
+      if (e.translationY > travel * 0.3 || e.velocityY > 900) {
+        scheduleOnRN(close);
+      } else {
+        offset.set(withSpring(0, { damping: 26, stiffness: 320 }));
+      }
+    },
+  });
+
+  const sheetStyle = useAnimatedStyle(() => ({
+    transform: [{ translateY: offset.get() - keyboard.get() }],
+  }));
+  const backdropStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(offset.get(), [0, travel], [1, 0], "clamp"),
+  }));
+
+  // Lists that scroll get the drag on the header only, so scrolling still works.
+  const scrolls = dialog.kind === "custom";
+  const header = (
+    <View style={{ paddingTop: 10 }}>
+      <View style={styles.grabber} />
+      {dialog.kind === "actions" || dialog.kind === "custom"
+        ? dialog.title
+          ? (
+            <View style={{ marginBottom: 8 }}>
+              <Text variant="heading" numberOfLines={1}>
+                {dialog.title}
+              </Text>
+              {dialog.kind === "actions" && dialog.subtitle ? (
+                <Text variant="caption">{dialog.subtitle}</Text>
+              ) : null}
+            </View>
+          )
+          : null
+        : null}
+    </View>
+  );
+
+  return (
+    <View style={StyleSheet.absoluteFill}>
+      <Animated.View style={[styles.backdrop, backdropStyle]}>
+        <Pressable
+          style={StyleSheet.absoluteFill}
+          onPress={close}
+          accessibilityLabel="Close"
+        />
+      </Animated.View>
+      <View pointerEvents="box-none" style={styles.wrap}>
+        <Animated.View
+          onLayout={(e) => {
+            const h = e.nativeEvent.layout.height;
+            // Slide in from just below the screen once we know the height (only the first time,
+            // so a tag list growing doesn't replay it).
+            if (!sheetH && !closing) {
+              offset.set(h);
+              offset.set(withTiming(0, OPEN));
+            }
+            setSheetH(h);
+          }}
+          style={[
+            styles.sheet,
+            { paddingBottom: padBottom },
+            sheetStyle,
+          ]}
+        >
+          {scrolls ? (
+            <>
+              <GestureDetector gesture={pan}>{header}</GestureDetector>
+              <SheetContent dialog={dialog} close={close} />
+            </>
+          ) : (
+            <GestureDetector gesture={pan}>
+              <View>
+                {header}
+                <SheetContent dialog={dialog} close={close} />
+              </View>
+            </GestureDetector>
+          )}
+        </Animated.View>
+      </View>
+    </View>
+  );
+}
+
+function SheetContent({
+  dialog,
+  close,
+}: {
+  dialog: Dialog;
+  close: () => void;
+}): ReactNode {
+  switch (dialog.kind) {
+    case "actions":
+      return dialog.actions.map((a) => (
+        <View key={a.label}>
+          {a.separatorBefore ? <View style={styles.sep} /> : null}
+          <Touchable
+            haptics
+            onPress={() => {
+              ui.dismiss();
+              a.onPress();
+            }}
+            style={styles.action}
+          >
+            {a.icon}
+            <Text
+              style={{
+                flex: 1,
+                fontFamily: fonts.regular,
+                fontSize: 16,
+                color: a.destructive ? colors.danger : colors.text,
+              }}
+            >
+              {a.label}
+            </Text>
+            {a.selected ? (
+              <Check size={20} color={colors.text} strokeWidth={2} />
+            ) : null}
+          </Touchable>
+        </View>
+      ));
+    case "custom":
+      return dialog.render();
+    case "prompt":
+      return (
+        <PromptBody
+          key={dialog.title + (dialog.initial ?? "")}
+          dialog={dialog}
+          onCancel={close}
+        />
+      );
+    case "confirm":
+      return (
+        <View style={{ gap: 10, paddingTop: 4 }}>
+          <Text variant="heading">{dialog.title}</Text>
+          {dialog.message ? (
+            <Text variant="caption">{dialog.message}</Text>
+          ) : null}
+          <View style={{ flexDirection: "row", gap: 10, marginTop: 10 }}>
+            <View style={{ flex: 1 }}>
+              <Button title="Cancel" variant="secondary" onPress={close} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Button
+                title={dialog.confirmLabel ?? "OK"}
+                variant={dialog.destructive ? "danger" : "primary"}
+                onPress={() => {
+                  dialog.resolve(true);
+                  ui.dismiss();
+                }}
+              />
+            </View>
+          </View>
+        </View>
+      );
+  }
+}
+
+function PromptBody({
+  dialog,
+  onCancel,
+}: {
+  dialog: Extract<Dialog, { kind: "prompt" }>;
+  onCancel: () => void;
+}) {
+  const [text, setText] = useState(dialog.initial ?? "");
+  const submit = () => {
+    const v = text.trim();
+    dialog.resolve(v || null);
+    ui.dismiss();
+  };
+  return (
+    <View style={{ gap: 16 }}>
+      <Text variant="heading">{dialog.title}</Text>
+      <Field
+        autoFocus
+        value={text}
+        onChangeText={setText}
+        placeholder={dialog.placeholder}
+        onSubmitEditing={dialog.multiline ? undefined : submit}
+        returnKeyType="done"
+        multiline={dialog.multiline}
+        style={
+          dialog.multiline
+            ? { height: 110, paddingTop: 14, textAlignVertical: "top" }
+            : undefined
+        }
+        selectTextOnFocus
+      />
+      <View style={{ flexDirection: "row", gap: 10 }}>
+        <View style={{ flex: 1 }}>
+          <Button title="Cancel" variant="secondary" onPress={onCancel} />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Button
+            title={dialog.confirmLabel ?? "OK"}
+            onPress={submit}
+            disabled={!text.trim()}
+          />
+        </View>
+      </View>
+    </View>
+  );
+}
+
+export function Toast({ scope = "root" }: { scope?: string }) {
+  const active = useUi((s) =>
+    s.hosts.length ? s.hosts[s.hosts.length - 1] === scope : scope === "root",
+  );
+  const toast = useUi((s) => (active ? s.toast : null));
+  const insets = useSafeAreaInsets();
+  if (!toast) return null;
+  return (
+    <View
+      pointerEvents="none"
+      style={[styles.toastWrap, { top: insets.top + 12 }]}
+    >
+      <View style={styles.toast}>
+        <Text style={{ fontFamily: fonts.medium, color: colors.accentText }}>
+          {toast.message}
+        </Text>
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  backdrop: { ...StyleSheet.absoluteFill, backgroundColor: "rgba(0,0,0,0.6)" },
+  wrap: {
+    ...StyleSheet.absoluteFill,
+    alignItems: "center",
+    justifyContent: "flex-end",
+  },
+  sheet: {
+    width: "100%",
+    maxWidth: MAX_WIDTH * 0.75,
+    backgroundColor: colors.surface,
+    paddingHorizontal: 20,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    borderCurve: "continuous",
+  },
+  grabber: {
+    alignSelf: "center",
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: colors.border,
+    marginBottom: 14,
+  },
+  action: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 14,
+    paddingVertical: 12,
+  },
+  sep: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: colors.border,
+    marginVertical: 4,
+  },
+  toastWrap: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    alignItems: "center",
+    zIndex: 100,
+  },
+  toast: {
+    backgroundColor: colors.accent,
+    paddingHorizontal: 18,
+    paddingVertical: 11,
+    borderRadius: 22,
+  },
+});

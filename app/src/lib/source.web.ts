@@ -1,0 +1,61 @@
+// Web/desktop upload sources: browser File objects (drag & drop, file picker, folder watcher).
+import type { UploadSource } from './source';
+
+export const PEAK_COUNT = 200;
+
+export function fromBrowserFile(file: File): UploadSource {
+  return {
+    name: file.name,
+    size: file.size,
+    mime: file.type || guessMime(file.name),
+    readChunk: async (start, end) => file.slice(start, end),
+    analyze: () => analyzeFile(file),
+  };
+}
+
+function guessMime(name: string) {
+  const ext = name.split('.').pop()?.toLowerCase() ?? '';
+  return ({ mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', aif: 'audio/aiff', aiff: 'audio/aiff', flac: 'audio/flac' } as Record<string, string>)[ext] ?? `audio/${ext}`;
+}
+
+/** Decode once in the browser to get the exact duration and a waveform summary. */
+async function analyzeFile(file: File): Promise<{ durationMs: number; peaks: number[] } | null> {
+  const Ctx = (globalThis as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext }).AudioContext ??
+    (globalThis as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!Ctx) return null;
+  const ctx = new Ctx();
+  try {
+    const audio = await ctx.decodeAudioData(await file.arrayBuffer());
+    return { durationMs: Math.round(audio.duration * 1000), peaks: computePeaks(audio) };
+  } catch {
+    return null;
+  } finally {
+    void ctx.close();
+  }
+}
+
+export function computePeaks(audio: AudioBuffer, count = PEAK_COUNT): number[] {
+  const channels = Array.from({ length: Math.min(audio.numberOfChannels, 2) }, (_, i) => audio.getChannelData(i));
+  const len = audio.length;
+  const bucket = Math.max(1, Math.floor(len / count));
+  const peaks: number[] = [];
+  // Sample within each bucket (stride) — exact max isn't needed for a 200-bar overview.
+  const stride = Math.max(1, Math.floor(bucket / 2000));
+  for (let b = 0; b < count; b++) {
+    let max = 0;
+    const end = Math.min(len, (b + 1) * bucket);
+    for (const ch of channels) {
+      for (let i = b * bucket; i < end; i += stride) {
+        const v = Math.abs(ch[i]!);
+        if (v > max) max = v;
+      }
+    }
+    peaks.push(max);
+  }
+  const top = Math.max(...peaks, 1e-6);
+  return peaks.map((p) => Math.round((p / top) * 100) / 100);
+}
+
+export function fromUri(): UploadSource {
+  throw new Error('File URIs are only used on native');
+}
