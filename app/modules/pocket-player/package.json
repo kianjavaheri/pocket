@@ -1,0 +1,7 @@
+{
+  "name": "pocket-player",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Gapless loops and instant seeks for local audio files (AVAudioEngine)",
+  "main": "index.ts"
+}

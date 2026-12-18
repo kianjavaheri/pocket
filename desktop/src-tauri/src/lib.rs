@@ -139,21 +139,75 @@ mod macos_zoom {
   static ACTIVE_ANIM: AtomicU64 = AtomicU64::new(0);
 }
 
+#[cfg(target_os = "macos")]
+use macos_zoom::ZoomState;
+/// Nothing to remember off macOS (maximize/unmaximize is native there). Commands can't take
+/// cfg-gated arguments, so every platform gets a state type.
+#[cfg(not(target_os = "macos"))]
+#[derive(Default)]
+struct ZoomState;
+
 #[tauri::command]
-fn toggle_zoom_animated(
-  window: tauri::WebviewWindow,
-  #[cfg(target_os = "macos")] state: tauri::State<'_, macos_zoom::ZoomState>,
-) {
+fn toggle_zoom_animated(window: tauri::WebviewWindow, state: tauri::State<'_, ZoomState>) {
   #[cfg(target_os = "macos")]
   {
     macos_zoom::toggle(window, &state);
   }
   #[cfg(not(target_os = "macos"))]
   {
+    let _ = state;
     if window.is_maximized().unwrap_or(false) {
       let _ = window.unmaximize();
     } else {
       let _ = window.maximize();
+    }
+  }
+}
+
+/// App icon choice. The bundle ships the dark tile; "light" swaps in the black-on-white one.
+#[tauri::command]
+fn set_app_icon(window: tauri::WebviewWindow, variant: String) {
+  let light = variant == "light";
+  #[cfg(target_os = "macos")]
+  {
+    let _ = window.run_on_main_thread(move || macos_icon::apply(light));
+  }
+  #[cfg(not(target_os = "macos"))]
+  {
+    // Title bar + taskbar while running (shortcuts keep the installer's icon).
+    let bytes: &[u8] = if light {
+      include_bytes!("../icons/variants/win-light.png")
+    } else {
+      include_bytes!("../icons/variants/win-dark.png")
+    };
+    if let Ok(image) = tauri::image::Image::from_bytes(bytes) {
+      let _ = window.set_icon(image);
+    }
+  }
+}
+
+#[cfg(target_os = "macos")]
+mod macos_icon {
+  use objc2::{AllocAnyThread, MainThreadMarker};
+  use objc2_app_kit::{NSApplication, NSImage, NSWorkspace, NSWorkspaceIconCreationOptions};
+  use objc2_foundation::{NSData, NSString};
+
+  /// Dock icon while running, plus the bundle's Finder/Dock/Launchpad icon so it sticks when the
+  /// app is closed. Dark clears the custom icon, falling back to the bundled one.
+  pub fn apply(light: bool) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let image = light.then(|| {
+      let data = NSData::with_bytes(include_bytes!("../icons/variants/mac-light.png"));
+      NSImage::initWithData(NSImage::alloc(), &data)
+    }).flatten();
+    let app = NSApplication::sharedApplication(mtm);
+    unsafe { app.setApplicationIconImage(image.as_deref()) };
+
+    // …/Pocket.app/Contents/MacOS/pocket-desktop → …/Pocket.app (skipped for `tauri dev`).
+    let Some(bundle) = std::env::current_exe().ok().and_then(|exe| exe.ancestors().nth(3).map(|p| p.to_path_buf())) else { return };
+    if bundle.extension().is_some_and(|e| e == "app") {
+      let path = NSString::from_str(&bundle.to_string_lossy());
+      NSWorkspace::sharedWorkspace().setIcon_forFile_options(image.as_deref(), &path, NSWorkspaceIconCreationOptions(0));
     }
   }
 }
@@ -164,10 +218,8 @@ pub fn run() {
     // Read + watch the export folder the user picks (e.g. FL Studio's render folder).
     .plugin(tauri_plugin_fs::init())
     .plugin(tauri_plugin_dialog::init())
-    .invoke_handler(tauri::generate_handler![toggle_zoom_animated]);
-
-  #[cfg(target_os = "macos")]
-  let builder = builder.manage(macos_zoom::ZoomState::default());
+    .invoke_handler(tauri::generate_handler![toggle_zoom_animated, set_app_icon])
+    .manage(ZoomState::default());
 
   builder
     .setup(|app| {

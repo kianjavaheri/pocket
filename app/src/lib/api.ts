@@ -1,13 +1,20 @@
 import type {
+  AudioAnalysis,
   AuthResponse,
   CompleteUploadRequest,
+  UploadCheckRequest,
+  UploadCheckResponse,
+  CompleteUploadResponse,
   CreateUploadRequest,
   CreateUploadResponse,
   Library,
   Note,
+  NoteKind,
   Share,
+  ShareSettings,
   Tag,
   Track,
+  TrackStatus,
   TrackVersion,
   User,
 } from '@shared/types';
@@ -73,6 +80,16 @@ async function request<T>(
   return data as T;
 }
 
+export interface VersionPatch {
+  durationMs?: number | null;
+  peaks?: number[] | null;
+  /** Measured features; never overwrites a BPM/key the user typed in. */
+  analysis?: AudioAnalysis;
+  /** Typed by the user (null clears it back to detected). */
+  bpm?: number | null;
+  key?: string | null;
+}
+
 export const api = {
   signup: (email: string, password: string, deviceName: string) =>
     request<AuthResponse>('POST', '/api/auth/signup', { email, password, deviceName }),
@@ -87,20 +104,22 @@ export const api = {
   library: () => request<Library>('GET', '/api/library'),
 
   track: (id: string) => request<Track>('GET', `/api/tracks/${id}`),
-  updateTrack: (id: string, patch: { title?: string; tagIds?: string[] }) => request<Track>('PATCH', `/api/tracks/${id}`, patch),
+  updateTrack: (id: string, patch: { title?: string; tagIds?: string[]; notes?: string; status?: TrackStatus | 'auto' }) =>
+    request<Track>('PATCH', `/api/tracks/${id}`, patch),
   deleteTrack: (id: string) => request<void>('DELETE', `/api/tracks/${id}`),
   versions: (id: string) => request<TrackVersion[]>('GET', `/api/tracks/${id}/versions`),
   setCurrentVersion: (id: string, versionId: string) => request<Track>('POST', `/api/tracks/${id}/current`, { versionId }),
   deleteVersion: (id: string, versionId: string) => request<Track | undefined>('DELETE', `/api/tracks/${id}/versions/${versionId}`),
-  patchVersion: (id: string, versionId: string, patch: { durationMs?: number | null; peaks?: number[] | null }) =>
+  patchVersion: (id: string, versionId: string, patch: VersionPatch) =>
     request<TrackVersion>('PATCH', `/api/tracks/${id}/versions/${versionId}`, patch),
   uploadCover: (id: string, body: Blob | Uint8Array, contentType: string) =>
     request<Track>('PUT', `/api/tracks/${id}/cover`, undefined, { body, headers: { 'content-type': contentType } }),
   removeCover: (id: string) => request<Track>('DELETE', `/api/tracks/${id}/cover`),
 
   createUpload: (req: CreateUploadRequest) => request<CreateUploadResponse>('POST', '/api/uploads', req),
-  completeUpload: (versionId: string, req: CompleteUploadRequest) => request<Track>('POST', `/api/uploads/${versionId}/complete`, req),
+  completeUpload: (versionId: string, req: CompleteUploadRequest) => request<CompleteUploadResponse>('POST', `/api/uploads/${versionId}/complete`, req),
   cancelUpload: (versionId: string) => request<void>('DELETE', `/api/uploads/${versionId}`),
+  checkUploads: (req: UploadCheckRequest) => request<UploadCheckResponse>('POST', '/api/uploads/check', req),
   partUrl: (versionId: string, partNumber: number) => `${API_URL}/api/uploads/${versionId}/parts/${partNumber}`,
 
   createTag: (name: string, color: string) => request<Tag>('POST', '/api/tags', { name, color }),
@@ -109,12 +128,17 @@ export const api = {
 
 
   notes: (trackId: string) => request<Note[]>('GET', `/api/notes?trackId=${encodeURIComponent(trackId)}`),
-  addNote: (trackId: string, versionId: string | null, atMs: number, body: string) =>
-    request<Note>('POST', '/api/notes', { trackId, versionId, atMs, body }),
-  updateNote: (id: string, patch: { body?: string; atMs?: number }) => request<Note>('PATCH', `/api/notes/${id}`, patch),
+  /** Every open to-do across the library, plus ones finished in the last two weeks. */
+  todos: () => request<Note[]>('GET', '/api/notes?kind=todo'),
+  addNote: (input: { trackId: string; versionId: string | null; atMs: number; endMs?: number | null; kind?: NoteKind; body: string }) =>
+    request<Note>('POST', '/api/notes', input),
+  updateNote: (id: string, patch: { body?: string; atMs?: number; endMs?: number | null; kind?: NoteKind; done?: boolean }) =>
+    request<Note>('PATCH', `/api/notes/${id}`, patch),
   deleteNote: (id: string) => request<void>('DELETE', `/api/notes/${id}`),
 
-  createShare: (targetId: string) => request<Share>('POST', '/api/shares', { kind: 'track', targetId }),
+  createShare: (targetId: string, settings: ShareSettings = {}) =>
+    request<Share>('POST', '/api/shares', { kind: 'track', targetId, ...settings }),
+  updateShare: (token: string, settings: ShareSettings) => request<Share>('PATCH', `/api/shares/${token}`, settings),
   shares: () => request<Share[]>('GET', '/api/shares'),
   revokeShare: (token: string) => request<void>('DELETE', `/api/shares/${token}`),
 };

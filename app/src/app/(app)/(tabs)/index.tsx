@@ -1,6 +1,6 @@
-import type { Track } from '@shared/types';
+import { shortKey, type Track } from '@shared/types';
 import { router } from 'expo-router';
-import { ArrowUpDown, Search } from 'lucide-react-native';
+import { ArrowUpDown, Search, Shuffle } from 'lucide-react-native';
 import { useDeferredValue, useState } from 'react';
 import { FlatList, RefreshControl, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import Animated, { FadeIn } from 'react-native-reanimated';
@@ -13,7 +13,9 @@ import { TrackRow } from '@/components/TrackRow';
 import { openTrackSheet } from '@/components/TrackSheet';
 import { UploadTray } from '@/components/UploadTray';
 import { API_URL } from '@/lib/api';
-import { type Filter, FILTER_LABEL, type Sort, SORT_LABEL, useVisibleTracks } from '@/lib/libraryView';
+import { lastPlayed } from '@/lib/history';
+import { type BpmRange, type Filter, FILTER_LABEL, smartShuffle, type Sort, SORT_LABEL, useVisibleTracks } from '@/lib/libraryView';
+import { bpmLabel, openBpmFilter, openKeyFilter } from '@/components/tempoKeyFilter';
 import { openTagManager } from '@/components/TagManager';
 import { useDownloads } from '@/stores/downloads';
 import { useLibrary } from '@/stores/library';
@@ -29,13 +31,16 @@ export default function Library() {
   const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
   const [sort, setSort] = useState<Sort>('recent');
+  const [bpm, setBpm] = useState<BpmRange | null>(null);
+  const [musicalKey, setMusicalKey] = useState<string | null>(null);
+  const hasTempoKey = useLibrary((s) => s.tracks.some((t) => t.currentVersion?.bpm || t.currentVersion?.key));
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState('');
   // Filter off the keystroke path so typing never waits on the list re-render.
   const deferredQuery = useDeferredValue(query);
   const bottom = useBottomChrome();
 
-  const visible = useVisibleTracks({ query: deferredQuery, tagFilter, filter, sort });
+  const visible = useVisibleTracks({ query: deferredQuery, tagFilter, filter, sort, bpm, musicalKey });
 
   const closeSearch = () => {
     setQuery('');
@@ -73,6 +78,11 @@ export default function Library() {
           <Animated.View entering={FadeIn.duration(160)} style={styles.titleRow}>
             <Text style={styles.title}>Library</Text>
             <View style={{ flexDirection: 'row', gap: 4 }}>
+              {visible.length > 1 ? (
+                <IconButton label="Shuffle" size={44} onPress={() => void usePlayer.getState().playTracks(smartShuffle(visible, lastPlayed).map((t) => t.id))}>
+                  <Shuffle size={20} color={colors.text} strokeWidth={1.8} />
+                </IconButton>
+              ) : null}
               <IconButton
                 label="Sort"
                 size={44}
@@ -93,8 +103,26 @@ export default function Library() {
 
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.pills} style={{ flexGrow: 0 }}>
           {filters.map((f) => (
-            <Pill key={f} label={FILTER_LABEL[f]} active={filter === f && !tagFilter} onPress={() => { setFilter(f); setTagFilter(null); }} />
+            <Pill
+              key={f}
+              label={FILTER_LABEL[f]}
+              active={filter === f && !tagFilter && (f !== 'all' || (!bpm && !musicalKey))}
+              onPress={() => {
+                setFilter(f);
+                setTagFilter(null);
+                if (f === 'all') {
+                  setBpm(null);
+                  setMusicalKey(null);
+                }
+              }}
+            />
           ))}
+          {hasTempoKey || bpm || musicalKey ? (
+            <>
+              <Pill label={bpm ? bpmLabel(bpm) : 'BPM'} active={!!bpm} onPress={() => openBpmFilter(bpm, setBpm)} />
+              <Pill label={musicalKey ? shortKey(musicalKey) : 'Key'} active={!!musicalKey} onPress={() => openKeyFilter(musicalKey, setMusicalKey)} />
+            </>
+          ) : null}
           {tags.map((t) => (
             <Pill
               key={t.id}
@@ -114,7 +142,7 @@ export default function Library() {
         keyExtractor={(t) => t.id}
         renderItem={({ item, index }) => <TrackRow track={item} onPress={() => onTrackPress(visible, index)} />}
         ListHeaderComponent={<UploadTray />}
-        ListEmptyComponent={loaded ? <EmptyState filtered={!!(query || tagFilter || filter !== 'all')} error={error} /> : undefined}
+        ListEmptyComponent={loaded ? <EmptyState filtered={!!(query || tagFilter || filter !== 'all' || bpm || musicalKey)} error={error} /> : undefined}
         contentInsetAdjustmentBehavior="never"
         contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: bottom }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => useLibrary.getState().refresh()} tintColor={colors.textDim} />}

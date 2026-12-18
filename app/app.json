@@ -4,7 +4,7 @@
     "slug": "pocket",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/images/icon.png",
+    "icon": "./assets/images/icon-dark.png",
     "scheme": "pocket",
     "userInterfaceStyle": "dark",
     "backgroundColor": "#0A0A0B",
@@ -17,13 +17,18 @@
         "UIFileSharingEnabled": true,
         "LSSupportsOpeningDocumentsInPlace": false
       },
-      "appleTeamId": "78842M9R35"
+      "appleTeamId": "78842M9R35",
+      "entitlements": {
+        "com.apple.security.application-groups": [
+          "group.com.kianjavaheri.pocket"
+        ]
+      }
     },
     "android": {
       "package": "com.kianjavaheri.pocket",
       "adaptiveIcon": {
-        "backgroundColor": "#E8ECEE",
-        "foregroundImage": "./assets/images/android-icon-foreground.png",
+        "backgroundColor": "#0A0A0B",
+        "foregroundImage": "./assets/images/splash-icon.png",
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       }
     },
@@ -51,7 +56,7 @@
         {
           "backgroundColor": "#0A0A0B",
           "image": "./assets/images/splash-icon.png",
-          "imageWidth": 96
+          "imageWidth": 88
         }
       ],
       [
@@ -60,7 +65,21 @@
           "fonts": []
         }
       ],
-      "./plugins/withHiddenDevLoadingView"
+      "./plugins/withHiddenDevLoadingView",
+      [
+        "expo-alternate-app-icons",
+        [
+          {
+            "name": "Light",
+            "ios": "./assets/images/icon.png",
+            "android": {
+              "foregroundImage": "./assets/images/android-icon-foreground.png",
+              "backgroundColor": "#E8ECEE"
+            }
+          }
+        ]
+      ],
+      "@bacons/apple-targets"
     ],
     "experiments": {
       "typedRoutes": true,

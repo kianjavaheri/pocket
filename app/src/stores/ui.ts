@@ -23,7 +23,7 @@ export type Dialog =
       resolve: (v: string | null) => void;
     }
   | { kind: 'confirm'; title: string; message?: string; confirmLabel?: string; destructive?: boolean; resolve: (v: boolean) => void }
-  | { kind: 'custom'; title?: string; render: () => ReactNode };
+  | { kind: 'custom'; title?: string; render: () => ReactNode; /** Desktop popover width. */ width?: number };
 
 interface UiState {
   dialog: Dialog | null;
@@ -63,7 +63,7 @@ export const ui = {
   actions(opts: { title?: string; subtitle?: string; actions: SheetAction[] }) {
     useUi.setState({ dialog: { kind: 'actions', ...opts } });
   },
-  custom(opts: { title?: string; render: () => ReactNode }) {
+  custom(opts: { title?: string; render: () => ReactNode; width?: number }) {
     useUi.setState({ dialog: { kind: 'custom', ...opts } });
   },
   prompt(opts: { title: string; placeholder?: string; initial?: string; confirmLabel?: string; multiline?: boolean }) {

@@ -1,6 +1,6 @@
-import type { Track } from '@shared/types';
+import { shortKey, type Track } from '@shared/types';
 import { router } from 'expo-router';
-import { ArrowUpDown, FolderSync, MoreHorizontal, PanelLeft, Plus, Search, Settings, SquarePlus, Volume2, X } from 'lucide-react-native';
+import { ArrowUpDown, FolderSync, ListTodo, MoreHorizontal, PanelLeft, Plus, Search, Settings, Shuffle, SquarePlus, Volume2, X } from 'lucide-react-native';
 import { memo, useEffect, useRef, useState } from 'react';
 import { FlatList, StyleSheet, type TextInput, View } from 'react-native';
 
@@ -11,11 +11,15 @@ import { openTagActions, openTrackActions } from '@/components/actions';
 import { Avatar, Cover } from '@/components/Cover';
 import { Field, IconButton, Text } from '@/components/primitives';
 import { createTag } from '@/components/TagManager';
+import { bpmLabel, openBpmFilter, openKeyFilter } from '@/components/tempoKeyFilter';
+import { statusInk, statusLabel } from '@/components/trackBits';
 import { UploadTray } from '@/components/UploadTray';
-import { chooseWatchFolder, isDesktop, useWatcher } from '@/lib/desktop';
-import { type Sort, SORT_LABEL, useVisibleTracks } from '@/lib/libraryView';
+import { chooseWatchFolder, isDesktop, isMacDesktop, modKey, useWatcher } from '@/lib/desktop';
+import { lastPlayed } from '@/lib/history';
+import { type BpmRange, smartShuffle, type Sort, SORT_LABEL, useVisibleTracks } from '@/lib/libraryView';
 import { pickAudio } from '@/lib/pick';
 import { useAuth } from '@/stores/auth';
+import { openTodoCount, useTodos } from '@/stores/todos';
 import { useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
 import { ui, useUi } from '@/stores/ui';
@@ -34,8 +38,10 @@ interface SidebarState {
   query: string;
   tagFilter: string | null;
   sort: Sort;
+  bpm: BpmRange | null;
+  musicalKey: string | null;
 }
-export const useSidebar = create<SidebarState>(() => ({ searching: false, query: '', tagFilter: null, sort: 'recent' }));
+export const useSidebar = create<SidebarState>(() => ({ searching: false, query: '', tagFilter: null, sort: 'recent', bpm: null, musicalKey: null }));
 
 export async function importFiles() {
   const sources = await pickAudio(true);
@@ -43,11 +49,12 @@ export async function importFiles() {
 }
 
 export function Sidebar({ style }: { style?: object }) {
-  const { searching, query, tagFilter, sort } = useSidebar();
+  const { searching, query, tagFilter, sort, bpm, musicalKey } = useSidebar();
+  const hasTempoKey = useLibrary((s) => s.tracks.some((t) => t.currentVersion?.bpm || t.currentVersion?.key));
   const tags = useLibrary((s) => s.tags);
   const loaded = useLibrary((s) => s.loaded);
   const total = useLibrary((s) => s.tracks.length);
-  const visible = useVisibleTracks({ query, tagFilter, filter: 'all', sort });
+  const visible = useVisibleTracks({ query, tagFilter, filter: 'all', sort, bpm, musicalKey });
   const searchRef = useRef<InputRef>(null);
 
   useEffect(() => {
@@ -59,12 +66,12 @@ export function Sidebar({ style }: { style?: object }) {
   return (
     <View style={[styles.sidebar, style]}>
       <View style={[styles.header, { height: TAB_BAR_HEIGHT, paddingTop: isDesktop ? 4 : 0 }]} {...dragRegion}>
-        {isDesktop ? <View style={{ width: 70 }} {...dragRegion} /> : <Text style={styles.brand}>Pocket</Text>}
-        <IconButton label="Hide sidebar (⌘\)" onPress={toggleSidebar}>
+        {isMacDesktop ? <View style={{ width: 70 }} {...dragRegion} /> : <Text style={styles.brand}>Pocket</Text>}
+        <IconButton label={`Hide sidebar (${modKey}\\)`} onPress={toggleSidebar}>
           <PanelLeft size={15} color={colors.textDim} strokeWidth={1.8} />
         </IconButton>
         <View style={{ flex: 1, alignSelf: 'stretch' }} {...dragRegion} />
-        <IconButton label="Search (⌘F)" onPress={toggleSearch} active={searching}>
+        <IconButton label={`Search (${modKey}F)`} onPress={toggleSearch} active={searching}>
           <Search size={15} color={colors.textDim} strokeWidth={2} />
         </IconButton>
         <IconButton label="Import audio" onPress={() => void importFiles()}>
@@ -106,7 +113,13 @@ export function Sidebar({ style }: { style?: object }) {
       </Animated.View>
 
       <View style={styles.pills}>
-        <Pill label="All" count={total} active={!tagFilter} onPress={() => useSidebar.setState({ tagFilter: null })} />
+        <Pill label="All" count={total} active={!tagFilter && !bpm && !musicalKey} onPress={() => useSidebar.setState({ tagFilter: null, bpm: null, musicalKey: null })} />
+        {hasTempoKey || bpm || musicalKey ? (
+          <>
+            <Pill label={bpm ? bpmLabel(bpm) : 'BPM'} active={!!bpm} onPress={() => openBpmFilter(bpm, (r) => useSidebar.setState({ bpm: r }))} />
+            <Pill label={musicalKey ? shortKey(musicalKey) : 'Key'} active={!!musicalKey} onPress={() => openKeyFilter(musicalKey, (k) => useSidebar.setState({ musicalKey: k }))} />
+          </>
+        ) : null}
         {tags.map((t) => (
           <Pill
             key={t.id}
@@ -125,6 +138,11 @@ export function Sidebar({ style }: { style?: object }) {
       <View style={styles.sectionHead}>
         <Text style={styles.sectionTitle}>{tagFilter ? tags.find((t) => t.id === tagFilter)?.name : query ? 'Results' : 'Tracks'}</Text>
         <View style={{ flex: 1 }} />
+        {visible.length > 1 ? (
+          <IconButton label="Shuffle" size={22} onPress={() => void usePlayer.getState().playTracks(smartShuffle(visible, lastPlayed).map((t) => t.id))}>
+            <Shuffle size={12} color={colors.textFaint} strokeWidth={2} />
+          </IconButton>
+        ) : null}
         <IconButton
           label={`Sort: ${SORT_LABEL[sort]}`}
           size={22}
@@ -146,7 +164,7 @@ export function Sidebar({ style }: { style?: object }) {
         ListEmptyComponent={
           loaded ? (
             <Text variant="caption" style={{ padding: 12, lineHeight: 18 }}>
-              {query || tagFilter ? 'No matching tracks.' : 'Drop audio files anywhere in this window to upload them.'}
+              {query || tagFilter || bpm || musicalKey ? 'No matching tracks.' : 'Drop audio files anywhere in this window to upload them.'}
             </Text>
           ) : undefined
         }
@@ -164,7 +182,7 @@ const SidebarRow = memo(function SidebarRow({ track, list, index }: { track: Tra
   const isCurrent = usePlayer((s) => s.queue[s.index]?.trackId === track.id);
   const playing = usePlayer((s) => s.playing && s.queue[s.index]?.trackId === track.id);
   const [hover, setHover] = useState(false);
-  const meta = [formatDuration(track.currentVersion?.durationMs), track.versionCount > 1 ? `v${track.currentVersion?.versionNumber}` : null].filter(Boolean).join(' · ');
+  const duration = formatDuration(track.currentVersion?.durationMs);
 
   const play = () => void usePlayer.getState().playTracks(list.map((t) => t.id), index);
   const openMenu = () =>
@@ -199,7 +217,8 @@ const SidebarRow = memo(function SidebarRow({ track, list, index }: { track: Tra
           {track.title}
         </Text>
         <Text numberOfLines={1} style={{ fontSize: 11, color: colors.textFaint, marginTop: 1 }}>
-          {meta || ' '}
+          <Text style={{ color: statusInk(track.status) }}>{statusLabel(track.status)}</Text>
+          {duration ? ` · ${duration}` : ''}
         </Text>
       </View>
       {hover ? (
@@ -241,9 +260,21 @@ function SidebarFooter() {
   const user = useAuth((s) => s.user);
   const watcher = useWatcher();
   const onProfile = useUi((s) => s.path === '/profile');
+  const onTodo = useUi((s) => s.path === '/todo');
+  const todoCount = useTodos((s) => openTodoCount(s.items));
   const folderName = watcher.folder?.split(/[\\/]/).filter(Boolean).pop();
+  useEffect(() => {
+    void useTodos.getState().refresh();
+  }, []);
   return (
     <View style={styles.footer}>
+      <FooterRow
+        icon={<ListTodo size={14} color={colors.textDim} strokeWidth={1.8} />}
+        label="To-do"
+        right={todoCount ? <Text style={{ fontSize: 11.5, color: colors.textFaint, fontVariant: ['tabular-nums'] }}>{todoCount}</Text> : undefined}
+        active={onTodo}
+        onPress={() => router.push('/todo')}
+      />
       {isDesktop ? (
         <FooterRow
           icon={<FolderSync size={14} color={watcher.active ? '#9FD8A4' : colors.textFaint} strokeWidth={1.8} />}

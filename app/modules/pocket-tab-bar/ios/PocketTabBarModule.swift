@@ -5,16 +5,17 @@ public final class PocketTabBarModule: Module {
   public func definition() -> ModuleDefinition {
     Name("PocketTabBar")
 
+    // Install before the system tab bar first lays out. Only affects pills inside a UITabBar.
     OnCreate {
-      DispatchQueue.main.async {
-        UITabBar.appearance().itemPositioning = .fill
-      }
+      DispatchQueue.main.async { TabBarStretcher.install() }
+      LaunchScreenCache.clearIfStale()
     }
 
-    /// Requests full-width item positioning on any mounted UITabBarController.
+    /// Stretches the system (UIKit) tab bar's pill across to the prominent "+" tab.
     Function("configureSystemTabBar") {
       DispatchQueue.main.async {
-        PocketTabBarModule.applySystemTabBarFill()
+        TabBarStretcher.install()
+        TabBarStretcher.refresh()
       }
     }
 
@@ -30,54 +31,6 @@ public final class PocketTabBarModule: Module {
       }
     }
   }
-
-  private static func applySystemTabBarFill() {
-    UITabBar.appearance().itemPositioning = .fill
-    for scene in UIApplication.shared.connectedScenes {
-      guard let windowScene = scene as? UIWindowScene else { continue }
-      for window in windowScene.windows {
-        if let root = window.rootViewController {
-          applyFillRecursively(from: root)
-        }
-      }
-    }
-  }
-
-  private static func applyFillRecursively(from vc: UIViewController) {
-    if let tabVC = vc as? UITabBarController {
-      let bar = tabVC.tabBar
-      bar.itemPositioning = .fill
-
-      let std = bar.standardAppearance.copy()
-      std.stackedItemPositioning = .fill
-      bar.standardAppearance = std
-
-      if let edge = bar.scrollEdgeAppearance?.copy() {
-        edge.stackedItemPositioning = .fill
-        bar.scrollEdgeAppearance = edge
-      }
-
-      for item in bar.items ?? [] {
-        if let itemStd = item.standardAppearance?.copy() {
-          itemStd.stackedItemPositioning = .fill
-          item.standardAppearance = itemStd
-        }
-        if let itemEdge = item.scrollEdgeAppearance?.copy() {
-          itemEdge.stackedItemPositioning = .fill
-          item.scrollEdgeAppearance = itemEdge
-        }
-      }
-
-      bar.setNeedsLayout()
-      bar.layoutIfNeeded()
-    }
-    for child in vc.children {
-      applyFillRecursively(from: child)
-    }
-    if let presented = vc.presentedViewController {
-      applyFillRecursively(from: presented)
-    }
-  }
 }
 
 private struct TabItem: Equatable {
@@ -91,6 +44,21 @@ private struct TabItem: Equatable {
 /// Apple's native iOS 26/27 interactive Liquid Glass droplet lens (_UILiquidLensView).
 private final class TallSegmentedControl: UISegmentedControl {
   var preferredHeight: CGFloat = 62
+
+  /// UISegmentedControl only lets you scrub the selection bubble when the press starts on the
+  /// already-selected segment. Apple's tab bar starts it under the finger on any tab, so move the
+  /// selection to the pressed segment first, then let UIKit track the touch as usual.
+  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+    if let touch = touches.first, numberOfSegments > 0, bounds.width > 0 {
+      let x = touch.location(in: self).x
+      let index = max(0, min(numberOfSegments - 1, Int(x / (bounds.width / CGFloat(numberOfSegments)))))
+      if index != selectedSegmentIndex {
+        selectedSegmentIndex = index
+        sendActions(for: .valueChanged)
+      }
+    }
+    super.touchesBegan(touches, with: event)
+  }
 
   override var intrinsicContentSize: CGSize {
     CGSize(width: super.intrinsicContentSize.width, height: preferredHeight)
@@ -135,6 +103,10 @@ public final class PocketTabBarView: ExpoView {
   private let addGlassView = UIVisualEffectView()
   private let segmentedControl = TallSegmentedControl()
   private let addButton = UIButton(type: .system)
+  /// Black wash over the glass so it matches the system tab bar's darker material.
+  private let pillShade = UIView()
+  private let addShade = UIView()
+  private static let shadeAlpha: CGFloat = 0.32
 
   private var tabs: [TabItem] = []
   private var selectedIndex: Int = 0
@@ -162,6 +134,12 @@ public final class PocketTabBarView: ExpoView {
     addButton.tintColor = .white
     addButton.accessibilityLabel = "Add audio"
     addButton.addTarget(self, action: #selector(handleAddTap), for: .touchUpInside)
+    for (shade, glass) in [(pillShade, pillGlassView), (addShade, addGlassView)] {
+      shade.backgroundColor = UIColor(white: 0, alpha: PocketTabBarView.shadeAlpha)
+      shade.isUserInteractionEnabled = false
+      shade.layer.cornerCurve = .continuous
+      glass.contentView.addSubview(shade)
+    }
     addGlassView.contentView.addSubview(addButton)
 
     segmentedControl.clipsToBounds = false
@@ -170,7 +148,7 @@ public final class PocketTabBarView: ExpoView {
     segmentedControl.tintColor = .white
     // Match UITabBar's dark translucent resting selection pill on dark Liquid Glass
     // while keeping Apple's interactive _UILiquidLensView rainbow droplet on press/drag.
-    segmentedControl.selectedSegmentTintColor = UIColor(white: 0.0, alpha: 0.42)
+    segmentedControl.selectedSegmentTintColor = UIColor(white: 0.0, alpha: 0.68)
     segmentedControl.setTitleTextAttributes([.foregroundColor: UIColor.white], for: .normal)
     segmentedControl.setTitleTextAttributes([.foregroundColor: UIColor.white], for: .selected)
     segmentedControl.addTarget(self, action: #selector(handleSegmentChanged), for: .valueChanged)
@@ -209,6 +187,10 @@ public final class PocketTabBarView: ExpoView {
     pillGlassView.frame = pillFrame
     addGlassView.frame = addFrame
     addButton.frame = addGlassView.bounds
+    pillShade.frame = pillGlassView.bounds
+    addShade.frame = addGlassView.bounds
+    pillShade.layer.cornerRadius = h / 2
+    addShade.layer.cornerRadius = h / 2
 
     segmentedControl.preferredHeight = h
     segmentedControl.frame = pillFrame
@@ -354,5 +336,21 @@ public final class PocketTabBarView: ExpoView {
 
   @objc private func handleAddTap() {
     onPressAdd([:])
+  }
+}
+
+/// iOS snapshots the launch screen and keeps showing that snapshot even after an update changes
+/// it, until the app is deleted. Dropping the snapshot folder once per launch-screen revision
+/// makes the next launch show the current one. Bump `revision` whenever the splash changes.
+enum LaunchScreenCache {
+  static let revision = 2
+  static let key = "pocket.launchScreenCacheRevision"
+
+  static func clearIfStale() {
+    let defaults = UserDefaults.standard
+    guard defaults.integer(forKey: key) < revision else { return }
+    let lib = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+    try? FileManager.default.removeItem(at: lib.appendingPathComponent("SplashBoard"))
+    defaults.set(revision, forKey: key)
   }
 }

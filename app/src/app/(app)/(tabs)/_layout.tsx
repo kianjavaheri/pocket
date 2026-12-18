@@ -2,8 +2,11 @@ import { router, usePathname } from 'expo-router';
 import { NativeTabs } from 'expo-router/native-tabs';
 import { TabList, Tabs, TabSlot, TabTrigger } from 'expo-router/ui';
 import { useEffect } from 'react';
+import { View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { configureSystemTabBar } from '../../../../modules/pocket-tab-bar';
+import { bottomOffset, CHROME_GAP, CHROME_SIDE, TAB_BAR_H } from '@/components/bottomChrome';
 import { GlassTabBar, NowPlaying } from '@/components/GlassTabBar';
 import { haptic } from '@/components/primitives';
 import { useTabBarStyle } from '@/components/tabBarStyle';
@@ -29,9 +32,10 @@ function GlassTabsLayout() {
       {/* Registers the routes; the visible triggers live in GlassTabBar. */}
       <TabList style={{ display: 'none' }}>
         <TabTrigger name="index" href="/" />
+        <TabTrigger name="todo" href="/todo" />
         <TabTrigger name="profile" href="/profile" />
       </TabList>
-      <GlassTabBar active={path === '/profile' ? 'profile' : 'index'} />
+      <GlassTabBar active={path === '/profile' ? 'profile' : path === '/todo' ? 'todo' : 'index'} />
     </Tabs>
   );
 }
@@ -51,16 +55,35 @@ async function addAudio() {
  */
 function NativeTabBarLayout() {
   const hasTrack = !!useCurrentTrack();
+  const insets = useSafeAreaInsets();
   useEffect(() => {
     configureSystemTabBar();
     const id = setTimeout(configureSystemTabBar, 150);
     return () => clearTimeout(id);
   }, [hasTrack]);
+  // Our own now-playing bar floats above the system bar (not NativeTabs.BottomAccessory: iOS
+  // sizes that as a fixed thin capsule).
+  return (
+    <>
+      <SystemTabs />
+      {/* Always mounted (NowPlaying renders nothing without a track) so it can animate in and out. */}
+      <View pointerEvents="box-none" style={{ position: 'absolute', left: CHROME_SIDE, right: CHROME_SIDE, bottom: bottomOffset(insets.bottom) + TAB_BAR_H + CHROME_GAP }}>
+        <NowPlaying />
+      </View>
+    </>
+  );
+}
+
+function SystemTabs() {
   return (
     <NativeTabs tintColor={colors.text} minimizeBehavior="never">
       <NativeTabs.Trigger name="index">
         <NativeTabs.Trigger.Icon sf="waveform" />
         <NativeTabs.Trigger.Label>Library</NativeTabs.Trigger.Label>
+      </NativeTabs.Trigger>
+      <NativeTabs.Trigger name="todo">
+        <NativeTabs.Trigger.Icon sf={{ default: 'checklist', selected: 'checklist.checked' }} />
+        <NativeTabs.Trigger.Label>To-do</NativeTabs.Trigger.Label>
       </NativeTabs.Trigger>
       <NativeTabs.Trigger name="profile">
         <NativeTabs.Trigger.Icon sf={{ default: 'person', selected: 'person.fill' }} />
@@ -70,11 +93,6 @@ function NativeTabBarLayout() {
         <NativeTabs.Trigger.Icon sf="plus" />
         <NativeTabs.Trigger.Label hidden>Add</NativeTabs.Trigger.Label>
       </NativeTabs.Trigger>
-      {hasTrack ? (
-        <NativeTabs.BottomAccessory>
-          <NowPlaying bare />
-        </NativeTabs.BottomAccessory>
-      ) : null}
     </NativeTabs>
   );
 }

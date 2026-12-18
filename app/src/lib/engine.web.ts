@@ -1,0 +1,209 @@
+// Desktop + browser: Web Audio. Each version is fetched and decoded once into an AudioBuffer, so
+// seeks start from memory (a few ms, with a tiny crossfade so jumps don't click) and the loop is
+// AudioBufferSourceNode's own loopStart/loopEnd: sample-accurate, no timers, no seeking.
+import { isDesktop } from './desktop';
+import type { Engine, EngineLoop, EngineSource, RemoteCommand } from './engine.types';
+
+/** Decoded audio is ~10 MB per stereo minute; keep a few tracks (current, next, A/B partner). */
+const CACHE_BYTES = (isDesktop ? 900 : 350) * 1024 ** 2;
+const FADE = 0.006;
+
+type Entry = { promise: Promise<AudioBuffer>; buffer?: AudioBuffer; used: number };
+
+let ctx: AudioContext | null = null;
+let master: GainNode | null = null;
+let volume = 1;
+const buffers = new Map<string, Entry>();
+
+let current: { id: string; buffer: AudioBuffer } | null = null;
+let voice: { source: AudioBufferSourceNode; gain: GainNode } | null = null;
+let playing = false;
+/** Position (s) at `startedAt` (context time) while playing; the position itself while paused. */
+let offset = 0;
+let startedAt = 0;
+let loop: EngineLoop | null = null;
+
+const ended: (() => void)[] = [];
+const remote: ((e: RemoteCommand) => void)[] = [];
+
+function context(): AudioContext {
+  if (!ctx) {
+    const Ctx = globalThis.AudioContext ?? (globalThis as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    ctx = new Ctx({ latencyHint: 'interactive' });
+    master = ctx.createGain();
+    master.gain.value = volume;
+    master.connect(ctx.destination);
+  }
+  return ctx;
+}
+
+function evict(keep: string) {
+  let total = 0;
+  const byRecent = [...buffers.entries()].sort((a, b) => b[1].used - a[1].used);
+  for (const [id, e] of byRecent) {
+    if (!e.buffer) continue;
+    total += e.buffer.length * e.buffer.numberOfChannels * 4;
+    if (total > CACHE_BYTES && id !== keep && id !== current?.id) buffers.delete(id);
+  }
+}
+
+function decode(src: EngineSource): Promise<AudioBuffer> {
+  const hit = buffers.get(src.id);
+  if (hit) {
+    hit.used = Date.now();
+    return hit.promise;
+  }
+  const entry = { used: Date.now() } as Entry;
+  entry.promise = (async () => {
+    const res = await fetch(src.url);
+    if (!res.ok) throw new Error(`Couldn't load audio (${res.status})`);
+    const buffer = await context().decodeAudioData(await res.arrayBuffer());
+    entry.buffer = buffer;
+    evict(src.id);
+    return buffer;
+  })();
+  entry.promise.catch(() => buffers.delete(src.id));
+  buffers.set(src.id, entry);
+  return entry.promise;
+}
+
+/** Where playback is now, folding the loop back in once the source has wrapped. */
+function position(): number {
+  if (!playing || !ctx) return offset;
+  const p = offset + (ctx.currentTime - startedAt);
+  if (loop && offset < loop.end && p >= loop.end) return loop.start + ((p - loop.end) % (loop.end - loop.start));
+  return Math.min(p, current?.buffer.duration ?? p);
+}
+
+/** Past the loop end means the loop start. */
+const entry = (s: number) => (loop && s >= loop.end ? loop.start : s);
+
+function silence() {
+  if (!voice || !ctx) return;
+  const { source, gain } = voice;
+  voice = null;
+  source.onended = null;
+  const t = ctx.currentTime;
+  gain.gain.setValueAtTime(gain.gain.value, t);
+  gain.gain.linearRampToValueAtTime(0, t + FADE);
+  source.stop(t + FADE + 0.002);
+}
+
+function start(at: number) {
+  if (!current) return;
+  const c = context();
+  silence();
+  const source = c.createBufferSource();
+  source.buffer = current.buffer;
+  applyLoop(source);
+  const gain = c.createGain();
+  source.connect(gain).connect(master!);
+  const t = c.currentTime;
+  gain.gain.setValueAtTime(0, t);
+  gain.gain.linearRampToValueAtTime(1, t + FADE);
+  source.start(t, Math.min(at, Math.max(0, current.buffer.duration - 0.001)));
+  source.onended = () => {
+    if (voice?.source !== source) return;
+    voice = null;
+    playing = false;
+    offset = current?.buffer.duration ?? 0;
+    ended.forEach((cb) => cb());
+  };
+  voice = { source, gain };
+  offset = at;
+  startedAt = t;
+  playing = true;
+}
+
+function applyLoop(source: AudioBufferSourceNode) {
+  source.loop = !!loop;
+  if (loop) {
+    source.loopStart = loop.start;
+    source.loopEnd = loop.end;
+  }
+}
+
+function setMediaSession(meta: { title: string; artist: string; album: string; artworkUrl?: string }, canNext: boolean, canPrevious: boolean) {
+  const ms = (globalThis.navigator as Navigator | undefined)?.mediaSession;
+  if (!ms || typeof MediaMetadata === 'undefined') return;
+  ms.metadata = new MediaMetadata({ title: meta.title, artist: meta.artist, album: meta.album, artwork: meta.artworkUrl ? [{ src: meta.artworkUrl }] : [] });
+  const send = (command: RemoteCommand['command'], position?: number) => remote.forEach((cb) => cb({ command, position }));
+  const set = (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
+    try {
+      ms.setActionHandler(action, handler);
+    } catch {}
+  };
+  set('play', () => send('play'));
+  set('pause', () => send('pause'));
+  set('nexttrack', canNext ? () => send('next') : null);
+  set('previoustrack', canPrevious ? () => send('previous') : null);
+  set('seekto', (d) => send('seek', d.seekTime));
+}
+
+export const engine: Engine = {
+  unlock() {
+    const c = context();
+    if (c.state === 'suspended') void c.resume();
+  },
+  async prepare(src) {
+    await decode(src);
+  },
+  async load(src, at, nextLoop) {
+    const buffer = await decode(src);
+    silence();
+    playing = false;
+    current = { id: src.id, buffer };
+    loop = nextLoop && nextLoop.end - nextLoop.start >= 0.05 ? { start: nextLoop.start, end: Math.min(nextLoop.end, buffer.duration) } : null;
+    offset = entry(Math.max(0, Math.min(at, buffer.duration)));
+    return buffer.duration;
+  },
+  play() {
+    if (!current || playing) return;
+    engine.unlock();
+    start(offset >= current.buffer.duration && !loop ? 0 : offset);
+  },
+  pause() {
+    if (!playing) return;
+    offset = position();
+    playing = false;
+    silence();
+  },
+  seek(seconds) {
+    if (!current) return;
+    const at = entry(Math.max(0, Math.min(seconds, current.buffer.duration)));
+    if (playing) start(at);
+    else offset = at;
+  },
+  setLoop(next) {
+    const at = position();
+    loop = next && current && next.end - next.start >= 0.05 ? { start: next.start, end: Math.min(next.end, current.buffer.duration) } : null;
+    if (!playing || !voice) {
+      offset = entry(at);
+      return;
+    }
+    if (loop && at >= loop.end) return start(loop.start);
+    // Re-anchor, then retarget the live source: no restart, so no gap.
+    offset = at;
+    startedAt = ctx!.currentTime;
+    applyLoop(voice.source);
+  },
+  setVolume(v) {
+    volume = v;
+    if (master && ctx) master.gain.setTargetAtTime(v, ctx.currentTime, 0.01);
+  },
+  stop() {
+    silence();
+    playing = false;
+    current = null;
+    offset = 0;
+    loop = null;
+  },
+  async status() {
+    return { position: position(), playing };
+  },
+  setNowPlaying: setMediaSession,
+  localFile: () => null,
+  onEnded: (cb) => void ended.push(cb),
+  onRemote: (cb) => void remote.push(cb),
+  onState: () => {},
+};

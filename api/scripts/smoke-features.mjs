@@ -1,0 +1,167 @@
+// Smoke test for status, to-dos/comments, range notes, analysis, dedupe and share-link options.
+// Usage: node scripts/smoke-features.mjs [baseUrl]   (default http://localhost:8788)
+// Creates a throwaway account and deletes what it made.
+
+const BASE = process.argv[2] ?? "http://localhost:8788";
+let token = "";
+let passed = 0;
+
+function assert(cond, msg) {
+	if (!cond) throw new Error(`FAIL: ${msg}`);
+	passed++;
+}
+
+async function api(method, path, body, headers = {}) {
+	const init = { method, headers: { ...headers }, redirect: "manual" };
+	if (token && !headers.noauth) init.headers.authorization = `Bearer ${token}`;
+	delete init.headers.noauth;
+	if (body instanceof Uint8Array || typeof body === "string") init.body = body;
+	else if (body !== undefined) {
+		init.body = JSON.stringify(body);
+		init.headers["content-type"] = "application/json";
+	}
+	const res = await fetch(BASE + path, init);
+	const text = await res.text();
+	let json = null;
+	try {
+		json = text ? JSON.parse(text) : null;
+	} catch {}
+	return { status: res.status, json, text, headers: res.headers };
+}
+
+const peaksA = Array.from({ length: 200 }, (_, i) => Math.round(Math.abs(Math.sin(i / 7)) * 100) / 100);
+const peaksB = peaksA.map((p, i) => (i === 50 ? 0.33 : p));
+
+async function upload(filename, bytes, { peaks = peaksA, analysis = { lufs: -9.5, peakDb: -0.3, bpm: 140, key: "F minor", sampleRate: 44100, channels: 2 } } = {}) {
+	const init = await api("POST", "/api/uploads", { filename, sizeBytes: bytes.length, mime: "audio/wav" });
+	assert(init.status === 201, `create upload ${init.status} ${init.text}`);
+	const part = await api("PUT", `/api/uploads/${init.json.versionId}/parts/1`, bytes, { "content-type": "application/octet-stream" });
+	assert(part.status === 200, `part ${part.status}`);
+	const done = await api("POST", `/api/uploads/${init.json.versionId}/complete`, { parts: [part.json], durationMs: 60000, peaks, analysis });
+	assert(done.status === 200, `complete ${done.status} ${done.text}`);
+	return { init: init.json, track: done.json };
+}
+
+const email = `smoke-f-${Date.now()}@example.com`;
+let r = await api("POST", "/api/auth/signup", { email, password: "correct horse battery", displayName: "Feature Smoke" });
+assert(r.status === 201, `signup ${r.status}`);
+token = r.json.token;
+
+// --- status + auto-versioning by filename
+const bytes = new Uint8Array(2000).fill(7);
+let up = await upload("Night Drive.wav", bytes);
+assert(up.track.status === "idea" && up.track.statusAuto, `new track is idea: ${up.track.status}`);
+assert(up.track.currentVersion.bpm === 140 && up.track.currentVersion.key === "F minor", "analysis saved");
+assert(up.track.currentVersion.lufs === -9.5 && up.track.currentVersion.analyzed, "lufs + analyzed");
+const trackId = up.track.id;
+
+up = await upload("Night Drive (Master).wav", new Uint8Array(2000).fill(8), { peaks: peaksB });
+assert(up.track.id === trackId && up.track.versionCount === 2, "render word grouped as version");
+assert(up.track.status === "wip", `2 versions → wip: ${up.track.status}`);
+
+// identical re-render → dropped
+up = await upload("night drive_final.wav", new Uint8Array(2000).fill(8), { peaks: peaksB });
+assert(up.track.duplicateOfVersion === 2 && up.track.versionCount === 2, `duplicate dropped: ${JSON.stringify(up.track.duplicateOfVersion)}`);
+
+// same size + peaks but different loudness → kept
+up = await upload("Night Drive v3.wav", new Uint8Array(2000).fill(8), { peaks: peaksB, analysis: { lufs: -8.1, peakDb: 0 } });
+assert(!up.track.duplicateOfVersion && up.track.versionCount === 3, "changed loudness kept");
+
+// manual status sticks; Done + new version → Refining
+r = await api("PATCH", `/api/tracks/${trackId}`, { status: "done" });
+assert(r.json.status === "done" && !r.json.statusAuto, "manual done");
+up = await upload("Night Drive v4.wav", new Uint8Array(2100).fill(9));
+assert(up.track.status === "refining", `done + new version → refining: ${up.track.status}`);
+r = await api("PATCH", `/api/tracks/${trackId}`, { status: "auto" });
+assert(r.json.statusAuto && r.json.status === "refining", `auto with 4 versions → refining: ${r.json.status}`);
+
+// manual bpm/key: pinned, survives analysis, carries to the next version
+const v4 = up.track.currentVersion.id;
+r = await api("PATCH", `/api/tracks/${trackId}/versions/${v4}`, { bpm: 72, key: "A minor" });
+assert(r.json.bpm === 72 && r.json.bpmManual && r.json.key === "A minor", "manual bpm/key");
+r = await api("PATCH", `/api/tracks/${trackId}/versions/${v4}`, { analysis: { bpm: 144, key: "C major", lufs: -10 } });
+assert(r.json.bpm === 72 && r.json.key === "A minor" && r.json.lufs === -10, "analysis doesn't override manual");
+up = await upload("Night Drive v5.wav", new Uint8Array(2200).fill(3), { analysis: { bpm: 144, key: "C major", lufs: -11 } });
+assert(up.track.currentVersion.bpm === 72 && up.track.currentVersion.bpmManual, "manual bpm carried to new version");
+r = await api("PATCH", `/api/tracks/${trackId}/versions/${up.track.currentVersion.id}`, { bpm: null });
+assert(r.json.bpm === null && !r.json.bpmManual && !r.json.analyzed, "clearing manual bpm re-arms detection");
+
+// --- notes: kinds, ranges, done, to-do list
+r = await api("POST", "/api/notes", { trackId, atMs: 30000, body: "kick too loud" });
+assert(r.json.kind === "todo", "heuristic todo");
+const todo = r.json;
+r = await api("POST", "/api/notes", { trackId, atMs: 45000, body: "love this part 🔥" });
+assert(r.json.kind === "comment", "heuristic comment");
+r = await api("POST", "/api/notes", { trackId, atMs: 60000, endMs: 75000, body: "too busy here", kind: "todo" });
+assert(r.json.endMs === 75000, "range note");
+const range = r.json;
+r = await api("POST", "/api/notes", { trackId, atMs: 10000, endMs: 5000, body: "bad range" });
+assert(r.json.endMs === null, "end before start ignored");
+r = await api("GET", "/api/notes?kind=todo");
+assert(r.json.length === 3 && r.json.every((n) => n.kind === "todo"), `todo list: ${r.json.length}`);
+r = await api("PATCH", `/api/notes/${todo.id}`, { done: true });
+assert(r.json.doneAt && r.json.doneVersionId, "done records version");
+r = await api("PATCH", `/api/notes/${todo.id}`, { done: false });
+assert(r.json.doneAt === null, "undone");
+r = await api("PATCH", `/api/notes/${range.id}`, { kind: "comment", endMs: null });
+assert(r.json.kind === "comment" && r.json.endMs === null, "flip kind + clear range");
+r = await api("GET", "/api/notes");
+assert(r.status === 400, "notes needs a filter");
+
+// --- shares: options, password, comments, download
+r = await api("POST", "/api/shares", { kind: "track", targetId: trackId });
+assert(r.status === 201 && r.json.allowComments && !r.json.allowDownload && !r.json.hasPassword, "share defaults");
+const share = r.json;
+const tok = share.token;
+r = await api("GET", `/api/public/shares/${tok}`, undefined, { noauth: true });
+assert(r.status === 200 && r.json.tracks[0].downloadUrl === null && r.json.allowComments, "public share, no download");
+r = await api("POST", `/api/public/shares/${tok}/comments`, { trackId, atMs: 12000, name: "Artist", body: "this goes hard" }, { noauth: true });
+assert(r.status === 201, `listener comment ${r.status} ${r.text}`);
+r = await api("GET", `/api/notes?trackId=${trackId}`);
+const listener = r.json.find((n) => n.authorName === "Artist");
+assert(listener && listener.kind === "comment", "listener comment lands as comment");
+
+r = await api("PATCH", `/api/shares/${tok}`, { allowDownload: true, password: "hunter2", allowComments: false });
+assert(r.json.allowDownload && r.json.hasPassword && !r.json.allowComments, "settings saved");
+r = await api("GET", `/api/public/shares/${tok}`, undefined, { noauth: true });
+assert(r.status === 401, "locked without key");
+r = await api("GET", `/s/${tok}`, undefined, { noauth: true });
+assert(r.status === 401 && r.text.includes('name="password"'), "page shows password form");
+r = await api("POST", `/api/public/shares/${tok}/unlock`, { password: "nope" }, { noauth: true });
+assert(r.status === 401, "wrong password");
+r = await api("POST", `/api/public/shares/${tok}/unlock`, { password: "hunter2" }, { noauth: true });
+assert(r.status === 200 && r.json.key, "unlock");
+const key = r.json.key;
+r = await api("GET", `/api/public/shares/${tok}`, undefined, { noauth: true, "x-share-key": key });
+assert(r.status === 200 && r.json.tracks[0].downloadUrl, "unlocked share has download");
+const dl = await fetch(r.json.tracks[0].downloadUrl);
+assert(dl.status === 200 && (dl.headers.get("content-disposition") ?? "").startsWith("attachment"), "download disposition");
+r = await api("POST", `/api/public/shares/${tok}/comments`, { trackId, atMs: 1, name: "X", body: "y" }, { noauth: true, "x-share-key": key });
+assert(r.status === 403, "comments off");
+
+// page form unlock sets a cookie
+r = await api("POST", `/s/${tok}`, "password=hunter2", { noauth: true, "content-type": "application/x-www-form-urlencoded" });
+assert(r.status === 303, `form unlock redirects: ${r.status}`);
+const cookie = (r.headers.get("set-cookie") ?? "").split(";")[0];
+r = await api("GET", `/s/${tok}`, undefined, { noauth: true, cookie });
+assert(r.status === 200 && r.text.includes("Night Drive"), "cookie unlocks page");
+r = await api("POST", `/s/${tok}`, "password=bad", { noauth: true, "content-type": "application/x-www-form-urlencoded" });
+assert(r.status === 303 && (r.headers.get("location") ?? "").includes("wrong=1"), "wrong form password");
+
+// changing the password invalidates old keys
+await api("PATCH", `/api/shares/${tok}`, { password: "new-pass" });
+r = await api("GET", `/api/public/shares/${tok}`, undefined, { noauth: true, "x-share-key": key });
+assert(r.status === 401, "old key rejected after password change");
+
+// expiry: an expired link is gone, and a new POST makes a fresh one
+await api("PATCH", `/api/shares/${tok}`, { expiresInMs: 60000, password: null });
+r = await api("GET", "/api/shares");
+assert(r.json[0].expiresAt > Date.now(), "expiry set");
+
+// --- cleanup
+r = await api("DELETE", `/api/tracks/${trackId}`);
+assert(r.status === 204, "delete track");
+r = await api("GET", `/s/${tok}`, undefined, { noauth: true });
+assert(r.status === 404, "share gone with track");
+
+console.log(`✔ ${passed} feature checks passed against ${BASE}`);

@@ -2,13 +2,14 @@ import { X } from 'lucide-react-native';
 import { Platform, ScrollView, StyleSheet, Switch, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { AppIconPicker } from '@/components/AppIconPicker';
 import { useBottomChrome } from '@/components/bottomChrome';
 import { Avatar } from '@/components/Cover';
 import { showActiveTab } from '@/components/desktop/tabs';
 import { useTabBarStyle } from '@/components/tabBarStyle';
 import { Button, Divider, IconButton, Text, Touchable } from '@/components/primitives';
 import { api, API_URL } from '@/lib/api';
-import { chooseWatchFolder, clearWatchFolder, isDesktop, useWatcher } from '@/lib/desktop';
+import { askAboutExisting, chooseWatchFolder, clearWatchFolder, isDesktop, useWatcher } from '@/lib/desktop';
 import { useAuth } from '@/stores/auth';
 import { useDownloads } from '@/stores/downloads';
 import { useLibrary } from '@/stores/library';
@@ -72,12 +73,16 @@ export default function Profile() {
       {isDesktop ? (
         <Group title="Export folder">
           <Text variant="caption" style={{ lineHeight: 18, paddingVertical: 10 }}>
-            Point this at the folder FL Studio renders to. New bounces upload automatically — re-render with the same name and it becomes a new version.
+            Point this at the folder FL Studio renders to. Bounces upload automatically — re-render with the same name and it becomes a new version.
           </Text>
           {watcher.folder ? (
             <>
               <Row label={watcher.folder} value={watcher.active ? 'Watching' : watcher.error ? 'Error' : 'Paused'} />
               {watcher.error ? <Text style={{ color: colors.danger, fontSize: 12 }}>{watcher.error}</Text> : null}
+              <Divider />
+              <Touchable onPress={() => void askAboutExisting(true)} accessibilityLabel="Choose what to upload">
+                <Row label="Upload" value={watcher.mode === 'all' ? 'Everything in the folder' : 'New exports only'} />
+              </Touchable>
               <View style={{ flexDirection: 'row', gap: 8, paddingVertical: 10 }}>
                 <Button title="Change folder" variant="secondary" onPress={() => void chooseWatchFolder()} />
                 <Button title="Stop watching" variant="ghost" onPress={clearWatchFolder} />
@@ -127,10 +132,16 @@ export default function Profile() {
 
       {Platform.OS === 'ios' ? (
         <Group title="Appearance">
+          <AppIconPicker />
+          <Divider />
           <Row
             label="System tab bar (UIKit)"
             right={<Switch value={tabBar.style === 'native'} onValueChange={(on) => tabBar.set(on ? 'native' : 'glass')} trackColor={{ true: '#34C759' }} style={{ alignSelf: 'center' }} />}
           />
+        </Group>
+      ) : isDesktop ? (
+        <Group title="Appearance">
+          <AppIconPicker />
         </Group>
       ) : null}
 

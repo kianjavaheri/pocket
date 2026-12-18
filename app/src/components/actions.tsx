@@ -1,5 +1,4 @@
 import type { Track } from '@shared/types';
-import * as Clipboard from 'expo-clipboard';
 import { router } from 'expo-router';
 import {
   CloudOff,
@@ -14,7 +13,7 @@ import {
   Check,
   Plus,
 } from 'lucide-react-native';
-import { Platform, ScrollView, Share as RNShare, View } from 'react-native';
+import { Platform, ScrollView, View } from 'react-native';
 
 import { api, ApiError } from '@/lib/api';
 import { pickAudio, pickImage } from '@/lib/pick';
@@ -25,6 +24,7 @@ import { type SheetAction, ui, useUi } from '@/stores/ui';
 import { useUploads } from '@/stores/uploads';
 import { colors, tints } from '@/theme';
 import { Text, Touchable } from './primitives';
+import { openShareSheet } from './ShareSheet';
 import { closeTrackSheetIfOpen } from './TrackSheet';
 
 const web = Platform.OS === 'web';
@@ -33,18 +33,9 @@ const icDanger = { ...ic, color: colors.danger };
 
 const report = (e: unknown) => ui.toast(e instanceof ApiError ? e.message : 'Something went wrong.');
 
-export async function shareLink(id: string, title: string) {
-  try {
-    const share = await api.createShare(id);
-    if (Platform.OS === 'web') {
-      await Clipboard.setStringAsync(share.url);
-      ui.toast('Share link copied');
-    } else {
-      await RNShare.share({ url: share.url, message: Platform.OS === 'ios' ? undefined : share.url, title });
-    }
-  } catch (e) {
-    report(e);
-  }
+/** The share sheet: link, copy/share, and its options (downloads, comments, password, expiry). */
+export function shareLink(id: string, title: string) {
+  openShareSheet(id, title);
 }
 
 export function openTrackActions(track: Track, opts: { withPlay?: boolean; extra?: SheetAction[] } = {}) {
@@ -71,12 +62,11 @@ export function openTrackActions(track: Track, opts: { withPlay?: boolean; extra
   actions.push(
     { label: 'Tags', icon: <TagIcon {...ic} />, onPress: () => openTagPicker(track), separatorBefore: actions.length > 0 },
     { label: 'Upload new version', icon: <Upload {...ic} />, onPress: () => uploadNewVersion(track) },
-    { label: 'Copy share link', icon: <Link2 {...ic} />, onPress: () => shareLink(track.id, track.title) },
+    { label: 'Share…', icon: <Link2 {...ic} />, onPress: () => shareLink(track.id, track.title) },
     { label: 'Rename', icon: <Pencil {...ic} />, onPress: () => renameTrack(track), separatorBefore: true },
     { label: track.coverUrl ? 'Change cover' : 'Add cover', icon: <ImageIcon {...ic} />, onPress: () => changeCover(track) },
     { label: 'Delete', icon: <Trash2 {...icDanger} />, destructive: true, onPress: () => deleteTrack(track), separatorBefore: true },
   );
-  if (Platform.OS !== 'web') actions[actions.findIndex((a) => a.label === 'Copy share link')]!.label = 'Share link';
   ui.actions({ title: track.title, subtitle: track.versionCount > 1 ? `${track.versionCount} versions` : undefined, actions });
 }
 

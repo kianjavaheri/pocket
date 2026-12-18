@@ -12,10 +12,13 @@ import { useEffect } from 'react';
 import { AppState, Platform, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
+import { LaunchReveal } from '@/components/LaunchReveal';
 import { DropZone } from '@/components/DropZone';
 import { DialogHost, Toast } from '@/components/Sheet';
 import { isDesktop, startWatcher, stopWatcher } from '@/lib/desktop';
 import { startLive, stopLive } from '@/lib/live';
+import { runPendingAction } from '@/lib/remoteActions';
+import { startWidgetSync } from '@/lib/widget';
 import { backfillLibrary } from '@/lib/waveforms';
 import { useAuth } from '@/stores/auth';
 import { useDownloads } from '@/stores/downloads';
@@ -47,6 +50,8 @@ export default function RootLayout() {
       void useLibrary.getState().load(userId);
       startLive();
       if (isDesktop) void startWatcher();
+      runPendingAction();
+      return startWidgetSync();
     }
     if (status === 'signedOut') {
       stopLive();
@@ -70,7 +75,10 @@ export default function RootLayout() {
       if (s.files !== prev.files) void backfillLibrary();
     });
     const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active' && useAuth.getState().status === 'signedIn') void useLibrary.getState().refresh();
+      if (state === 'active' && useAuth.getState().status === 'signedIn') {
+        void useLibrary.getState().refresh();
+        runPendingAction();
+      }
     });
     return () => {
       unsub();
@@ -78,10 +86,6 @@ export default function RootLayout() {
       sub.remove();
     };
   }, []);
-
-  useEffect(() => {
-    if (fontsLoaded && status !== 'loading') void SplashScreen.hideAsync();
-  }, [fontsLoaded, status]);
 
   if (!fontsLoaded || status === 'loading') return <View style={{ flex: 1, backgroundColor: colors.bg }} />;
   const signedIn = status === 'signedIn';
@@ -102,6 +106,8 @@ export default function RootLayout() {
         <DropZone />
         <DialogHost />
         <Toast />
+        {/* Hides the native splash once it's drawn an identical copy, then plays the launch reveal. */}
+        <LaunchReveal />
       </GestureHandlerRootView>
     </ThemeProvider>
   );

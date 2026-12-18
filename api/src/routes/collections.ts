@@ -1,5 +1,5 @@
 import type { Context } from "hono";
-import type { Note } from "../../../shared/types.ts";
+import { looksLikeComment, type Note, type NoteKind } from "../../../shared/types.ts";
 import { type AppEnv, createRouter, fail, newId, now, originOf } from "../context.ts";
 import { deleteObjects, loadPacks } from "../lib/library.ts";
 import { body, z } from "../lib/validate.ts";
@@ -121,21 +121,62 @@ packs.put("/:id/cover", async (c) => {
 	return c.json(await packJson(c, p.id));
 });
 
-// ---------------------------------------------------------------- notes (timestamped comments)
+// ---------------------------------------------------------------- notes (timestamped to-dos + comments)
 
 export const notes = createRouter();
 
-type NoteRow = { id: string; track_id: string; version_id: string | null; at_ms: number; body: string; created_at: number };
-const toNote = (n: NoteRow): Note => ({ id: n.id, trackId: n.track_id, versionId: n.version_id, atMs: n.at_ms, body: n.body, createdAt: n.created_at });
+export type NoteRow = {
+	id: string;
+	track_id: string;
+	version_id: string | null;
+	kind: NoteKind;
+	at_ms: number;
+	end_ms: number | null;
+	body: string;
+	done_at: number | null;
+	done_version_id: string | null;
+	author_name: string | null;
+	created_at: number;
+};
+export const toNote = (n: NoteRow): Note => ({
+	id: n.id,
+	trackId: n.track_id,
+	versionId: n.version_id,
+	kind: n.kind ?? "todo",
+	atMs: n.at_ms,
+	endMs: n.end_ms ?? null,
+	body: n.body,
+	doneAt: n.done_at ?? null,
+	doneVersionId: n.done_version_id ?? null,
+	authorName: n.author_name ?? null,
+	createdAt: n.created_at,
+});
 
+const DONE_KEEP_MS = 14 * 24 * 3600_000;
+
+/** `?trackId=` for one track's notes, or `?kind=todo` for every open to-do (+ recently done) across the library. */
 notes.get("/", async (c) => {
 	const trackId = c.req.query("trackId");
-	if (!trackId) fail(400, "missing_track", "trackId is required.");
-	const { results } = await c.env.DB.prepare("SELECT * FROM notes WHERE track_id = ? AND user_id = ? ORDER BY at_ms")
-		.bind(trackId, c.get("userId"))
-		.all<NoteRow>();
-	return c.json(results.map(toNote));
+	const userId = c.get("userId");
+	if (trackId) {
+		const { results } = await c.env.DB.prepare("SELECT * FROM notes WHERE track_id = ? AND user_id = ? ORDER BY at_ms")
+			.bind(trackId, userId)
+			.all<NoteRow>();
+		return c.json(results.map(toNote));
+	}
+	if (c.req.query("kind") === "todo") {
+		const { results } = await c.env.DB.prepare(
+			"SELECT * FROM notes WHERE user_id = ? AND kind = 'todo' AND (done_at IS NULL OR done_at > ?) ORDER BY created_at DESC LIMIT 1000",
+		)
+			.bind(userId, now() - DONE_KEEP_MS)
+			.all<NoteRow>();
+		return c.json(results.map(toNote));
+	}
+	fail(400, "missing_filter", "trackId or kind=todo is required.");
 });
+
+const kind = z.enum(["todo", "comment"]);
+const endMs = z.number().int().min(0).nullable().optional();
 
 notes.post("/", async (c) => {
 	const input = await body(
@@ -144,24 +185,61 @@ notes.post("/", async (c) => {
 			trackId: z.string(),
 			versionId: z.string().nullable().optional(),
 			atMs: z.number().int().min(0),
+			endMs,
+			kind: kind.optional(),
 			body: z.string().trim().min(1).max(2000),
 		}),
 	);
 	const owns = await c.env.DB.prepare("SELECT 1 FROM tracks WHERE id = ? AND user_id = ?").bind(input.trackId, c.get("userId")).first();
 	if (!owns) fail(404, "not_found", "Track not found.");
-	const row: NoteRow = { id: newId(), track_id: input.trackId, version_id: input.versionId ?? null, at_ms: input.atMs, body: input.body, created_at: now() };
-	await c.env.DB.prepare("INSERT INTO notes (id, track_id, version_id, user_id, at_ms, body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-		.bind(row.id, row.track_id, row.version_id, c.get("userId"), row.at_ms, row.body, row.created_at)
+	const row: NoteRow = {
+		id: newId(),
+		track_id: input.trackId,
+		version_id: input.versionId ?? null,
+		kind: input.kind ?? (looksLikeComment(input.body) ? "comment" : "todo"),
+		at_ms: input.atMs,
+		end_ms: input.endMs != null && input.endMs > input.atMs ? input.endMs : null,
+		body: input.body,
+		done_at: null,
+		done_version_id: null,
+		author_name: null,
+		created_at: now(),
+	};
+	await c.env.DB.prepare(
+		"INSERT INTO notes (id, track_id, version_id, user_id, kind, at_ms, end_ms, body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+	)
+		.bind(row.id, row.track_id, row.version_id, c.get("userId"), row.kind, row.at_ms, row.end_ms, row.body, row.created_at)
 		.run();
 	return c.json(toNote(row), 201);
 });
 
 notes.patch("/:id", async (c) => {
-	const input = await body(c, z.object({ body: z.string().trim().min(1).max(2000).optional(), atMs: z.number().int().min(0).optional() }));
+	const input = await body(
+		c,
+		z.object({
+			body: z.string().trim().min(1).max(2000).optional(),
+			atMs: z.number().int().min(0).optional(),
+			endMs,
+			kind: kind.optional(),
+			done: z.boolean().optional(),
+		}),
+	);
 	const row = await c.env.DB.prepare("SELECT * FROM notes WHERE id = ? AND user_id = ?").bind(c.req.param("id"), c.get("userId")).first<NoteRow>();
 	if (!row) fail(404, "not_found", "Note not found.");
-	const next = { ...row, body: input.body ?? row.body, at_ms: input.atMs ?? row.at_ms };
-	await c.env.DB.prepare("UPDATE notes SET body = ?, at_ms = ? WHERE id = ?").bind(next.body, next.at_ms, row.id).run();
+	const next: NoteRow = { ...row, body: input.body ?? row.body, at_ms: input.atMs ?? row.at_ms, kind: input.kind ?? row.kind };
+	if (input.endMs !== undefined) next.end_ms = input.endMs;
+	if (next.end_ms != null && next.end_ms <= next.at_ms) next.end_ms = null;
+	if (input.done === true && !row.done_at) {
+		const t = await c.env.DB.prepare("SELECT current_version_id FROM tracks WHERE id = ?").bind(row.track_id).first<{ current_version_id: string | null }>();
+		next.done_at = now();
+		next.done_version_id = t?.current_version_id ?? null;
+	} else if (input.done === false) {
+		next.done_at = null;
+		next.done_version_id = null;
+	}
+	await c.env.DB.prepare("UPDATE notes SET body = ?, at_ms = ?, end_ms = ?, kind = ?, done_at = ?, done_version_id = ? WHERE id = ?")
+		.bind(next.body, next.at_ms, next.end_ms, next.kind, next.done_at, next.done_version_id, row.id)
+		.run();
 	return c.json(toNote(next));
 });
 

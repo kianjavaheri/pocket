@@ -1,0 +1,7 @@
+{
+  "name": "pocket-shared",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Shares the session and widget data with Pocket's share extension, widget and Siri shortcut (App Group)",
+  "main": "index.ts"
+}

@@ -11,7 +11,8 @@ import { SidebarResizer } from '@/components/desktop/SidebarResizer';
 import { TabBar } from '@/components/desktop/TabBar';
 import { cycleTab, newEmptyTab, pruneTabs, restoreTabs, showActiveTab, syncTabsToPath, toggleSidebar, useTabs } from '@/components/desktop/tabs';
 import { Text, Touchable } from '@/components/primitives';
-import { installZoomShortcuts, isDesktop } from '@/lib/desktop';
+import { restoreAppIcon } from '@/lib/appIcon';
+import { installZoomShortcuts, isDesktop, isMacDesktop } from '@/lib/desktop';
 import { useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
 import { useUi } from '@/stores/ui';
@@ -45,7 +46,7 @@ export default function DesktopShell() {
             <Sidebar style={{ width: '100%', borderRightWidth: 0 }} />
           ) : (
             <View style={styles.main}>
-              <View style={[styles.narrowChrome, { paddingLeft: isDesktop ? 78 : 8 }]} {...dragRegion}>
+              <View style={[styles.narrowChrome, { paddingLeft: isMacDesktop ? 78 : 8 }]} {...dragRegion}>
                 <Touchable onPress={() => router.replace('/')} style={styles.back}>
                   <ChevronLeft size={16} color={colors.textDim} />
                   <Text variant="caption">Library</Text>
@@ -118,6 +119,7 @@ function useTabSync(path: string) {
 
 function useShortcuts() {
   useEffect(() => installZoomShortcuts(), []);
+  useEffect(() => restoreAppIcon(), []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;

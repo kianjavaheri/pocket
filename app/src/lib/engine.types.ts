@@ -1,0 +1,43 @@
+/** What the player store needs from a platform audio engine (engine.ts on iPhone, engine.web.ts on desktop/web). */
+export interface EngineSource {
+  id: string;
+  url: string;
+  filename: string;
+}
+
+export interface EngineLoop {
+  start: number;
+  end: number;
+}
+
+export interface NowPlaying {
+  title: string;
+  artist: string;
+  album: string;
+  artworkUrl?: string;
+}
+
+export type RemoteCommand = { command: 'play' | 'pause' | 'toggle' | 'next' | 'previous' | 'seek'; position?: number };
+
+export interface Engine {
+  /** Called synchronously inside a tap/click so browsers allow audio. */
+  unlock(): void;
+  /** Download (phone) or fetch + decode (web) ahead of time so load() is instant. Deduped. */
+  prepare(src: EngineSource): Promise<void>;
+  /** Make `src` current, paused at `at`. Resolves with its duration in seconds. */
+  load(src: EngineSource, at: number, loop: EngineLoop | null): Promise<number>;
+  play(): void;
+  pause(): void;
+  seek(seconds: number): void;
+  setLoop(loop: EngineLoop | null): void;
+  setVolume(volume: number): void;
+  stop(): void;
+  status(): Promise<{ position: number; playing: boolean }>;
+  setNowPlaying(meta: NowPlaying, canNext: boolean, canPrevious: boolean): void;
+  /** Local file for a version if one exists (phone), for on-device analysis. */
+  localFile(id: string): string | null;
+  onEnded(cb: () => void): void;
+  onRemote(cb: (e: RemoteCommand) => void): void;
+  /** Paused/resumed by the system (calls, headphones unplugged). */
+  onState(cb: (playing: boolean) => void): void;
+}

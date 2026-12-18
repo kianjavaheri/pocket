@@ -2,9 +2,14 @@
 import { create } from 'zustand';
 
 export const isDesktop = false;
+export const isMacDesktop = false;
+export const modKey = '⌘';
+
+export type WatchMode = 'new' | 'all';
 
 export const useWatcher = create(() => ({
   folder: null as string | null,
+  mode: 'new' as WatchMode,
   active: false,
   error: null as string | null,
   uploadedCount: 0,
@@ -14,6 +19,11 @@ export async function startWatcher(): Promise<void> {}
 export function stopWatcher() {}
 export async function chooseWatchFolder(): Promise<void> {}
 export function clearWatchFolder() {}
+export async function setWatchMode(_mode: WatchMode): Promise<void> {}
+export async function askAboutExisting(_always?: boolean): Promise<void> {}
+export async function countExisting(): Promise<number> {
+  return 0;
+}
 export function installZoomShortcuts() {
   return () => {};
 }

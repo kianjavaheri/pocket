@@ -3,7 +3,7 @@ import { ActivityIndicator, Platform, StyleSheet, View } from 'react-native';
 
 import { type UploadItem, useUploads } from '@/stores/uploads';
 import { colors, fonts } from '@/theme';
-import { IconButton, Text } from './primitives';
+import { IconButton, Text, Touchable } from './primitives';
 
 const mb = (b: number) => (b / 1024 / 1024).toFixed(b < 10 * 1024 * 1024 ? 1 : 0);
 const web = Platform.OS === 'web';
@@ -26,12 +26,18 @@ export function uploadLabel(i: UploadItem) {
 /** In-flight uploads, listed inline above the tracks. */
 export function UploadTray() {
   const items = useUploads((s) => s.items);
-  const { cancel } = useUploads.getState();
+  const { cancel, cancelQueued } = useUploads.getState();
   if (!items.length) return null;
+
+  // In-flight and finished rows first, then the next few waiting; a big import collapses to a count.
+  const started = items.filter((i) => i.status !== 'queued').slice(-3);
+  const queued = items.filter((i) => i.status === 'queued');
+  const shown = [...started, ...queued.slice(0, Math.max(0, 4 - started.length))];
+  const more = queued.length - (shown.length - started.length);
 
   return (
     <View style={{ paddingBottom: web ? 4 : 6 }}>
-      {items.slice(-5).map((i) => {
+      {shown.map((i) => {
         const pct = i.size ? i.sent / i.size : 0;
         return (
           <View key={i.id} style={styles.row}>
@@ -65,6 +71,15 @@ export function UploadTray() {
           </View>
         );
       })}
+      {more > 0 ? (
+        <View style={[styles.row, { paddingTop: 0 }]}>
+          <View style={styles.icon} />
+          <Text style={{ flex: 1, fontSize: web ? 11 : 12, color: colors.textDim }}>{more} more waiting</Text>
+          <Touchable onPress={cancelQueued} hitSlop={8} accessibilityLabel="Cancel all waiting uploads">
+            <Text style={{ fontFamily: fonts.medium, fontSize: web ? 11 : 12, color: colors.textDim }}>Cancel all</Text>
+          </Touchable>
+        </View>
+      ) : null}
     </View>
   );
 }

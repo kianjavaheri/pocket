@@ -2,7 +2,8 @@ import type { AuthResponse, User } from '@shared/types';
 import { Platform } from 'react-native';
 import { create } from 'zustand';
 
-import { api, setAuthToken, setUnauthorizedHandler } from '@/lib/api';
+import { shareSession } from '../../modules/pocket-shared';
+import { api, API_URL, setAuthToken, setUnauthorizedHandler } from '@/lib/api';
 import { isDesktop } from '@/lib/desktop';
 import { kv, secure } from '@/lib/storage';
 
@@ -32,6 +33,7 @@ export const useAuth = create<AuthState>((set, get) => ({
     }
     // Optimistically signed in so the cached library + offline files work without network.
     setAuthToken(token);
+    shareSession(token, API_URL); // share extension uploads as this user
     set({ status: 'signedIn', user });
     api
       .me()
@@ -44,6 +46,7 @@ export const useAuth = create<AuthState>((set, get) => ({
 
   async signedIn({ token, user }) {
     setAuthToken(token);
+    shareSession(token, API_URL);
     await Promise.all([secure.set(TOKEN_KEY, token), kv.set(USER_KEY, user)]);
     set({ status: 'signedIn', user });
   },
@@ -56,6 +59,7 @@ export const useAuth = create<AuthState>((set, get) => ({
   async signOut() {
     if (get().status === 'signedIn') await api.logout().catch(() => {});
     setAuthToken(null);
+    shareSession(null, API_URL);
     await Promise.all([secure.remove(TOKEN_KEY), kv.remove(USER_KEY)]);
     set({ status: 'signedOut', user: null });
   },

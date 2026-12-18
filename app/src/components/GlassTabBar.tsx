@@ -4,8 +4,8 @@ import { TabTrigger, type TabTriggerSlotProps } from 'expo-router/ui';
 import { SymbolView, type SFSymbol } from 'expo-symbols';
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View, type ViewProps } from 'react-native';
-import { GestureDetector, GestureHandlerRootView, usePanGesture } from 'react-native-gesture-handler';
-import Animated, { interpolate, interpolateColor, useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
+import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
+import Animated, { interpolate, interpolateColor, useAnimatedStyle, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 
@@ -14,7 +14,7 @@ import { pickAudio } from '@/lib/pick';
 import { useCurrentTrack, usePlayer } from '@/stores/player';
 import { useUploads } from '@/stores/uploads';
 import { colors, fonts } from '@/theme';
-import { bottomOffset, CHROME_GAP as GAP, NOW_PLAYING_H as PLAYER_H, TAB_BAR_H as BAR_H } from './bottomChrome';
+import { bottomOffset, CHROME_GAP as GAP, CHROME_SIDE, NOW_PLAYING_H as PLAYER_H, TAB_BAR_H as BAR_H } from './bottomChrome';
 import { Cover } from './Cover';
 import { haptic, Text } from './primitives';
 import { useTrackSheet } from './TrackSheet';
@@ -24,8 +24,9 @@ const PILL_PAD = 4;
 const SPRING = { damping: 23, stiffness: 320, mass: 0.75 };
 const LENS_SPRING = { damping: 20, stiffness: 360 };
 
-const TABS: { name: 'index' | 'profile'; href: '/' | '/profile'; label: string; icon: SFSymbol; iconSelected: SFSymbol }[] = [
+const TABS: { name: 'index' | 'todo' | 'profile'; href: '/' | '/todo' | '/profile'; label: string; icon: SFSymbol; iconSelected: SFSymbol }[] = [
   { name: 'index', href: '/', label: 'Library', icon: 'waveform', iconSelected: 'waveform' },
+  { name: 'todo', href: '/todo', label: 'To-do', icon: 'checklist', iconSelected: 'checklist.checked' },
   { name: 'profile', href: '/profile', label: 'Profile', icon: 'person', iconSelected: 'person.fill' },
 ];
 
@@ -49,7 +50,7 @@ function Surface({ style, interactive, children, ...rest }: ViewProps & { intera
 
 /**
  * Floating bottom chrome using native UIKit Liquid Glass (UIGlassContainerEffect + UIGlassEffect):
- * a full-width 2-tab glass pill paired with a detached "+" glass circle (PayPal-style proportions),
+ * a full-width glass tab pill paired with a detached "+" glass circle (PayPal-style proportions),
  * with drag-to-scrub selection and a now-playing capsule above when something's queued.
  */
 export function GlassTabBar({ active }: { active: string }) {
@@ -216,8 +217,31 @@ function TabButton({ isFocused, label, icon, iconSelected, onPress, onLongPress 
 
 const SHEET_SPRING = { damping: 28, stiffness: 300, mass: 0.85 };
 
-/** Now-playing bar with a top grabber pill; tap or swipe up to pull the Track sheet up live with your finger. */
-export function NowPlaying({ bare }: { bare?: boolean } = {}) {
+/** The bar rises from below the tab bar when playback starts, and sinks back when it's cleared. */
+const PLAYER_RISE = PLAYER_H + GAP + 16;
+const playerEnter = () => {
+  'worklet';
+  return {
+    initialValues: { opacity: 0, transform: [{ translateY: PLAYER_RISE }] },
+    animations: {
+      opacity: withTiming(1, { duration: 180 }),
+      transform: [{ translateY: withSpring(0, { damping: 24, stiffness: 260, mass: 0.9 }) }],
+    },
+  };
+};
+const playerExit = () => {
+  'worklet';
+  return {
+    initialValues: { opacity: 1, transform: [{ translateY: 0 }] },
+    animations: {
+      opacity: withTiming(0, { duration: 200 }),
+      transform: [{ translateY: withTiming(PLAYER_RISE, { duration: 240 }) }],
+    },
+  };
+};
+
+/** Now-playing bar; tap or swipe up to pull the Track sheet up live with your finger. */
+export function NowPlaying() {
   const track = useCurrentTrack();
   const playing = usePlayer((s) => s.playing);
   const buffering = usePlayer((s) => s.buffering);
@@ -231,7 +255,10 @@ export function NowPlaying({ bare }: { bare?: boolean } = {}) {
   const sheetY = sheet?.sheetY ?? fallbackY;
   const screenH = sheet?.screenH ?? fallbackH;
   const hasSheet = !!sheet;
-  const committed = useSharedValue(false);
+  // `dragging` is only true between a real swipe starting and ending. A plain tap also runs
+  // onFinalize; without this guard that tap would "cancel" a drag that never happened and mark
+  // the sheet closed while onPress opens it, leaving a visible sheet that ignores every touch.
+  const dragging = useSharedValue(false);
 
   const trackId = track?.id;
   const openTrack = () => {
@@ -252,7 +279,7 @@ export function NowPlaying({ bare }: { bare?: boolean } = {}) {
     failOffsetX: [-24, 24],
     onActivate: () => {
       'worklet';
-      committed.set(false);
+      dragging.set(true);
       if (hasSheet) scheduleOnRN(onDragStart);
     },
     onUpdate: (e) => {
@@ -266,7 +293,7 @@ export function NowPlaying({ bare }: { bare?: boolean } = {}) {
     },
     onDeactivate: (e) => {
       'worklet';
-      committed.set(true);
+      dragging.set(false);
       if (!hasSheet) {
         if (e.translationY < -18 || e.velocityY < -420) scheduleOnRN(openTrack);
         return;
@@ -279,7 +306,9 @@ export function NowPlaying({ bare }: { bare?: boolean } = {}) {
     },
     onFinalize: () => {
       'worklet';
-      if (hasSheet && !committed.get()) {
+      // A swipe that started but never got a proper end (e.g. cancelled by the system).
+      if (hasSheet && dragging.get()) {
+        dragging.set(false);
         sheetY.set(withSpring(screenH.get(), SHEET_SPRING));
         scheduleOnRN(onDragEnd, false);
       }
@@ -288,14 +317,12 @@ export function NowPlaying({ bare }: { bare?: boolean } = {}) {
 
   if (!track) return null;
 
-  const Wrap = bare ? View : Surface;
-  const card = (
+  return (
     <GestureDetector gesture={swipeUp}>
-      <View style={bare ? { flex: 1 } : undefined}>
-        <Wrap style={bare ? styles.playerBare : styles.player} interactive={bare ? undefined : true}>
-          <View pointerEvents="none" style={[styles.grabber, bare && { top: 4 }]} />
-          <Pressable onPress={openTrack} style={[styles.playerHit, bare && styles.playerHitBare]}>
-            <Cover title={track.title} url={track.coverUrl} size={bare ? 34 : 40} radius={8} />
+      <Animated.View entering={playerEnter} exiting={playerExit}>
+        <Surface style={styles.player} interactive>
+          <Pressable onPress={openTrack} style={styles.playerHit}>
+            <Cover title={track.title} url={track.coverUrl} size={38} radius={9} />
             <View style={{ flex: 1, minWidth: 0 }}>
               <Text numberOfLines={1} style={{ fontFamily: fonts.semibold, fontSize: 14.5, color: colors.text }}>
                 {track.title}
@@ -317,17 +344,14 @@ export function NowPlaying({ bare }: { bare?: boolean } = {}) {
           <View pointerEvents="none" style={styles.progressTrack}>
             <View style={[styles.progressFill, { width: `${progress * 100}%` }]} />
           </View>
-        </Wrap>
-      </View>
+        </Surface>
+      </Animated.View>
     </GestureDetector>
   );
-
-  // NativeTabs.BottomAccessory hosts its view outside our root GestureHandlerRootView.
-  return bare ? <GestureHandlerRootView style={{ flex: 1 }}>{card}</GestureHandlerRootView> : card;
 }
 
 const styles = StyleSheet.create({
-  wrap: { position: 'absolute', left: 18, right: 18, gap: GAP },
+  wrap: { position: 'absolute', left: CHROME_SIDE, right: CHROME_SIDE, gap: GAP },
   row: { flexDirection: 'row', gap: GAP, alignItems: 'center' },
   pill: { flex: 1, height: BAR_H, borderRadius: BAR_H / 2, borderCurve: 'continuous' },
   pillInner: { flex: 1, flexDirection: 'row', padding: PILL_PAD },
@@ -344,22 +368,12 @@ const styles = StyleSheet.create({
   tabLabel: { fontFamily: fonts.semibold, fontSize: 10.5 },
   circle: { width: BAR_H, height: BAR_H, borderRadius: BAR_H / 2, borderCurve: 'continuous' },
   circleHit: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  playerBare: { flex: 1 },
   player: { height: PLAYER_H, borderRadius: 18, borderCurve: 'continuous' },
-  grabber: {
-    position: 'absolute',
-    top: 6,
-    alignSelf: 'center',
-    width: 34,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: 'rgba(255,255,255,0.28)',
-    zIndex: 2,
-  },
-  playerHit: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 11, paddingLeft: 12, paddingRight: 10, paddingTop: 9, paddingBottom: 5 },
-  playerHitBare: { paddingTop: 7, paddingBottom: 4, paddingLeft: 10, paddingRight: 8 },
+  // Equal space all round so cover, title and button sit dead centre; the progress line hugs the
+  // bottom edge (kept clear of the rounded corners) and doesn't take part in the layout.
+  playerHit: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 11 },
   playerBtn: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
-  progressTrack: { position: 'absolute', left: 16, right: 16, bottom: 0, height: 2, borderRadius: 1, backgroundColor: 'rgba(255,255,255,0.08)' },
+  progressTrack: { position: 'absolute', left: 18, right: 18, bottom: 0, height: 2, borderRadius: 1, backgroundColor: 'rgba(255,255,255,0.08)' },
   progressFill: { height: 2, borderRadius: 1, backgroundColor: colors.text },
   fallback: { overflow: 'hidden', backgroundColor: 'rgba(28,28,31,0.96)', borderWidth: StyleSheet.hairlineWidth, borderColor: '#34343A' },
 });

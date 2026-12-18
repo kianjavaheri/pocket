@@ -1,6 +1,6 @@
-import type { Note, Track, TrackVersion } from '@shared/types';
+import type { Note, NoteKind, Track, TrackVersion } from '@shared/types';
 import { router, useLocalSearchParams } from 'expo-router';
-import { CalendarDays, ChevronDown, CloudDownload, Layers, Link2, MessageSquarePlus, MoreHorizontal, Pause, Pencil, Play, Plus, Share, SkipBack, SkipForward, Tag as TagIcon, Trash2, Upload } from 'lucide-react-native';
+import { CalendarDays, Check, ChevronDown, CloudDownload, Layers, Link2, ListTodo, MessageCircle, MessageSquarePlus, MoreHorizontal, Pause, Pencil, Play, Plus, Share, SkipBack, SkipForward, Tag as TagIcon, Trash2, Upload } from 'lucide-react-native';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import Animated from 'react-native-reanimated';
@@ -9,16 +9,19 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { openTagPicker, openTrackActions, shareLink, uploadNewVersion } from '@/components/actions';
 import { Chip } from '@/components/Chip';
 import { DownloadButton } from '@/components/DownloadControl';
+import { GeneralNotes } from '@/components/GeneralNotes';
 import { Avatar, Cover } from '@/components/Cover';
 import { DialogHost, Toast } from '@/components/Sheet';
 import { dom } from '@/components/desktop/dom';
 import { Button, Field, IconButton, Text, Touchable } from '@/components/primitives';
-import { Waveform } from '@/components/Waveform';
+import { ABPill, InfoButton, LoopButton, StatusPill, TempoKey } from '@/components/trackBits';
+import { type WaveMark, Waveform } from '@/components/Waveform';
 import { api, ApiError } from '@/lib/api';
 import { useLive } from '@/lib/live';
 import { useAuth } from '@/stores/auth';
 import { useLibrary } from '@/stores/library';
-import { usePlayer } from '@/stores/player';
+import { prefetchVersion, usePlayer } from '@/stores/player';
+import { useTodos } from '@/stores/todos';
 import { ui } from '@/stores/ui';
 import { colors, fonts, formatDuration } from '@/theme';
 
@@ -58,6 +61,11 @@ export function MobileTrackView({
 
 // ---------------------------------------------------------------- data
 
+/** Keep the To-do tab in step with edits made here. */
+const syncTodos = () => {
+  if (useTodos.getState().loaded) void useTodos.getState().refresh();
+};
+
 function useTrack(id: string, onDeleted?: () => void) {
   const track = useLibrary((s) => s.tracks.find((t) => t.id === id));
   const item = usePlayer((s) => (s.queue[s.index]?.trackId === id ? s.queue[s.index] : undefined));
@@ -70,6 +78,9 @@ function useTrack(id: string, onDeleted?: () => void) {
   const [notes, setNotes] = useState<Note[]>([]);
   /** Note being edited inline (desktop). */
   const [editing, setEditing] = useState<string | null>(null);
+  /** The version A/B flips to: whichever one you came from. */
+  const [partnerId, setPartnerId] = useState<string | null>(null);
+  const loop = usePlayer((s) => (s.loop?.trackId === id ? s.loop : null));
 
   const versionCount = track?.versionCount;
   const currentId = track?.currentVersion?.id;
@@ -106,24 +117,68 @@ function useTrack(id: string, onDeleted?: () => void) {
   };
 
   // Keep the playhead when switching versions — makes A/B-ing two mixes easy.
-  const playVersion = (v: TrackVersion) => track && void usePlayer.getState().playVersion(track.id, v, item ? position : 0);
+  const playVersion = (v: TrackVersion) => {
+    if (!track) return;
+    if (playingVersion && playingVersion.id !== v.id) setPartnerId(playingVersion.id);
+    void usePlayer.getState().playVersion(track.id, v, item ? position : 0);
+  };
 
-  const saveNote = async (body: string, atMs: number) => {
+  const sorted = [...versions].sort((a, b) => a.versionNumber - b.versionNumber);
+  const abPartner =
+    versions.length > 1 && playingVersion
+      ? (versions.find((v) => v.id === partnerId && v.id !== playingVersion.id) ??
+        sorted.filter((v) => v.versionNumber < playingVersion.versionNumber).pop() ??
+        sorted.find((v) => v.versionNumber > playingVersion.versionNumber))
+      : undefined;
+
+  // While this track plays, have the A/B partner loaded so the switch is instant.
+  const partnerToLoad = item ? abPartner : undefined;
+  useEffect(() => prefetchVersion(partnerToLoad), [partnerToLoad]);
+
+  /** Where a new note goes: the loop if one is set (a range note), else the playhead. */
+  const noteSpot = () => (loop ? { atMs: Math.round(loop.start * 1000), endMs: Math.round(loop.end * 1000) } : { atMs: Math.round(position * 1000), endMs: null });
+
+  const saveNote = async (body: string, spot = noteSpot()) => {
     if (!track) return;
     try {
-      const n = await api.addNote(track.id, playingVersion?.id ?? null, atMs, body);
+      const n = await api.addNote({ trackId: track.id, versionId: playingVersion?.id ?? null, ...spot, body });
       setNotes((prev) => [...prev, n].sort((a, b) => a.atMs - b.atMs));
+      if (n.kind === 'comment') ui.toast('Saved as a comment');
+      syncTodos();
     } catch (e) {
       ui.toast(e instanceof ApiError ? e.message : 'Could not save note.');
     }
   };
+
+  const patchNote = async (n: Note, patch: { done?: boolean; kind?: NoteKind }) => {
+    const optimistic = { ...n, ...(patch.kind ? { kind: patch.kind } : {}), ...(patch.done !== undefined ? { doneAt: patch.done ? Date.now() : null } : {}) };
+    setNotes((p) => p.map((x) => (x.id === n.id ? optimistic : x)));
+    try {
+      const saved = await api.updateNote(n.id, patch);
+      setNotes((p) => p.map((x) => (x.id === n.id ? saved : x)));
+      syncTodos();
+    } catch (e) {
+      setNotes((p) => p.map((x) => (x.id === n.id ? n : x)));
+      ui.toast(e instanceof ApiError ? e.message : 'Could not save note.');
+    }
+  };
+  const toggleDone = (n: Note) => void patchNote(n, { done: !n.doneAt });
+
+  const onVersionChanged = (v: TrackVersion) => setVersions((p) => p.map((x) => (x.id === v.id ? v : x)));
+
+  const marks: WaveMark[] = duration
+    ? notes.map((n) => ({ at: n.atMs / 1000 / duration, end: n.endMs != null ? n.endMs / 1000 / duration : null, color: n.kind === 'todo' ? TODO_COLOR : COMMENT_COLOR, dim: !!n.doneAt }))
+    : [];
+  const loopFrac = loop && duration ? { start: loop.start / duration, end: Math.min(1, loop.end / duration) } : null;
+  const onLoopChange = (start: number, end: number, final: boolean) =>
+    track && usePlayer.getState().setLoop({ trackId: track.id, start: start * duration, end: end * duration }, !final);
 
   const deleteNote = async (n: Note) => {
     const ok = await ui.confirm({ title: 'Delete note?', message: n.body, confirmLabel: 'Delete', destructive: true });
     if (!ok) return;
     setEditing(null);
     setNotes((p) => p.filter((x) => x.id !== n.id));
-    api.deleteNote(n.id).catch(() => ui.toast('Could not delete note.'));
+    api.deleteNote(n.id).then(syncTodos, () => ui.toast('Could not delete note.'));
   };
 
   const editNote = async (n: Note, body: string) => {
@@ -132,6 +187,7 @@ function useTrack(id: string, onDeleted?: () => void) {
     setNotes((p) => p.map((x) => (x.id === n.id ? { ...x, body: next } : x)));
     try {
       await api.updateNote(n.id, { body: next });
+      syncTodos();
     } catch (e) {
       setNotes((p) => p.map((x) => (x.id === n.id ? n : x)));
       ui.toast(e instanceof ApiError ? e.message : 'Could not save note.');
@@ -139,17 +195,23 @@ function useTrack(id: string, onDeleted?: () => void) {
   };
 
   const promptEditNote = async (n: Note) => {
-    const body = await ui.prompt({ title: `Note at ${formatDuration(n.atMs)}`, initial: n.body, confirmLabel: 'Save', multiline: true });
+    const body = await ui.prompt({ title: `Note at ${noteTime(n)}`, initial: n.body, confirmLabel: 'Save', multiline: true });
     if (body) await editNote(n, body);
   };
+
+  const kindAction = (n: Note, ic: object) =>
+    n.kind === 'todo'
+      ? { label: 'Make it a comment', icon: <MessageCircle {...ic} />, onPress: () => void patchNote(n, { kind: 'comment' }) }
+      : { label: 'Make it a to-do', icon: <ListTodo {...ic} />, onPress: () => void patchNote(n, { kind: 'todo' }) };
 
   const noteMenu = (n: Note) => {
     const ic = { size: 20, color: colors.text, strokeWidth: 1.6 };
     ui.actions({
-      title: `Note at ${formatDuration(n.atMs)}`,
+      title: `Note at ${noteTime(n)}`,
       subtitle: n.body.length > 60 ? `${n.body.slice(0, 60)}…` : n.body,
       actions: [
         { label: 'Edit', icon: <Pencil {...ic} />, onPress: () => void promptEditNote(n) },
+        kindAction(n, ic),
         { label: 'Delete', icon: <Trash2 {...ic} color={colors.danger} />, destructive: true, separatorBefore: true, onPress: () => void deleteNote(n) },
       ],
     });
@@ -160,7 +222,8 @@ function useTrack(id: string, onDeleted?: () => void) {
     ui.actions({
       actions: [
         { label: 'Edit note', icon: <Pencil {...ic} />, onPress: () => setEditing(n.id) },
-        { label: 'Delete note', icon: <Trash2 {...ic} color={colors.danger} />, destructive: true, onPress: () => void deleteNote(n) },
+        kindAction(n, ic),
+        { label: 'Delete note', icon: <Trash2 {...ic} color={colors.danger} />, destructive: true, separatorBefore: true, onPress: () => void deleteNote(n) },
       ],
     });
   };
@@ -214,7 +277,10 @@ function useTrack(id: string, onDeleted?: () => void) {
     });
   };
 
-  return { track, item, playing, buffering, position, duration, progress, versions, notes, playingVersion, playPause, seek, playVersion, saveNote, deleteNote, editNote, promptEditNote, noteMenu, noteMenuDesktop, editing, setEditing, versionMenu };
+  return {
+    track, item, playing, buffering, position, duration, progress, versions, notes, playingVersion, playPause, seek, playVersion, saveNote, deleteNote, editNote,
+    promptEditNote, noteMenu, noteMenuDesktop, editing, setEditing, versionMenu, abPartner, loop, noteSpot, toggleDone, onVersionChanged, marks, loopFrac, onLoopChange,
+  };
 }
 
 type TrackData = Omit<ReturnType<typeof useTrack>, 'track'> & { track: Track };
@@ -237,9 +303,9 @@ function MobileTrack(
   const close = onClose ?? (() => (router.canGoBack() ? router.back() : router.replace('/')));
 
   const addNote = async () => {
-    const at = Math.round(position * 1000);
-    const body = await ui.prompt({ title: `Note at ${formatDuration(at)}`, placeholder: 'e.g. kick too loud, cut the intro…', confirmLabel: 'Add', multiline: true });
-    if (body) await d.saveNote(body, at);
+    const spot = d.noteSpot();
+    const body = await ui.prompt({ title: `Note at ${spanText(spot.atMs, spot.endMs)}`, placeholder: 'e.g. kick too loud, love this part…', confirmLabel: 'Add', multiline: true });
+    if (body) await d.saveNote(body, spot);
   };
   const trackTags = tags.filter((t) => track.tagIds.includes(t.id));
 
@@ -259,15 +325,22 @@ function MobileTrack(
       </View>
 
       <View style={{ marginTop: 22, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-        <View style={{ flex: 1, gap: 2 }}>
+        <View style={{ flex: 1, gap: 8 }}>
           <Text style={{ fontFamily: fonts.bold, fontSize: 22, letterSpacing: -0.6, color: colors.text }} numberOfLines={2}>
             {track.title}
           </Text>
-          {track.versionCount > 1 ? (
-            <Text variant="caption" style={{ fontSize: 14 }}>
-              Version {playingVersion?.versionNumber} of {track.versionCount}
-            </Text>
-          ) : null}
+          <View style={styles.subline}>
+            <StatusPill track={track} />
+            {track.versionCount > 1 ? (
+              <View style={styles.subline}>
+                <Text variant="caption" style={{ fontSize: 14 }}>
+                  v{playingVersion?.versionNumber} of {track.versionCount}
+                </Text>
+                <ABPill partner={d.abPartner} onPress={() => d.abPartner && d.playVersion(d.abPartner)} />
+              </View>
+            ) : null}
+            <TempoKey trackId={track.id} version={playingVersion} onChanged={d.onVersionChanged} />
+          </View>
         </View>
         <View style={{ marginRight: -8 }}>
           <DownloadButton track={track} />
@@ -282,9 +355,13 @@ function MobileTrack(
         {headerWrapper ? headerWrapper(header) : header}
 
         <View style={{ marginTop: 22 }}>
-          <Waveform height={56} peaks={playingVersion?.peaks ?? null} progress={progress} onSeek={d.seek} markers={duration ? notes.map((n) => n.atMs / 1000 / duration) : []} />
+          <Waveform height={56} peaks={playingVersion?.peaks ?? null} progress={progress} onSeek={d.seek} marks={d.marks} loop={d.loopFrac} onLoopChange={d.onLoopChange} />
           <View style={styles.times}>
             <Text style={styles.time}>{formatDuration(position * 1000)}</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 18 }}>
+              <LoopButton trackId={track.id} position={position} duration={duration} bpm={playingVersion?.bpm} size={16} />
+              <InfoButton version={playingVersion} size={16} />
+            </View>
             <Text style={styles.time}>{formatDuration(duration * 1000)}</Text>
           </View>
         </View>
@@ -308,7 +385,7 @@ function MobileTrack(
           <IconButton label="Next" onPress={() => usePlayer.getState().next()} size={48}>
             <SkipForward size={24} color={item && queueLen > 1 ? colors.text : colors.textFaint} fill={item && queueLen > 1 ? colors.text : colors.textFaint} />
           </IconButton>
-          <IconButton label="Share link" onPress={() => void shareLink(track.id, track.title)} size={44}>
+          <IconButton label="Share link" onPress={() => shareLink(track.id, track.title)} size={44}>
             <Share size={21} color={colors.text} strokeWidth={1.7} />
           </IconButton>
         </View>
@@ -324,18 +401,19 @@ function MobileTrack(
           )}
         </View>
 
+        <Section title="Notes">
+          <GeneralNotes track={track} />
+        </Section>
+
         {notes.length ? (
-          <Section title="Notes" action={{ label: 'Add', onPress: addNote }}>
+          <Section title="Timestamped notes" action={{ label: 'Add', onPress: addNote }}>
             {notes.map((n) => (
               <Touchable key={n.id} onPress={() => d.seek(duration ? n.atMs / 1000 / duration : 0)} onLongPress={() => d.noteMenu(n)} style={styles.noteRow}>
-                <Text style={styles.noteTime}>{formatDuration(n.atMs)}</Text>
+                <NoteMark note={n} onToggle={() => d.toggleDone(n)} />
+                <Text numberOfLines={1} style={[styles.noteTime, n.endMs != null && { width: 'auto', minWidth: 44 }]}>{noteTime(n)}</Text>
                 <View style={{ flex: 1 }}>
-                  <Text style={{ fontSize: 15, lineHeight: 20, color: colors.text }}>{n.body}</Text>
-                  {n.versionId && n.versionId !== track.currentVersion?.id ? (
-                    <Text variant="caption" style={{ fontSize: 12 }}>
-                      on v{versions.find((v) => v.id === n.versionId)?.versionNumber ?? '?'}
-                    </Text>
-                  ) : null}
+                  <Text style={[{ fontSize: 15, lineHeight: 20, color: colors.text }, n.doneAt != null && styles.doneText]}>{n.body}</Text>
+                  <NoteCaption note={n} track={track} versions={versions} />
                 </View>
               </Touchable>
             ))}
@@ -375,8 +453,9 @@ function DesktopTrack(d: TrackData) {
     const body = draft.trim();
     if (!body) return;
     setDraft('');
-    void d.saveNote(body, Math.round(position * 1000));
+    void d.saveNote(body);
   };
+  const spot = d.noteSpot();
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={{ padding: 36, paddingTop: 20 }} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
@@ -388,6 +467,7 @@ function DesktopTrack(d: TrackData) {
               {track.title}
             </Text>
             <View style={styles.metaRow}>
+              <StatusPill track={track} compact />
               <View style={styles.metaItem}>
                 <Avatar name={owner} size={18} bg={colors.surfaceHigh} />
                 <Text style={styles.metaStrong}>{owner}</Text>
@@ -406,6 +486,12 @@ function DesktopTrack(d: TrackData) {
                   </View>
                 </>
               ) : null}
+              {playingVersion?.bpm || playingVersion?.key ? (
+                <>
+                  <View style={styles.metaDot} />
+                  <TempoKey trackId={track.id} version={playingVersion} onChanged={d.onVersionChanged} style={styles.metaText} />
+                </>
+              ) : null}
             </View>
             <View style={styles.toolbar}>
               <Touchable onPress={d.playPause} accessibilityLabel={playing ? 'Pause' : 'Play'} style={styles.dPlay}>
@@ -417,7 +503,7 @@ function DesktopTrack(d: TrackData) {
                   <Play size={16} color={colors.accentText} fill={colors.accentText} style={{ marginLeft: 2 }} />
                 )}
               </Touchable>
-              <Button variant="secondary" title="Share" icon={<Link2 {...ic} />} onPress={() => void shareLink(track.id, track.title)} />
+              <Button variant="secondary" title="Share" icon={<Link2 {...ic} />} onPress={() => shareLink(track.id, track.title)} />
               <Button variant="secondary" title="New version" icon={<Upload {...ic} />} onPress={() => void uploadNewVersion(track)} />
               <Button variant="secondary" title="Tags" icon={<TagIcon {...ic} />} onPress={() => openTagPicker(track)} />
               <IconButton label="More" onPress={() => openTrackActions(track)} size={30}>
@@ -436,25 +522,38 @@ function DesktopTrack(d: TrackData) {
         ) : null}
 
         <View style={styles.wavePanel}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 14 }}>
-            <Text style={styles.colTitle}>{track.versionCount > 1 ? `Version ${playingVersion?.versionNumber}` : 'Waveform'}</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 18, minHeight: 20 }}>
+            {track.versionCount > 1 ? (
+              <>
+                <Text style={styles.colTitle}>Version {playingVersion?.versionNumber}</Text>
+                <ABPill partner={d.abPartner} onPress={() => d.abPartner && d.playVersion(d.abPartner)} />
+              </>
+            ) : null}
             <View style={{ flex: 1 }} />
-            <Text style={[styles.time, { color: colors.textDim }]}>
+            <LoopButton trackId={track.id} position={position} duration={duration} bpm={playingVersion?.bpm} />
+            <View style={{ width: 8 }} />
+            <InfoButton version={playingVersion} />
+            <Text style={[styles.time, { color: colors.textDim, marginLeft: 8 }]}>
               {formatDuration(position * 1000)} / {formatDuration(duration * 1000)}
             </Text>
           </View>
-          <Waveform height={88} peaks={playingVersion?.peaks ?? null} progress={progress} onSeek={d.seek} markers={duration ? notes.map((n) => n.atMs / 1000 / duration) : []} />
+          <Waveform height={88} peaks={playingVersion?.peaks ?? null} progress={progress} onSeek={d.seek} marks={d.marks} loop={d.loopFrac} onLoopChange={d.onLoopChange} />
+        </View>
+
+        <View style={{ marginTop: 28 }}>
+          <GeneralNotes track={track} />
         </View>
 
         <View style={{ flexDirection: twoCol ? 'row' : 'column', gap: twoCol ? 36 : 28, marginTop: 28 }}>
           <View style={{ flex: 1 }}>
-            <Text style={styles.colTitle}>Notes</Text>
+            <Text style={styles.colTitle}>Timestamped notes</Text>
             <View style={{ marginTop: 10 }}>
               <Field
                 value={draft}
                 onChangeText={setDraft}
                 onSubmitEditing={submitNote}
-                placeholder={`Add a note at ${formatDuration(position * 1000) || '0:00'}…`}
+                submitBehavior="submit"
+                placeholder={`Add a note at ${spanText(spot.atMs, spot.endMs)}…`}
                 returnKeyType="done"
               />
             </View>
@@ -478,17 +577,15 @@ function DesktopTrack(d: TrackData) {
                       </IconButton>
                     </View>
                   }>
-                  <Text style={[styles.noteTime, { fontSize: 12, width: 40 }]}>{formatDuration(n.atMs)}</Text>
+                  <NoteMark note={n} onToggle={() => d.toggleDone(n)} />
+                  <Text numberOfLines={1} style={[styles.noteTime, { fontSize: 12, width: n.endMs != null ? 'auto' : 40, minWidth: 40 }]}>{noteTime(n)}</Text>
                   <View style={{ flex: 1 }}>
-                    <Text style={{ fontSize: 13, lineHeight: 19, color: colors.text }}>{n.body}</Text>
-                    {n.versionId && n.versionId !== track.currentVersion?.id ? (
-                      <Text style={{ fontSize: 11, color: colors.textFaint }}>on v{versions.find((v) => v.id === n.versionId)?.versionNumber ?? '?'}</Text>
-                    ) : null}
+                    <Text style={[{ fontSize: 13, lineHeight: 19, color: colors.text }, n.doneAt != null && styles.doneText]}>{n.body}</Text>
+                    <NoteCaption note={n} track={track} versions={versions} />
                   </View>
                 </HoverRow>
               ),
             )}
-            {!notes.length ? <Text style={styles.hint}>Notes are pinned to the playhead and show as dots on the waveform. Double-click a note to edit it.</Text> : null}
           </View>
 
           <View style={{ flex: 1 }}>
@@ -504,7 +601,7 @@ function DesktopTrack(d: TrackData) {
                 <VersionRow key={v.id} v={v} track={track} playingId={item?.version.id} onPress={() => d.playVersion(v)} onMenu={() => d.versionMenu(v)} />
               ))}
             </View>
-            <Text style={styles.hint}>Click a version to A/B it at the same playhead. Re-export with the same file name to add one.</Text>
+            {versions.length === 1 ? <Text style={styles.hint}>Export again with the same name to add a version.</Text> : null}
           </View>
         </View>
       </Animated.View>
@@ -519,6 +616,50 @@ const enter = {
 } as const;
 
 // ---------------------------------------------------------------- shared bits
+
+const TODO_COLOR = '#F2B880';
+const COMMENT_COLOR = '#8E8C88';
+const spanText = (atMs: number, endMs: number | null) => (endMs != null ? `${formatDuration(atMs)}–${formatDuration(endMs)}` : formatDuration(atMs) || '0:00');
+const noteTime = (n: Note) => spanText(n.atMs, n.endMs);
+
+/** To-dos get a checkbox; comments get a quiet bubble so they read as "not a task". */
+function NoteMark({ note, onToggle }: { note: Note; onToggle: () => void }) {
+  const size = web ? 14 : 18;
+  if (note.kind === 'comment') {
+    return (
+      <View style={{ width: size, height: size, marginTop: web ? 2.5 : 1, alignItems: 'center', justifyContent: 'center' }}>
+        <MessageCircle size={size - 3} color={COMMENT_COLOR} strokeWidth={1.8} />
+      </View>
+    );
+  }
+  const done = note.doneAt != null;
+  return (
+    <Touchable onPress={onToggle} haptics hitSlop={10} accessibilityLabel={done ? 'Mark as not done' : 'Mark as done'} style={{ marginTop: web ? 2.5 : 1 }}>
+      <View
+        style={{
+          width: size,
+          height: size,
+          borderRadius: size / 2,
+          borderWidth: 1.5,
+          borderColor: done ? colors.textFaint : TODO_COLOR,
+          backgroundColor: done ? colors.textFaint : 'transparent',
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}>
+        {done ? <Check size={size - 6} color={colors.bg} strokeWidth={3} /> : null}
+      </View>
+    </Touchable>
+  );
+}
+
+function NoteCaption({ note, track, versions }: { note: Note; track: Track; versions: TrackVersion[] }) {
+  const parts = [
+    note.authorName ? note.authorName : null,
+    note.versionId && note.versionId !== track.currentVersion?.id ? `on v${versions.find((v) => v.id === note.versionId)?.versionNumber ?? '?'}` : null,
+  ].filter(Boolean);
+  if (!parts.length) return null;
+  return <Text style={{ fontSize: web ? 11 : 12, color: colors.textFaint, marginTop: 1 }}>{parts.join(' · ')}</Text>;
+}
 
 function VersionRow({ v, track, playingId, onPress, onMenu }: { v: TrackVersion; track: Track; playingId?: string; onPress: () => void; onMenu: () => void }) {
   const isCurrent = v.id === track.currentVersion?.id;
@@ -568,7 +709,7 @@ function NoteEditor({ note, onDone }: { note: Note; onDone: (body: string | null
   };
   return (
     <View style={[styles.dNote, { alignItems: 'flex-start' }]}>
-      <Text style={[styles.noteTime, { fontSize: 12, width: 40, paddingTop: 9 }]}>{formatDuration(note.atMs)}</Text>
+      <Text style={[styles.noteTime, { fontSize: 12, minWidth: 40, paddingTop: 9 }]}>{noteTime(note)}</Text>
       <View style={{ flex: 1 }}>
         <Field
           autoFocus
@@ -586,7 +727,6 @@ function NoteEditor({ note, onDone }: { note: Note; onDone: (body: string | null
           }}
           style={{ height: Math.min(140, 34 + 19 * Math.max(0, text.split('\n').length - 1)), paddingTop: 8, lineHeight: 19 }}
         />
-        <Text style={{ fontSize: 10.5, color: colors.textFaint, marginTop: 4 }}>Enter to save · Esc to cancel</Text>
       </View>
     </View>
   );
@@ -652,7 +792,9 @@ const styles = StyleSheet.create({
   mControls: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 14, marginHorizontal: -4 },
   mPlay: { width: 62, height: 62, borderRadius: 31, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
   pills: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 22 },
-  noteRow: { flexDirection: 'row', gap: 12, paddingVertical: 8 },
+  noteRow: { flexDirection: 'row', gap: 10, paddingVertical: 8 },
+  subline: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
+  doneText: { color: colors.textFaint, textDecorationLine: 'line-through' },
   noteTime: { fontFamily: fonts.semibold, color: '#F2B880', fontSize: 14, width: 44, fontVariant: ['tabular-nums'], paddingTop: 1 },
   versionRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: web ? 6 : 7 },
   vBadge: { width: web ? 30 : 36, height: web ? 30 : 36, borderRadius: 7, backgroundColor: colors.surfaceHigh, alignItems: 'center', justifyContent: 'center' },

@@ -10,6 +10,7 @@ import { openTrackActions } from './actions';
 import { Cover } from './Cover';
 import { DownloadBadge } from './DownloadControl';
 import { IconButton, Text, Touchable } from './primitives';
+import { statusInk, statusLabel } from './trackBits';
 
 /** One line in the iPhone library list. */
 export const TrackRow = memo(function TrackRow({ track, onPress }: { track: Track; onPress: () => void }) {
@@ -19,9 +20,7 @@ export const TrackRow = memo(function TrackRow({ track, onPress }: { track: Trac
   const tags = track.tagIds.map((id) => allTags.find((t) => t.id === id)).filter((t) => !!t);
   const shownTags = tags.slice(0, 2);
 
-  const meta = [formatDuration(track.currentVersion?.durationMs), track.versionCount > 1 ? `v${track.currentVersion?.versionNumber}` : null]
-    .filter(Boolean)
-    .join(' · ');
+  const duration = formatDuration(track.currentVersion?.durationMs);
 
   return (
     <Touchable onPress={onPress} onLongPress={() => openTrackActions(track)} style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 7, gap: 12 }}>
@@ -32,11 +31,10 @@ export const TrackRow = memo(function TrackRow({ track, onPress }: { track: Trac
         </Text>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
           <DownloadBadge track={track} />
-          {meta ? (
-            <Text numberOfLines={1} variant="caption" style={{ flexShrink: 0 }}>
-              {meta}
-            </Text>
-          ) : null}
+          <Text numberOfLines={1} variant="caption" style={{ flexShrink: 1 }}>
+            <Text style={{ color: statusInk(track.status) }}>{statusLabel(track.status)}</Text>
+            {duration ? ` · ${duration}` : ''}
+          </Text>
           {shownTags.map((t) => (
             <View key={t.id} style={[styles.tag, { backgroundColor: tint(t.color) }]}>
               <Text numberOfLines={1} style={[styles.tagText, { color: t.color }]}>
@@ -45,7 +43,6 @@ export const TrackRow = memo(function TrackRow({ track, onPress }: { track: Trac
             </View>
           ))}
           {tags.length > shownTags.length ? <Text variant="caption" style={{ fontSize: 11 }}>+{tags.length - shownTags.length}</Text> : null}
-          {!meta && !tags.length ? <Text variant="caption"> </Text> : null}
         </View>
       </View>
       <IconButton label={`More options for ${track.title}`} onPress={() => openTrackActions(track)} size={34}>

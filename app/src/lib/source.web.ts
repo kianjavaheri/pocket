@@ -1,5 +1,6 @@
 // Web/desktop upload sources: browser File objects (drag & drop, file picker, folder watcher).
-import type { UploadSource } from './source';
+import { analyzeChannels } from './audioFeatures';
+import type { LocalAnalysis, UploadSource } from './source';
 
 export const PEAK_COUNT = 200;
 
@@ -18,15 +19,18 @@ function guessMime(name: string) {
   return ({ mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', aif: 'audio/aiff', aiff: 'audio/aiff', flac: 'audio/flac' } as Record<string, string>)[ext] ?? `audio/${ext}`;
 }
 
-/** Decode once in the browser to get the exact duration and a waveform summary. */
-async function analyzeFile(file: File): Promise<{ durationMs: number; peaks: number[] } | null> {
+/** Decode once in the browser: exact duration, waveform summary, tempo/key/loudness. */
+export async function analyzeFile(file: Blob): Promise<LocalAnalysis | null> {
   const Ctx = (globalThis as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext }).AudioContext ??
     (globalThis as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!Ctx) return null;
   const ctx = new Ctx();
   try {
     const audio = await ctx.decodeAudioData(await file.arrayBuffer());
-    return { durationMs: Math.round(audio.duration * 1000), peaks: computePeaks(audio) };
+    const peaks = computePeaks(audio);
+    const channels = Array.from({ length: audio.numberOfChannels }, (_, i) => audio.getChannelData(i));
+    const analysis = await analyzeChannels(channels, audio.sampleRate).catch(() => null);
+    return { durationMs: Math.round(audio.duration * 1000), peaks, analysis };
   } catch {
     return null;
   } finally {

@@ -1,14 +1,17 @@
 import type { Track, TrackVersion } from '@shared/types';
-import { type AudioPlaylist, createAudioPlaylist, setAudioModeAsync } from 'expo-audio';
-import { Platform } from 'react-native';
 import { create } from 'zustand';
 
-import { api } from '@/lib/api';
-import { backfillWaveform } from '@/lib/backfill';
+import { api, type VersionPatch } from '@/lib/api';
+import { backfillAnalysis } from '@/lib/backfill';
+import { engine } from '@/lib/engine';
+import type { EngineLoop, EngineSource } from '@/lib/engine.types';
+import { markPlayed } from '@/lib/history';
+import { patchFrom } from '@/lib/measure';
 import { kv } from '@/lib/storage';
 import { useAuth } from './auth';
 import { useDownloads } from './downloads';
 import { trackById, useLibrary } from './library';
+import { ui } from './ui';
 
 export interface QueueItem {
   trackId: string;
@@ -20,11 +23,14 @@ interface PlayerState {
   queue: QueueItem[];
   index: number;
   playing: boolean;
+  /** Loading the track (first play downloads/decodes it; after that it's instant). */
   buffering: boolean;
   position: number; // seconds
   duration: number; // seconds
   volume: number; // 0..1
   muted: boolean;
+  /** A/B loop on one track (seconds). Survives switching versions of that track. */
+  loop: Loop | null;
 
   playTracks(trackIds: string[], startIndex?: number): Promise<void>;
   playVersion(trackId: string, version: TrackVersion, atSeconds?: number): Promise<void>;
@@ -35,122 +41,133 @@ interface PlayerState {
   stop(): void;
   setVolume(v: number): void;
   toggleMute(): void;
+  /** `keepPlayhead` while dragging a handle, so the playhead doesn't jump on every move. */
+  setLoop(loop: Loop | null, keepPlayhead?: boolean): void;
+}
+
+export interface Loop {
+  trackId: string;
+  start: number;
+  end: number;
 }
 
 const VOLUME_KEY = 'pocket.volume';
-let playlist: AudioPlaylist | null = null;
-let modeSet = false;
-/** The user asked for playback (we only show a spinner while this is true). */
-let wantsPlay = false;
-/**
- * The queue played to the end. expo-audio's AVQueuePlayer drops the finished item then, after which it
- * reports isBuffering forever and play() is a no-op, so the queue has to be rebuilt before replaying.
- */
+const POLL_MS = 200;
+
+/** Bumped by every load/stop; a load that finishes after a newer one gives up. */
+let token = 0;
+/** Something is loaded in the engine and ready for play/seek. */
+let loaded = false;
+/** The queue played to the end: play starts it over. */
 let ended = false;
-/** Ignore stale status ticks while an async seekTo() is in flight so the playhead doesn't flash back. */
-let seekTarget: number | null = null;
-let seekUntil = 0;
-let seekSeq = 0;
+let poll: ReturnType<typeof setInterval> | null = null;
+let loopTimer: ReturnType<typeof setTimeout> | null = null;
 const patched = new Set<string>();
 
-function sourceFor(item: QueueItem) {
-  const local = useDownloads.getState().localUri(item.version.id);
-  return { uri: local ?? item.version.url, name: trackById(item.trackId)?.title };
-}
+const sourceOf = (v: TrackVersion): EngineSource => ({ id: v.id, url: v.url, filename: v.filename });
 
 function metadataFor(item: QueueItem | undefined) {
   const t = item ? trackById(item.trackId) : undefined;
   return {
     title: t?.title ?? 'Pocket',
     artist: useAuth.getState().user?.displayName ?? '',
-    albumTitle: item && item.version.versionNumber > 1 ? `v${item.version.versionNumber}` : 'Pocket',
+    album: item && item.version.versionNumber > 1 ? `v${item.version.versionNumber}` : 'Pocket',
     artworkUrl: t?.coverUrl ?? undefined,
   };
 }
 
+/** Load ahead (next in queue, the A/B partner) so pressing it is instant. Best-effort. */
+export function prefetchVersion(version: TrackVersion | null | undefined) {
+  if (version?.url) engine.prepare(sourceOf(version)).catch(() => {});
+}
+
 export const usePlayer = create<PlayerState>((set, get) => {
   const current = () => get().queue[get().index];
+  const loopFor = (item: QueueItem | undefined): EngineLoop | null => {
+    const l = get().loop;
+    return l && item && l.trackId === item.trackId ? { start: l.start, end: l.end } : null;
+  };
 
-  const ensurePlaylist = async () => {
-    if (!modeSet && Platform.OS !== 'web') {
-      modeSet = true;
-      // doNotMix is required for lock-screen controls; shouldPlayInBackground keeps music going.
-      await setAudioModeAsync({ playsInSilentMode: true, shouldPlayInBackground: true, interruptionMode: 'doNotMix' });
-    }
-    if (playlist) return playlist;
-    playlist = createAudioPlaylist({ updateInterval: 250 });
-    playlist.volume = get().volume;
-    playlist.muted = get().muted;
-    playlist.addListener('playlistStatusUpdate', (s) => {
-      if (s.didJustFinish && s.currentIndex >= s.trackCount - 1) {
-        ended = true;
-        wantsPlay = false;
-        seekTarget = null;
-      }
-      if (s.playing) ended = false;
-      let position = ended ? 0 : s.currentTime;
-      if (seekTarget !== null) {
-        if (Math.abs(s.currentTime - seekTarget) < 1.5 || Date.now() >= seekUntil) {
-          seekTarget = null;
-        } else {
-          position = get().position;
-        }
-      }
-      set({
-        playing: s.playing,
-        buffering: wantsPlay && !ended && !s.playing && s.isBuffering,
-        position,
-        duration: s.duration || get().duration,
-      });
-      // Fill in duration for uploads that couldn't be analyzed (e.g. imported on iPhone).
-      const item = current();
-      if (item && s.duration > 0 && item.version.durationMs == null && !patched.has(item.version.id)) {
-        patched.add(item.version.id);
-        void persistVersionPatch(item.trackId, item.version.id, { durationMs: Math.round(s.duration * 1000) });
-      }
+  const tick = () => {
+    const my = token;
+    void engine.status().then((s) => {
+      if (my !== token || !loaded) return;
+      set({ position: s.position, playing: s.playing });
+      if (!s.playing) stopPolling();
     });
-    playlist.addListener('trackChanged', ({ currentIndex }) => {
-      seekTarget = null;
-      set({ index: currentIndex, position: 0, duration: (get().queue[currentIndex]?.version.durationMs ?? 0) / 1000 });
-      playlist?.updateLockScreenMetadata(metadataFor(get().queue[currentIndex]));
-      onItemStarted(get().queue[currentIndex]);
-    });
-    return playlist;
+  };
+  const startPolling = () => {
+    if (!poll) poll = setInterval(tick, POLL_MS);
+  };
+  const stopPolling = () => {
+    if (poll) clearInterval(poll);
+    poll = null;
   };
 
   const load = async (queue: QueueItem[], index: number, atSeconds = 0) => {
-    if (!queue.length) return;
-    await useLibrary.getState().ensureFresh(); // make sure stream URLs haven't expired
-    // Re-resolve versions after a possible refresh (signed URLs rotate).
-    const fresh = queue.map((q) => {
-      const t = trackById(q.trackId);
-      if (t?.currentVersion?.id === q.version.id) return { ...q, version: t.currentVersion };
-      return q;
-    });
-    const pl = await ensurePlaylist();
-    wantsPlay = true;
+    if (!queue[index]) return;
+    engine.unlock();
+    const my = ++token;
+    loaded = false;
     ended = false;
-    set({ buffering: true });
-    pl.pause();
-    pl.clear();
-    for (const item of fresh) pl.add(sourceFor(item));
-    set({ queue: fresh, index, position: atSeconds, duration: (fresh[index]!.version.durationMs ?? 0) / 1000 });
-    pl.skipTo(index);
-    if (atSeconds) {
-      seekTarget = atSeconds;
-      seekUntil = Date.now() + 2000;
-      await pl.seekTo(atSeconds);
-      if (seekTarget === atSeconds) seekUntil = Math.min(seekUntil, Date.now() + 350);
-    } else {
-      seekTarget = null;
+    engine.pause();
+    stopPolling();
+    // A loop belongs to one track; starting something else drops it.
+    if (get().loop && !queue.some((q) => q.trackId === get().loop?.trackId)) set({ loop: null });
+    set({ queue, index, position: atSeconds, duration: (queue[index].version.durationMs ?? 0) / 1000, playing: false, buffering: true });
+
+    try {
+      await useLibrary.getState().ensureFresh(); // make sure stream URLs haven't expired
+      if (my !== token) return;
+      // Re-resolve versions after a possible refresh (signed URLs rotate).
+      const fresh = queue.map((q) => {
+        const t = trackById(q.trackId);
+        return t?.currentVersion?.id === q.version.id ? { ...q, version: t.currentVersion } : q;
+      });
+      const item = fresh[index]!;
+      set({ queue: fresh });
+      const duration = await engine.load(sourceOf(item.version), atSeconds, loopFor(item));
+      if (my !== token) return;
+      loaded = true;
+      engine.play();
+      set({ duration, playing: true, buffering: false });
+      startPolling();
+      engine.setNowPlaying(metadataFor(item), index < fresh.length - 1, fresh.length > 1);
+      onItemStarted(item, duration);
+      prefetchVersion(fresh[index + 1]?.version);
+    } catch (e) {
+      if (my !== token) return;
+      set({ buffering: false, playing: false });
+      ui.toast((e as Error).message || "Couldn't play this track.");
     }
-    pl.play();
-    pl.setActiveForLockScreen(true, metadataFor(fresh[index]), {
-      showNextTrack: fresh.length > 1,
-      showPreviousTrack: fresh.length > 1,
-    });
-    onItemStarted(fresh[index]);
   };
+
+  const goTo = (i: number) => {
+    const { queue } = get();
+    if (queue[i]) void load(queue, i);
+  };
+
+  engine.onEnded(() => {
+    const { index, queue } = get();
+    if (index < queue.length - 1) return goTo(index + 1);
+    ended = true;
+    stopPolling();
+    set({ playing: false, position: 0 });
+  });
+  engine.onState((playing) => {
+    set({ playing });
+    if (playing) startPolling();
+    else tick();
+  });
+  engine.onRemote(({ command, position }) => {
+    const p = get();
+    if (command === 'play' && !p.playing) p.toggle();
+    else if (command === 'pause' && p.playing) p.toggle();
+    else if (command === 'toggle') p.toggle();
+    else if (command === 'next') p.next();
+    else if (command === 'previous') p.previous();
+    else if (command === 'seek' && position != null) p.seek(position);
+  });
 
   return {
     queue: [],
@@ -161,6 +178,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     duration: 0,
     volume: 1,
     muted: false,
+    loop: null,
 
     async playTracks(trackIds, startIndex = 0) {
       const items: QueueItem[] = [];
@@ -179,98 +197,119 @@ export const usePlayer = create<PlayerState>((set, get) => {
     },
 
     toggle() {
-      if (!playlist || !get().queue.length) return;
-      if (get().playing || get().buffering) {
-        wantsPlay = false;
+      if (!get().queue.length) return;
+      if (get().buffering) {
+        // Tapped again while loading: cancel.
+        token++;
         set({ buffering: false });
-        playlist.pause();
         return;
       }
-      revive();
-      wantsPlay = true;
-      playlist.play();
+      if (!loaded) return goTo(get().index);
+      engine.unlock();
+      if (get().playing) {
+        engine.pause();
+        stopPolling();
+        set({ playing: false });
+        tick();
+        return;
+      }
+      if (ended) {
+        ended = false;
+        if (get().index !== 0) return goTo(0);
+        engine.seek(0);
+      }
+      engine.play();
+      set({ playing: true });
+      startPolling();
     },
     next() {
-      playlist?.next();
+      goTo(get().index + 1);
     },
     previous() {
-      if (!playlist) return;
-      if (revive()) return void playlist.play();
       // Like most players: restart the track unless we're near the start.
       if (get().position > 3 || get().index === 0) get().seek(0);
-      else playlist.previous();
+      else goTo(get().index - 1);
     },
     seek(seconds) {
-      const seq = ++seekSeq;
-      seekTarget = seconds;
-      seekUntil = Date.now() + 1200;
-      set({ position: seconds });
-      revive();
-      const pl = playlist;
-      if (!pl) {
-        seekTarget = null;
-        return;
-      }
-      void pl.seekTo(seconds).finally(() => {
-        if (seekSeq === seq && seekTarget !== null) {
-          seekUntil = Math.min(seekUntil, Date.now() + 350);
-        }
-      });
+      const s = Math.max(0, Math.min(seconds, get().duration || seconds));
+      const l = loopFor(current());
+      ended = false;
+      set({ position: l && s >= l.end ? l.start : s });
+      if (loaded) engine.seek(s);
     },
     stop() {
-      wantsPlay = false;
+      token++;
+      loaded = false;
       ended = false;
-      seekTarget = null;
-      playlist?.pause();
-      playlist?.clearLockScreenControls();
-      playlist?.clear();
-      set({ queue: [], index: 0, playing: false, position: 0, duration: 0 });
+      stopPolling();
+      engine.stop();
+      set({ queue: [], index: 0, playing: false, buffering: false, position: 0, duration: 0 });
     },
     setVolume(v) {
       const volume = Math.min(1, Math.max(0, v));
-      set({ volume, muted: volume === 0 ? get().muted : false });
-      if (playlist) {
-        playlist.volume = volume;
-        playlist.muted = get().muted;
+      const muted = volume === 0 ? get().muted : false;
+      set({ volume, muted });
+      engine.setVolume(muted ? 0 : volume);
+      void kv.set(VOLUME_KEY, { volume, muted });
+    },
+    setLoop(loop, keepPlayhead) {
+      const valid = loop && loop.end - loop.start >= 0.25 ? loop : null;
+      set({ loop: valid });
+      if (loopTimer) clearTimeout(loopTimer);
+      loopTimer = null;
+      if (!loaded) return;
+      const mine = loopFor(current());
+      // Dragging a handle: settle on the final spot instead of re-arming the engine on every move.
+      if (keepPlayhead) {
+        loopTimer = setTimeout(() => {
+          loopTimer = null;
+          engine.setLoop(loopFor(current()));
+        }, 90);
+        return;
       }
-      void kv.set(VOLUME_KEY, { volume, muted: get().muted });
+      engine.setLoop(mine);
+      if (mine) {
+        const p = get().position;
+        if (p < mine.start || p >= mine.end) get().seek(mine.start);
+      }
     },
     toggleMute() {
       const muted = !get().muted;
       set({ muted });
-      if (playlist) playlist.muted = muted;
+      engine.setVolume(muted ? 0 : get().volume);
       void kv.set(VOLUME_KEY, { volume: get().volume, muted });
     },
   };
 });
 
-/** Rebuild the native queue if it ran out (or never loaded) so play/seek work again. */
-function revive(): boolean {
-  if (!playlist) return false;
-  if (!ended && playlist.currentStatus.isLoaded) return false;
-  ended = false;
-  playlist.skipTo(usePlayer.getState().index);
-  return true;
-}
-
-function onItemStarted(item: QueueItem | undefined) {
-  if (!item || item.version.peaks || patched.has(`peaks:${item.version.id}`)) return;
-  patched.add(`peaks:${item.version.id}`);
-  const local = useDownloads.getState().localUri(item.version.id);
-  void backfillWaveform(local ?? item.version.url, item.version.filename).then((peaks) => {
-    if (peaks) void persistVersionPatch(item.trackId, item.version.id, { peaks });
+function onItemStarted(item: QueueItem, duration: number) {
+  markPlayed(item.trackId);
+  // Fill in duration for uploads that couldn't be analyzed (e.g. imported on iPhone).
+  if (duration > 0 && item.version.durationMs == null && !patched.has(item.version.id)) {
+    patched.add(item.version.id);
+    void persistVersionPatch(item.trackId, item.version.id, { durationMs: Math.round(duration * 1000) });
+  }
+  if ((item.version.peaks && item.version.analyzed) || patched.has(`measure:${item.version.id}`)) return;
+  // The phone now has the file locally (downloaded or cached for playback); web analyzes the stream.
+  const local = engine.localFile(item.version.id) ?? useDownloads.getState().localUri(item.version.id);
+  patched.add(`measure:${item.version.id}`);
+  void backfillAnalysis(local ?? item.version.url, item.version.filename).then((a) => {
+    const patch = a && patchFrom(item.version, a);
+    if (patch && Object.keys(patch).length) void persistVersionPatch(item.trackId, item.version.id, patch);
   });
 }
 
-export async function persistVersionPatch(trackId: string, versionId: string, patch: { durationMs?: number; peaks?: number[] }) {
+export async function persistVersionPatch(trackId: string, versionId: string, patch: VersionPatch) {
   try {
     const v = await api.patchVersion(trackId, versionId, patch);
     const t = trackById(trackId);
     if (t?.currentVersion?.id === versionId) useLibrary.getState().upsertTrack({ ...t, currentVersion: v });
     const q = usePlayer.getState().queue;
-    usePlayer.setState({ queue: q.map((i) => (i.version.id === versionId ? { ...i, version: { ...i.version, ...patch } } : i)) });
+    usePlayer.setState({ queue: q.map((i) => (i.version.id === versionId ? { ...i, version: { ...i.version, ...v, url: i.version.url } } : i)) });
+    return v;
   } catch {
     // Best-effort; another client will fill it in.
+    return null;
   }
 }
 
@@ -282,7 +321,9 @@ export const useCurrentTrack = (): Track | undefined => {
 
 export const useCurrentItem = () => usePlayer((s) => s.queue[s.index]);
 
-// Restore the desktop volume slider position.
+// Restore the volume slider position.
 void kv.get<{ volume: number; muted: boolean }>(VOLUME_KEY).then((v) => {
-  if (v) usePlayer.setState({ volume: v.volume, muted: v.muted });
+  if (!v) return;
+  usePlayer.setState({ volume: v.volume, muted: v.muted });
+  engine.setVolume(v.muted ? 0 : v.volume);
 });

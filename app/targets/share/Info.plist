@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <key>NSExtension</key>
+    <dict>
+      <key>NSExtensionAttributes</key>
+      <dict>
+        <!-- Offer "Pocket" for audio, and for plain files that may be audio (chat apps like Discord
+             often share attachments untyped); the extension checks the bytes. Never for photos,
+             videos, text, links or documents. -->
+        <key>NSExtensionActivationRule</key>
+        <string>SUBQUERY(extensionItems, $item, SUBQUERY($item.attachments, $a, ANY $a.registeredTypeIdentifiers UTI-CONFORMS-TO "public.audio" OR ((ANY $a.registeredTypeIdentifiers UTI-CONFORMS-TO "public.file-url" OR (ANY $a.registeredTypeIdentifiers UTI-CONFORMS-TO "public.data" AND NONE $a.registeredTypeIdentifiers UTI-CONFORMS-TO "public.url")) AND NONE $a.registeredTypeIdentifiers UTI-CONFORMS-TO "public.image" AND NONE $a.registeredTypeIdentifiers UTI-CONFORMS-TO "public.movie" AND NONE $a.registeredTypeIdentifiers UTI-CONFORMS-TO "public.text" AND NONE $a.registeredTypeIdentifiers UTI-CONFORMS-TO "com.adobe.pdf" AND NONE $a.registeredTypeIdentifiers UTI-CONFORMS-TO "public.archive" AND NONE $a.registeredTypeIdentifiers UTI-CONFORMS-TO "public.composite-content")).@count &gt; 0).@count &gt; 0</string>
+      </dict>
+      <key>NSExtensionPrincipalClass</key>
+      <string>$(PRODUCT_MODULE_NAME).ShareViewController</string>
+      <key>NSExtensionPointIdentifier</key>
+      <string>com.apple.share-services</string>
+    </dict>
+  </dict>
+</plist>

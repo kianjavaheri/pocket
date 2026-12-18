@@ -1,7 +1,16 @@
 // Native upload sources: files picked from the iOS Files app / share sheet.
 import { File, FileMode } from 'expo-file-system';
 
+import type { AudioAnalysis } from '@shared/types';
+
 import { analyzeAudio } from '../../modules/pocket-analysis';
+
+export interface LocalAnalysis {
+  durationMs: number;
+  peaks: number[];
+  /** Tempo, key, loudness, format — absent when the platform couldn't measure them. */
+  analysis?: AudioAnalysis | null;
+}
 
 export interface UploadSource {
   name: string;
@@ -9,8 +18,14 @@ export interface UploadSource {
   mime: string;
   /** Read bytes [start, end) — a Blob on web, bytes on native. */
   readChunk(start: number, end: number): Promise<Blob | Uint8Array>;
-  /** Duration + waveform if this platform can decode the file locally. */
-  analyze(): Promise<{ durationMs: number; peaks: number[] } | null>;
+  /** Duration, waveform and audio features if this platform can decode the file locally. */
+  analyze(): Promise<LocalAnalysis | null>;
+  /** Render date (ms) for back-catalog imports; the server files the version by it. */
+  exportedAt?: number;
+  /** Called once the server has the file (also when it was skipped as a duplicate). */
+  onUploaded?: () => void;
+  /** Part of a big batch: no per-file toasts. */
+  quiet?: boolean;
 }
 
 export const PEAK_COUNT = 200;

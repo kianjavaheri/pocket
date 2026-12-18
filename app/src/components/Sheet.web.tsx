@@ -74,13 +74,14 @@ function Menu({ dialog }: { dialog: Extract<Dialog, { kind: 'actions' | 'custom'
   }, []);
 
   // Open down-right of the pointer; flip when it would run off the window.
-  const w = size?.w ?? MENU_W;
+  const menuW = dialog.kind === 'custom' && dialog.width ? dialog.width : MENU_W;
+  const w = size?.w ?? menuW;
   const h = size?.h ?? 0;
   const left = anchor.x + w + 8 > width ? Math.max(8, anchor.x - w) : anchor.x;
   const top = anchor.y + h + 8 > height ? Math.max(8, anchor.y - h) : anchor.y + 2;
 
   return (
-    <Animated.View ref={ref} style={[styles.menu, popIn, { left, top, opacity: size ? 1 : 0, maxHeight: height - 16 }]}>
+    <Animated.View ref={ref} style={[styles.menu, popIn, { left, top, width: menuW, opacity: size ? 1 : 0, maxHeight: height - 16 }]}>
       {dialog.title ? (
         <View style={styles.menuHeader}>
           <Text numberOfLines={1} style={styles.menuTitle}>

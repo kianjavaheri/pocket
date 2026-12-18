@@ -1,3 +1,4 @@
+import { getCookie, setCookie } from "hono/cookie";
 import { cors } from "hono/cors";
 import { HTTPException } from "hono/http-exception";
 import { createRouter, originOf } from "./context.ts";
@@ -5,7 +6,7 @@ import { hubFor } from "./live.ts";
 import { serveObject, verifyMediaSig } from "./lib/media.ts";
 import { auth, me, requireAuth, userForToken } from "./routes/auth.ts";
 import { notes, packs, tags } from "./routes/collections.ts";
-import { publicShares, resolveShare, shares } from "./routes/shares.ts";
+import { publicShares, resolveShare, shares, unlockShare } from "./routes/shares.ts";
 import { library, tracks, uploads } from "./routes/tracks.ts";
 import { renderSharePage } from "./sharePage.ts";
 
@@ -35,12 +36,33 @@ app.get("/api/media/*", async (c) => {
 	if (!(await verifyMediaSig(c.env.MEDIA_SECRET, key, c.req.query("exp"), c.req.query("sig")))) {
 		return c.json({ error: "forbidden", message: "Link expired or invalid." }, 403);
 	}
-	return serveObject(c.env.BUCKET, key, c.req.raw);
+	const res = await serveObject(c.env.BUCKET, key, c.req.raw);
+	// Share-page downloads: save under the original file name instead of playing inline.
+	const dl = c.req.query("dl");
+	if (dl && res.ok) {
+		const name = dl.replace(/["\\\r\n]/g, "").slice(0, 200) || "audio";
+		res.headers.set("content-disposition", `attachment; filename="${name.replace(/[^\x20-\x7e]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(name)}`);
+	}
+	return res;
 });
 
+// Share pages. Password-protected links remember the visitor with a per-link cookie.
+const shareCookie = (token: string) => `ps_${token}`;
+
 app.get("/s/:token", async (c) => {
-	const share = await resolveShare(c.env, originOf(c.req.raw), c.req.param("token"));
-	return c.html(renderSharePage(share), share ? 200 : 404);
+	const token = c.req.param("token");
+	const r = await resolveShare(c.env, originOf(c.req.raw), token, getCookie(c, shareCookie(token)));
+	if (r?.state === "locked") return c.html(renderSharePage({ state: "locked", token, wrong: c.req.query("wrong") === "1" }), 401);
+	return c.html(renderSharePage(r ? { state: "ok", share: r.share, key: r.key, token } : { state: "gone" }), r ? 200 : 404);
+});
+
+app.post("/s/:token", async (c) => {
+	const token = c.req.param("token");
+	const form = await c.req.parseBody();
+	const key = await unlockShare(c.env, token, String(form.password ?? ""));
+	if (key === null) return c.redirect(`/s/${token}?wrong=1`, 303);
+	setCookie(c, shareCookie(token), key, { path: `/s/${token}`, httpOnly: true, secure: true, sameSite: "Lax", maxAge: 30 * 24 * 3600 });
+	return c.redirect(`/s/${token}`, 303);
 });
 
 // Live sync: a WebSocket per open client. Browsers can't set headers on WebSockets, so the session

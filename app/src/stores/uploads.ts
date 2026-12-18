@@ -6,6 +6,7 @@ import { sendPart } from '@/lib/sendPart';
 import type { UploadSource } from '@/lib/source';
 import { useDownloads } from './downloads';
 import { useLibrary } from './library';
+import { ui } from './ui';
 
 export interface UploadItem {
   id: string;
@@ -22,6 +23,8 @@ interface UploadsState {
   items: UploadItem[];
   enqueue(sources: UploadSource[], opts?: { trackId?: string }): number;
   cancel(id: string): void;
+  /** Drop everything still waiting (not the one in flight). */
+  cancelQueued(): void;
   clearFinished(): void;
 }
 
@@ -42,10 +45,10 @@ export const useUploads = create<UploadsState>((set, get) => {
     const { source, ctrl } = job;
     patch(id, { status: 'uploading' });
 
-    // Decode for waveform/duration in parallel with the upload (web/desktop only).
+    // Decode for waveform, duration, tempo/key/loudness in parallel with the upload.
     const analysis = source.analyze().catch(() => null);
 
-    const init = await api.createUpload({ filename: source.name, sizeBytes: source.size, mime: source.mime, trackId: job.trackId });
+    const init = await api.createUpload({ filename: source.name, sizeBytes: source.size, mime: source.mime, trackId: job.trackId, exportedAt: source.exportedAt });
     job.versionId = init.versionId;
 
     const sentByPart = new Map<number, number>();
@@ -80,10 +83,17 @@ export const useUploads = create<UploadsState>((set, get) => {
 
     patch(id, { status: 'finishing', sent: source.size });
     const a = await analysis;
-    const track = await api.completeUpload(init.versionId, { parts, durationMs: a?.durationMs ?? null, peaks: a?.peaks ?? null });
+    const { duplicateOfVersion, ...track } = await api.completeUpload(init.versionId, {
+      parts,
+      durationMs: a?.durationMs ?? null,
+      peaks: a?.peaks ?? null,
+      analysis: a?.analysis ?? null,
+    });
     useLibrary.getState().upsertTrack(track);
     useDownloads.getState().sync();
-    patch(id, { status: 'done', trackId: track.id, versionNumber: init.versionNumber });
+    source.onUploaded?.();
+    if (duplicateOfVersion && !source.quiet) ui.toast(`Same audio as v${duplicateOfVersion}, skipped`);
+    patch(id, { status: 'done', trackId: track.id, versionNumber: duplicateOfVersion ?? init.versionNumber });
   }
 
   async function drain() {
@@ -131,6 +141,12 @@ export const useUploads = create<UploadsState>((set, get) => {
       const job = jobs.get(id);
       job?.ctrl.abort();
       set((s) => ({ items: s.items.filter((i) => i.id !== id) }));
+    },
+
+    cancelQueued() {
+      const queued = new Set(get().items.filter((i) => i.status === 'queued').map((i) => i.id));
+      queued.forEach((id) => jobs.delete(id));
+      set((s) => ({ items: s.items.filter((i) => !queued.has(i.id)) }));
     },
 
     clearFinished() {

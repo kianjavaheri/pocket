@@ -1,28 +1,45 @@
 import { useMemo, useRef, useState } from 'react';
-import { type GestureResponderEvent, type LayoutChangeEvent, View } from 'react-native';
+import { type GestureResponderEvent, type LayoutChangeEvent, Platform, View } from 'react-native';
+import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
 
 import { colors } from '@/theme';
 
 const BAR = 3;
 const GAP = 2;
+const HANDLE_HIT = 28;
+
+export interface WaveMark {
+  /** 0..1 */
+  at: number;
+  /** 0..1 — a range note when set. */
+  end?: number | null;
+  color: string;
+  dim?: boolean;
+}
 
 /**
  * Tap or drag anywhere to seek. Renders the stored 200-point summary resampled to fit the
  * width; falls back to a flat line when the waveform hasn't been computed yet.
+ * With `loop`, the region is highlighted and two drag handles pop out; without it, nothing extra.
  */
 export function Waveform({
   peaks,
   progress,
   onSeek,
   height = 72,
-  markers = [],
+  marks = [],
+  loop,
+  onLoopChange,
 }: {
   peaks: number[] | null;
   progress: number; // 0..1
   onSeek?: (fraction: number) => void;
   height?: number;
-  /** Fractions (0..1) where timestamped notes sit. */
-  markers?: number[];
+  /** Notes: dots, or short bars for ranges. */
+  marks?: WaveMark[];
+  /** Loop region as fractions. */
+  loop?: { start: number; end: number } | null;
+  onLoopChange?: (start: number, end: number, final: boolean) => void;
 }) {
   const [width, setWidth] = useState(0);
   const [drag, setDrag] = useState<number | null>(null);
@@ -61,26 +78,97 @@ export function Waveform({
       onResponderTerminate={() => setDrag(null)}>
       {/* Children ignore touches so locationX is always relative to this container. */}
       <View pointerEvents="none" style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: GAP }}>
-      {bars.map((v, i) => (
-        <View
-          key={i}
-          style={{
-            width: BAR,
-            height: Math.max(2, v * height),
-            borderRadius: BAR / 2,
-            backgroundColor: i / bars.length < shown ? colors.accent : '#3A3936',
-          }}
-        />
-      ))}
+        {bars.map((v, i) => {
+          const f = (i + 0.5) / bars.length;
+          const outside = loop && (f < loop.start || f > loop.end);
+          return (
+            <View
+              key={i}
+              style={{
+                width: BAR,
+                height: Math.max(2, v * height),
+                borderRadius: BAR / 2,
+                backgroundColor: i / bars.length < shown ? colors.accent : '#3A3936',
+                opacity: outside ? 0.35 : 1,
+              }}
+            />
+          );
+        })}
       </View>
       {width > 0 &&
-        markers.map((m, i) => (
+        marks.map((m, i) =>
+          m.end != null && m.end > m.at ? (
+            <View
+              key={`m${i}`}
+              pointerEvents="none"
+              style={{ position: 'absolute', left: m.at * width, width: Math.max(6, (m.end - m.at) * width), top: -10, height: 4, borderRadius: 2, backgroundColor: m.color, opacity: m.dim ? 0.35 : 0.9 }}
+            />
+          ) : (
+            <View
+              key={`m${i}`}
+              pointerEvents="none"
+              style={{ position: 'absolute', left: m.at * width - 3, top: -11, width: 6, height: 6, borderRadius: 3, backgroundColor: m.color, opacity: m.dim ? 0.35 : 1 }}
+            />
+          ),
+        )}
+      {width > 0 && loop ? (
+        <>
           <View
-            key={`m${i}`}
             pointerEvents="none"
-            style={{ position: 'absolute', left: m * width - 3, top: -10, width: 6, height: 6, borderRadius: 3, backgroundColor: '#F2B880' }}
+            style={{ position: 'absolute', left: loop.start * width, width: (loop.end - loop.start) * width, top: -4, bottom: -4, borderRadius: 4, backgroundColor: 'rgba(242,239,230,0.07)' }}
           />
-        ))}
+          <LoopHandle side="start" loop={loop} width={width} height={height} onChange={onLoopChange} />
+          <LoopHandle side="end" loop={loop} width={width} height={height} onChange={onLoopChange} />
+        </>
+      ) : null}
     </View>
+  );
+}
+
+/** One edge of the loop. Wide invisible hit area around a slim line with a grab tab. */
+function LoopHandle({
+  side,
+  loop,
+  width,
+  height,
+  onChange,
+}: {
+  side: 'start' | 'end';
+  loop: { start: number; end: number };
+  width: number;
+  height: number;
+  onChange?: (start: number, end: number, final: boolean) => void;
+}) {
+  const origin = useRef(0);
+  const minGap = 8 / width; // keep the handles from crossing
+  const at = side === 'start' ? loop.start : loop.end;
+  const left = at * width - HANDLE_HIT / 2;
+
+  const move = (e: GestureResponderEvent, final: boolean) => {
+    const f = Math.min(1, Math.max(0, (e.nativeEvent.pageX - origin.current) / width));
+    const next = side === 'start' ? { start: Math.min(f, loop.end - minGap), end: loop.end } : { start: loop.start, end: Math.max(f, loop.start + minGap) };
+    onChange?.(next.start, next.end, final);
+  };
+
+  return (
+    <Animated.View
+      entering={Platform.OS === 'web' ? undefined : FadeIn.duration(160)}
+      exiting={Platform.OS === 'web' ? undefined : FadeOut.duration(120)}
+      onStartShouldSetResponder={() => true}
+      onMoveShouldSetResponder={() => true}
+      onResponderTerminationRequest={() => false}
+      onResponderGrant={(e) => {
+        // Container's page x: where the finger is, minus where it landed inside this handle.
+        origin.current = e.nativeEvent.pageX - left - e.nativeEvent.locationX;
+      }}
+      onResponderMove={(e) => move(e, false)}
+      onResponderRelease={(e) => move(e, true)}
+      style={[{ position: 'absolute', left, width: HANDLE_HIT, top: -8, height: height + 16, alignItems: 'center' }, Platform.OS === 'web' && ({ cursor: 'ew-resize' } as object)]}>
+      <View pointerEvents="none" style={{ width: 2, flex: 1, borderRadius: 1, backgroundColor: colors.accent }} />
+      <View
+        pointerEvents="none"
+        style={{ position: 'absolute', [side === 'start' ? 'top' : 'bottom']: 0, width: 10, height: 14, borderRadius: 3, backgroundColor: colors.accent }}
+      />
+    </Animated.View>
   );
 }

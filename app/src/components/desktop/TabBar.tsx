@@ -4,7 +4,7 @@ import { ScrollView, StyleSheet, View } from 'react-native';
 
 import { Cover } from '@/components/Cover';
 import { IconButton, Text } from '@/components/primitives';
-import { isDesktop } from '@/lib/desktop';
+import { isDesktop, isMacDesktop, modKey } from '@/lib/desktop';
 import { useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
 import { useUi } from '@/stores/ui';
@@ -24,8 +24,8 @@ export function TabBar({ sidebarOpen }: { sidebarOpen: boolean }) {
     <View style={styles.bar} {...dragRegion}>
       {!sidebarOpen ? (
         <View style={styles.lead} {...dragRegion}>
-          {isDesktop ? <View style={{ width: 70 }} {...dragRegion} /> : null}
-          <IconButton label="Show sidebar (⌘\)" onPress={toggleSidebar}>
+          {isMacDesktop ? <View style={{ width: 70 }} {...dragRegion} /> : null}
+          <IconButton label={`Show sidebar (${modKey}\\)`} onPress={toggleSidebar}>
             <PanelLeft size={15} color={colors.textDim} strokeWidth={1.8} />
           </IconButton>
         </View>
@@ -35,7 +35,7 @@ export function TabBar({ sidebarOpen }: { sidebarOpen: boolean }) {
           <Tab key={t.id} tab={t} active={onTabRoute && t.id === active} closable={tabs.length > 1 || !!t.trackId} />
         ))}
       </ScrollView>
-      <IconButton label="New tab (⌘T)" onPress={newEmptyTab} size={26}>
+      <IconButton label={`New tab (${modKey}T)`} onPress={newEmptyTab} size={26}>
         <Plus size={14} color={colors.textDim} strokeWidth={2} />
       </IconButton>
       <View style={{ flex: 1, alignSelf: 'stretch' }} {...dragRegion} />
@@ -78,7 +78,8 @@ function Tab({ tab, active, closable }: { tab: WorkspaceTab; active: boolean; cl
 }
 
 const styles = StyleSheet.create({
-  bar: { height: TAB_BAR_HEIGHT, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, gap: 4, paddingTop: isDesktop ? 4 : 0 },
+  // Hairline separating the tab strip from the workspace below (same as the sidebar divider).
+  bar: { height: TAB_BAR_HEIGHT, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, gap: 4, paddingTop: isDesktop ? 4 : 0, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
   lead: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingRight: 4 },
   strip: { gap: 3, alignItems: 'center' },
   tab: {

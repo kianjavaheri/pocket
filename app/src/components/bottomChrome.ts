@@ -4,7 +4,10 @@ import { usePlayer } from '@/stores/player';
 
 /** Geometry of the floating iPhone tab bar (GlassTabBar), shared so screens can pad for it. */
 export const TAB_BAR_H = 62;
-export const NOW_PLAYING_H = 66;
+/** Now-playing bar: a fat rounded rectangle (not a capsule), like Rerack's. */
+export const NOW_PLAYING_H = 60;
+/** Matches the system tab bar's side margins and its gap above the bar (measured on device). */
+export const CHROME_SIDE = 18;
 export const CHROME_GAP = 10;
 export const bottomOffset = (inset: number) => Math.max(inset - 12, 12);
 

@@ -113,13 +113,15 @@ export function TrackSheetProvider({ children }: { children: ReactNode }) {
     };
   }, [open, close]);
 
-  const dismissedByDrag = useSharedValue(false);
+  // Only true while a real dismiss drag is in progress. Taps on the header (Close, More) also
+  // run onFinalize, and must not snap the sheet back open after Close has started closing it.
+  const dragging = useSharedValue(false);
   const dismissPan = usePanGesture({
     activeOffsetY: 10,
     failOffsetX: [-18, 18],
     onActivate: () => {
       'worklet';
-      dismissedByDrag.set(false);
+      dragging.set(true);
     },
     onUpdate: (e) => {
       'worklet';
@@ -130,7 +132,7 @@ export function TrackSheetProvider({ children }: { children: ReactNode }) {
       'worklet';
       const h = screenH.get();
       const shouldClose = e.translationY > h * 0.22 || e.velocityY > 650;
-      dismissedByDrag.set(true);
+      dragging.set(false);
       sheetY.set(withSpring(shouldClose ? h : 0, { ...SHEET_SPRING, velocity: e.velocityY }));
       if (shouldClose) {
         scheduleOnRN(haptic);
@@ -139,7 +141,9 @@ export function TrackSheetProvider({ children }: { children: ReactNode }) {
     },
     onFinalize: () => {
       'worklet';
-      if (!dismissedByDrag.get()) {
+      // A drag that started but never got a proper end: settle back open.
+      if (dragging.get()) {
+        dragging.set(false);
         sheetY.set(withSpring(0, SHEET_SPRING));
       }
     },

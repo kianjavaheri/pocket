@@ -1,4 +1,4 @@
-import type { Library, Pack, Tag, Track, TrackVersion } from "../../../shared/types.ts";
+import type { Library, Pack, Tag, Track, TrackStatus, TrackVersion } from "../../../shared/types.ts";
 import { signMediaUrl } from "./media.ts";
 
 export interface Ctx {
@@ -19,6 +19,15 @@ export interface VersionRow {
 	duration_ms: number | null;
 	peaks: string | null;
 	status: "uploading" | "ready";
+	bpm: number | null;
+	musical_key: string | null;
+	lufs: number | null;
+	peak_db: number | null;
+	sample_rate: number | null;
+	channels: number | null;
+	analyzed_at: number | null;
+	bpm_manual: number;
+	key_manual: number;
 	created_at: number;
 }
 
@@ -29,6 +38,9 @@ export interface TrackRow {
 	title_key: string;
 	current_version_id: string | null;
 	cover_key: string | null;
+	notes: string | null;
+	status: TrackStatus;
+	status_auto: number;
 	created_at: number;
 	updated_at: number;
 }
@@ -44,6 +56,15 @@ export async function toVersion(ctx: Ctx, v: VersionRow): Promise<TrackVersion> 
 		sizeBytes: v.size_bytes,
 		durationMs: v.duration_ms,
 		peaks: v.peaks ? (JSON.parse(v.peaks) as number[]) : null,
+		bpm: v.bpm ?? null,
+		key: v.musical_key ?? null,
+		lufs: v.lufs ?? null,
+		peakDb: v.peak_db ?? null,
+		sampleRate: v.sample_rate ?? null,
+		channels: v.channels ?? null,
+		analyzed: v.analyzed_at != null,
+		bpmManual: !!v.bpm_manual,
+		keyManual: !!v.key_manual,
 		createdAt: v.created_at,
 	};
 }
@@ -89,10 +110,13 @@ export async function loadTracks(ctx: Ctx, userId: string, trackId?: string): Pr
 			return {
 				id: t.id,
 				title: t.title,
+				status: t.status ?? "idea",
+				statusAuto: t.status_auto !== 0,
 				currentVersion: v ? await toVersion(ctx, v) : null,
 				versionCount: countByTrack.get(t.id) ?? 0,
 				tagIds: tagsByTrack.get(t.id) ?? [],
 				coverUrl: await cover(ctx, t.cover_key),
+				notes: t.notes ?? "",
 				createdAt: t.created_at,
 				updatedAt: t.updated_at,
 			} satisfies Track;
