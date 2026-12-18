@@ -24,9 +24,9 @@ const PILL_PAD = 4;
 const SPRING = { damping: 23, stiffness: 320, mass: 0.75 };
 const LENS_SPRING = { damping: 20, stiffness: 360 };
 
-const TABS: { name: 'index' | 'todo' | 'profile'; href: '/' | '/todo' | '/profile'; label: string; icon: SFSymbol; iconSelected: SFSymbol }[] = [
-  { name: 'index', href: '/', label: 'Library', icon: 'waveform', iconSelected: 'waveform' },
-  { name: 'todo', href: '/todo', label: 'To-do', icon: 'checklist', iconSelected: 'checklist.checked' },
+const TABS: { name: '(library)' | 'collections' | 'profile'; href: '/' | '/collections' | '/profile'; label: string; icon: SFSymbol; iconSelected: SFSymbol }[] = [
+  { name: '(library)', href: '/', label: 'Library', icon: 'waveform', iconSelected: 'waveform' },
+  { name: 'collections', href: '/collections', label: 'Collections', icon: 'square.stack', iconSelected: 'square.stack.fill' },
   { name: 'profile', href: '/profile', label: 'Profile', icon: 'person', iconSelected: 'person.fill' },
 ];
 
@@ -82,7 +82,8 @@ export function GlassTabBar({ active }: { active: string }) {
 
   const selectTab = (target: number) => {
     const tab = TABS[target];
-    if (tab && target !== index) router.navigate(tab.href);
+    // Tapping the tab you're on goes back to its first page (e.g. from a collection to the list).
+    if (tab) router.navigate(tab.href);
   };
 
   const handleAdd = async () => {

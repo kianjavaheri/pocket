@@ -17,6 +17,7 @@ export function uploadLabel(i: UploadItem) {
     case 'finishing':
       return 'Finishing…';
     case 'done':
+      if (i.stemOf) return `Stem of ${i.stemOf}`;
       return i.versionNumber && i.versionNumber > 1 ? `Saved as version ${i.versionNumber}` : 'Uploaded';
     default:
       return i.error ?? 'Failed';

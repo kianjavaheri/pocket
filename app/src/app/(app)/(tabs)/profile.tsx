@@ -11,7 +11,7 @@ import { Button, Divider, IconButton, Text, Touchable } from '@/components/primi
 import { api, API_URL } from '@/lib/api';
 import { askAboutExisting, chooseWatchFolder, clearWatchFolder, isDesktop, useWatcher } from '@/lib/desktop';
 import { useAuth } from '@/stores/auth';
-import { useDownloads } from '@/stores/downloads';
+import { type AutoDownload, useDownloads } from '@/stores/downloads';
 import { useLibrary } from '@/stores/library';
 import { ui } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
@@ -19,6 +19,22 @@ import { colors, fonts } from '@/theme';
 const fmtBytes = (b: number) => (b > 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(2)} GB` : `${(b / 1024 ** 2).toFixed(0)} MB`);
 
 const web = Platform.OS === 'web';
+
+const AUTO_LABELS: Record<AutoDownload, string> = { new: 'New exports', all: 'Everything', off: 'Off' };
+
+function chooseAutoDownload() {
+  const { auto, setAutoDownload } = useDownloads.getState();
+  const pick = (a: AutoDownload) => () => setAutoDownload(a);
+  ui.actions({
+    title: 'Download automatically',
+    subtitle: 'New exports skips old files imported from a folder. Tracks you download yourself always stay.',
+    actions: [
+      { label: 'New exports', selected: auto === 'new', onPress: pick('new') },
+      { label: 'Everything, including folder imports', selected: auto === 'all', onPress: pick('all') },
+      { label: 'Off', selected: auto === 'off', onPress: pick('off') },
+    ],
+  });
+}
 
 export default function Profile() {
   const bottom = useBottomChrome();
@@ -98,10 +114,9 @@ export default function Profile() {
 
       {dl.supported ? (
         <Group title="On this device">
-          <Row
-            label="Download new tracks automatically"
-            right={<Switch value={dl.autoDownload} onValueChange={dl.setAutoDownload} trackColor={{ true: '#34C759' }} style={{ alignSelf: 'center' }} />}
-          />
+          <Touchable onPress={chooseAutoDownload} accessibilityLabel="Choose what downloads automatically">
+            <Row label="Download automatically" value={AUTO_LABELS[dl.auto]} />
+          </Touchable>
           <Divider />
           <Row label="Downloaded" value={`${Object.keys(dl.files).length} · ${fmtBytes(dl.bytesUsed)}`} />
           <Divider />
@@ -115,7 +130,7 @@ export default function Profile() {
               });
               if (!ok) return;
               useDownloads.setState({ modes: Object.fromEntries(tracks.map((t) => [t.id, 'cloud' as const])) });
-              dl.setAutoDownload(false); // persists prefs + syncs (which removes the files)
+              dl.setAutoDownload('off'); // persists prefs + syncs (which removes the files)
               dl.clearAll();
             }}>
             <Row label="Remove all downloads" danger />

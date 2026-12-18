@@ -48,13 +48,13 @@ type PackRow = { id: string; cover_key: string | null };
 
 async function ownedPack(c: Context<AppEnv>, id: string): Promise<PackRow> {
 	const p = await c.env.DB.prepare("SELECT id, cover_key FROM packs WHERE id = ? AND user_id = ?").bind(id, c.get("userId")).first<PackRow>();
-	if (!p) fail(404, "not_found", "Pack not found.");
+	if (!p) fail(404, "not_found", "Collection not found.");
 	return p;
 }
 
 async function packJson(c: Context<AppEnv>, id: string) {
 	const [pack] = await loadPacks({ env: c.env, origin: originOf(c.req.raw) }, c.get("userId"), id);
-	if (!pack) fail(404, "not_found", "Pack not found.");
+	if (!pack) fail(404, "not_found", "Collection not found.");
 	return pack;
 }
 

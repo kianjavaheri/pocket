@@ -10,10 +10,13 @@ import { openTrackActions } from './actions';
 import { Cover } from './Cover';
 import { DownloadBadge } from './DownloadControl';
 import { IconButton, Text, Touchable } from './primitives';
+import { stemCountLabel } from './stems';
 import { statusInk, statusLabel } from './trackBits';
 
 /** One line in the iPhone library list. */
-export const TrackRow = memo(function TrackRow({ track, onPress }: { track: Track; onPress: () => void }) {
+export const TrackRow = memo(function TrackRow({ track, onPress, onMenu, caption }: { track: Track; onPress: () => void; onMenu?: () => void; caption?: string }) {
+  const menu = onMenu ?? (() => openTrackActions(track));
+  const stemCount = useLibrary((s) => (track.parentId ? 0 : s.stems.reduce((n, x) => n + (x.parentId === track.id ? 1 : 0), 0)));
   const isCurrent = usePlayer((s) => s.queue[s.index]?.trackId === track.id);
 
   const allTags = useLibrary((s) => s.tags);
@@ -23,7 +26,7 @@ export const TrackRow = memo(function TrackRow({ track, onPress }: { track: Trac
   const duration = formatDuration(track.currentVersion?.durationMs);
 
   return (
-    <Touchable onPress={onPress} onLongPress={() => openTrackActions(track)} style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 7, gap: 12 }}>
+    <Touchable onPress={onPress} onLongPress={menu} style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 7, gap: 12 }}>
       <Cover title={track.title} url={track.coverUrl} size={46} radius={7} />
       <View style={{ flex: 1, gap: 2 }}>
         <Text numberOfLines={1} style={{ fontFamily: fonts.semibold, fontSize: 15, letterSpacing: -0.2, color: isCurrent ? colors.accent : colors.text }}>
@@ -32,8 +35,9 @@ export const TrackRow = memo(function TrackRow({ track, onPress }: { track: Trac
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
           <DownloadBadge track={track} />
           <Text numberOfLines={1} variant="caption" style={{ flexShrink: 1 }}>
-            <Text style={{ color: statusInk(track.status) }}>{statusLabel(track.status)}</Text>
+            {caption ?? <Text style={{ color: statusInk(track.status) }}>{statusLabel(track.status)}</Text>}
             {duration ? ` · ${duration}` : ''}
+            {stemCount ? ` · ${stemCountLabel(stemCount)}` : ''}
           </Text>
           {shownTags.map((t) => (
             <View key={t.id} style={[styles.tag, { backgroundColor: tint(t.color) }]}>
@@ -45,7 +49,7 @@ export const TrackRow = memo(function TrackRow({ track, onPress }: { track: Trac
           {tags.length > shownTags.length ? <Text variant="caption" style={{ fontSize: 11 }}>+{tags.length - shownTags.length}</Text> : null}
         </View>
       </View>
-      <IconButton label={`More options for ${track.title}`} onPress={() => openTrackActions(track)} size={34}>
+      <IconButton label={`More options for ${track.title}`} onPress={menu} size={34}>
         <MoreHorizontal size={18} color={colors.textDim} strokeWidth={1.8} />
       </IconButton>
     </Touchable>

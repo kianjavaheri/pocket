@@ -78,7 +78,7 @@ shares.post("/", async (c) => {
 	const userId = c.get("userId");
 	const table = input.kind === "track" ? "tracks" : "packs";
 	const owns = await c.env.DB.prepare(`SELECT 1 FROM ${table} WHERE id = ? AND user_id = ?`).bind(input.targetId, userId).first();
-	if (!owns) fail(404, "not_found", `${input.kind === "track" ? "Track" : "Pack"} not found.`);
+	if (!owns) fail(404, "not_found", `${input.kind === "track" ? "Track" : "Collection"} not found.`);
 	// Reuse the existing live link for the same target.
 	const existing = await c.env.DB.prepare(
 		"SELECT * FROM shares WHERE user_id = ? AND kind = ? AND target_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at DESC",

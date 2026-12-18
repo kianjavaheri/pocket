@@ -1,4 +1,4 @@
-// Share options for a track's listening link: copy/share, downloads, comments, password, expiry.
+// Share options for a track's (or collection's) listening link: copy/share, downloads, comments, password, expiry.
 import type { Share, ShareSettings } from '@shared/types';
 import * as Clipboard from 'expo-clipboard';
 import { Copy, Share as ShareIcon } from 'lucide-react-native';
@@ -19,11 +19,12 @@ const EXPIRY: { label: string; ms: number | null }[] = [
   { label: '30 days', ms: 30 * DAY },
 ];
 
-export function openShareSheet(trackId: string, title: string) {
-  ui.custom({ title: `Share “${title}”`, width: 320, render: () => <ShareSheet trackId={trackId} title={title} /> });
+/** `kind: 'pack'` shares a collection. */
+export function openShareSheet(trackId: string, title: string, kind: 'track' | 'pack' = 'track') {
+  ui.custom({ title: `Share “${title}”`, width: 320, render: () => <ShareSheet trackId={trackId} title={title} kind={kind} /> });
 }
 
-function ShareSheet({ trackId, title }: { trackId: string; title: string }) {
+function ShareSheet({ trackId, title, kind }: { trackId: string; title: string; kind: 'track' | 'pack' }) {
   const [share, setShare] = useState<Share | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [expiry, setExpiry] = useState<number | null | undefined>(undefined);
@@ -32,14 +33,14 @@ function ShareSheet({ trackId, title }: { trackId: string; title: string }) {
 
   useEffect(() => {
     let alive = true;
-    api.createShare(trackId).then(
+    api.createShare(trackId, {}, kind).then(
       (s) => alive && setShare(s),
       (e) => alive && setError(e instanceof ApiError ? e.message : "Couldn't create a link."),
     );
     return () => {
       alive = false;
     };
-  }, [trackId]);
+  }, [trackId, kind]);
 
   const update = async (settings: ShareSettings) => {
     if (!share) return;

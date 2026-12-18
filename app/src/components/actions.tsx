@@ -4,7 +4,12 @@ import {
   CloudOff,
   CloudDownload,
   ImageIcon,
+  ArrowUpRight,
+  FolderInput,
+  Layers,
   Link2,
+  SquareArrowOutUpRight,
+  ListPlus,
   Pencil,
   Play,
   Tag as TagIcon,
@@ -18,13 +23,15 @@ import { Platform, ScrollView, View } from 'react-native';
 import { api, ApiError } from '@/lib/api';
 import { pickAudio, pickImage } from '@/lib/pick';
 import { useDownloads } from '@/stores/downloads';
-import { useLibrary } from '@/stores/library';
+import { findTrack, trackById, useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
 import { type SheetAction, ui, useUi } from '@/stores/ui';
 import { useUploads } from '@/stores/uploads';
 import { colors, tints } from '@/theme';
 import { Text, Touchable } from './primitives';
 import { openShareSheet } from './ShareSheet';
+import { openAddToCollection } from './collections';
+import { makeOwnSong, openMoveToSong, openTrack } from './stems';
 import { closeTrackSheetIfOpen } from './TrackSheet';
 
 const web = Platform.OS === 'web';
@@ -60,14 +67,30 @@ export function openTrackActions(track: Track, opts: { withPlay?: boolean; extra
     );
   }
   actions.push(
-    { label: 'Tags', icon: <TagIcon {...ic} />, onPress: () => openTagPicker(track), separatorBefore: actions.length > 0 },
+    { label: 'Add to collection…', icon: <ListPlus {...ic} />, onPress: () => openAddToCollection([track.id]), separatorBefore: actions.length > 0 },
+    { label: 'Tags', icon: <TagIcon {...ic} />, onPress: () => openTagPicker(track) },
     { label: 'Upload new version', icon: <Upload {...ic} />, onPress: () => uploadNewVersion(track) },
     { label: 'Share…', icon: <Link2 {...ic} />, onPress: () => shareLink(track.id, track.title) },
     { label: 'Rename', icon: <Pencil {...ic} />, onPress: () => renameTrack(track), separatorBefore: true },
     { label: track.coverUrl ? 'Change cover' : 'Add cover', icon: <ImageIcon {...ic} />, onPress: () => changeCover(track) },
+    ...(!track.parentId && !useLibrary.getState().stems.some((x) => x.parentId === track.id)
+      ? [{ label: 'File as a stem of…', icon: <Layers {...ic} />, onPress: () => openMoveToSong(track) }]
+      : []),
     { label: 'Delete', icon: <Trash2 {...icDanger} />, destructive: true, onPress: () => deleteTrack(track), separatorBefore: true },
   );
   ui.actions({ title: track.title, subtitle: track.versionCount > 1 ? `${track.versionCount} versions` : undefined, actions });
+}
+
+/** A stem's menu: its own track actions plus open, unfile, or move to another song. */
+export function openStemActions(stem: Track, song: Track | undefined) {
+  openTrackActions(stem, {
+    withPlay: true,
+    extra: [
+      { label: 'Open', icon: <SquareArrowOutUpRight {...ic} />, onPress: () => openTrack(stem.id) },
+      { label: 'Make its own song', icon: <ArrowUpRight {...ic} />, onPress: () => void makeOwnSong(stem) },
+      { label: 'Move to another song…', icon: <FolderInput {...ic} />, onPress: () => openMoveToSong(stem, song?.id) },
+    ],
+  });
 }
 
 export async function uploadNewVersion(track: Track) {
@@ -146,7 +169,7 @@ export function openTagPicker(track: Track) {
 
 function TagPicker({ trackId }: { trackId: string }) {
   const tags = useLibrary((s) => s.tags);
-  const track = useLibrary((s) => s.tracks.find((t) => t.id === trackId));
+  const track = useLibrary((s) => findTrack(s, trackId));
   if (!track) return null;
   const toggle = async (tagId: string) => {
     const has = track.tagIds.includes(tagId);
@@ -165,7 +188,7 @@ function TagPicker({ trackId }: { trackId: string }) {
     try {
       const tag = await api.createTag(name, tints[tags.length % tints.length]!);
       useLibrary.getState().upsertTag(tag);
-      const latest = useLibrary.getState().tracks.find((t) => t.id === trackId)!;
+      const latest = trackById(trackId)!;
       useLibrary.getState().upsertTrack(await api.updateTrack(trackId, { tagIds: [...latest.tagIds, tag.id] }));
     } catch (e) {
       report(e);

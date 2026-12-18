@@ -13,3 +13,9 @@ export function markPlayed(trackId: string) {
   played[trackId] = Date.now();
   void kv.set(KEY, played);
 }
+
+/** Track ids played on this device, most recent first. */
+export const recentlyPlayed = () =>
+  Object.entries(played)
+    .sort((a, b) => b[1] - a[1])
+    .map(([id]) => id);

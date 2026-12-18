@@ -1,7 +1,7 @@
 import { shortKey, type Track } from '@shared/types';
 import { router } from 'expo-router';
-import { ArrowUpDown, Search, Shuffle } from 'lucide-react-native';
-import { useDeferredValue, useState } from 'react';
+import { ArrowUpDown, ListTodo, Search, Shuffle } from 'lucide-react-native';
+import { useDeferredValue, useEffect, useState } from 'react';
 import { FlatList, RefreshControl, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import Animated, { FadeIn } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -11,6 +11,7 @@ import { useBottomChrome } from '@/components/bottomChrome';
 import { IconButton, Text, Touchable } from '@/components/primitives';
 import { TrackRow } from '@/components/TrackRow';
 import { openTrackSheet } from '@/components/TrackSheet';
+import { StemReviewBanner } from '@/components/StemReview';
 import { UploadTray } from '@/components/UploadTray';
 import { API_URL } from '@/lib/api';
 import { lastPlayed } from '@/lib/history';
@@ -20,6 +21,7 @@ import { openTagManager } from '@/components/TagManager';
 import { useDownloads } from '@/stores/downloads';
 import { useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
+import { openTodoCount, useTodos } from '@/stores/todos';
 import { ui } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
 
@@ -97,6 +99,7 @@ export default function Library() {
               <IconButton label="Search" size={44} onPress={() => setSearching(true)}>
                 <Search size={20} color={colors.text} strokeWidth={1.8} />
               </IconButton>
+              <TodoButton />
             </View>
           </Animated.View>
         )}
@@ -141,7 +144,12 @@ export default function Library() {
         data={visible}
         keyExtractor={(t) => t.id}
         renderItem={({ item, index }) => <TrackRow track={item} onPress={() => onTrackPress(visible, index)} />}
-        ListHeaderComponent={<UploadTray />}
+        ListHeaderComponent={
+          <>
+            <UploadTray />
+            <StemReviewBanner />
+          </>
+        }
         ListEmptyComponent={loaded ? <EmptyState filtered={!!(query || tagFilter || filter !== 'all' || bpm || musicalKey)} error={error} /> : undefined}
         contentInsetAdjustmentBehavior="never"
         contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: bottom }}
@@ -162,6 +170,24 @@ function onTrackPress(list: Track[], index: number) {
   } else {
     void player.playTracks(list.map((x) => x.id), index);
   }
+}
+
+/** To-do lives here now (Collections took its tab): a checklist with the open count. */
+function TodoButton() {
+  const count = useTodos((s) => openTodoCount(s.items));
+  useEffect(() => {
+    void useTodos.getState().refresh();
+  }, []);
+  return (
+    <IconButton label={count ? `To-do, ${count} open` : 'To-do'} size={44} onPress={() => router.push('/todo')}>
+      <ListTodo size={21} color={colors.text} strokeWidth={1.8} />
+      {count ? (
+        <View style={styles.badge}>
+          <Text style={styles.badgeText}>{count > 99 ? '99+' : count}</Text>
+        </View>
+      ) : null}
+    </IconButton>
+  );
 }
 
 function Pill({ label, dot, active, muted, onPress, onLongPress }: { label: string; dot?: string; active?: boolean; muted?: boolean; onPress: () => void; onLongPress?: () => void }) {
@@ -198,5 +224,7 @@ const styles = StyleSheet.create({
   cancel: { height: 48, paddingHorizontal: 12, justifyContent: 'center' },
   title: { fontFamily: fonts.bold, fontSize: 28, letterSpacing: -0.8, color: colors.text },
   pills: { gap: 8, paddingHorizontal: 16, paddingTop: 6, paddingBottom: 10 },
+  badge: { position: 'absolute', top: 5, right: 3, minWidth: 17, height: 17, borderRadius: 9, paddingHorizontal: 4, backgroundColor: '#F2B880', alignItems: 'center', justifyContent: 'center' },
+  badgeText: { fontFamily: fonts.bold, fontSize: 10.5, color: colors.accentText, fontVariant: ['tabular-nums'] },
   pill: { height: 30, borderRadius: 15, paddingHorizontal: 13, flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: colors.surface },
 });

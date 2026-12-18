@@ -111,6 +111,10 @@ export interface Track {
 	coverUrl: string | null;
 	/** Free-form notes for the whole track (not pinned to a time). */
 	notes: string;
+	/** Set on stems: the song this is a part of. Stems stay out of the main track list. */
+	parentId: string | null;
+	/** Pocket thinks this may be a stem of that song and is waiting for the owner to say. */
+	suggestedParentId: string | null;
 	createdAt: number;
 	updatedAt: number;
 }
@@ -121,6 +125,7 @@ export interface Tag {
 	color: string;
 }
 
+/** Shown as "Collections" (a beat pack or a playlist); stored as packs. */
 export interface Pack {
 	id: string;
 	name: string;
@@ -130,6 +135,8 @@ export interface Pack {
 	createdAt: number;
 	updatedAt: number;
 }
+
+export type Collection = Pack;
 
 export interface Library {
 	tracks: Track[];

@@ -1,16 +1,18 @@
-import { PanelLeft, Plus, X } from 'lucide-react-native';
-import { useState } from 'react';
+import { STATUS_COLORS, TRACK_STATUSES, type TrackStatus } from '@shared/types';
+import { ChevronLeft, History, Layers, Library, ListTodo, PanelLeft, Plus, X } from 'lucide-react-native';
+import { type ReactNode, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 
+import { CollectionCover } from '@/components/collections';
 import { Cover } from '@/components/Cover';
 import { IconButton, Text } from '@/components/primitives';
 import { isDesktop, isMacDesktop, modKey } from '@/lib/desktop';
-import { useLibrary } from '@/stores/library';
+import { findTrack, useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
 import { useUi } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
 import { dom, dragRegion } from './dom';
-import { activateTab, closeTab, newEmptyTab, toggleSidebar, useTabs, type WorkspaceTab } from './tabs';
+import { activateTab, closeTab, isTabPath, newEmptyTab, tabBack, toggleSidebar, trackIdOf, useTabs, type WorkspaceTab } from './tabs';
 
 export const TAB_BAR_HEIGHT = isDesktop ? 46 : 40;
 
@@ -18,7 +20,8 @@ export const TAB_BAR_HEIGHT = isDesktop ? 46 : 40;
 export function TabBar({ sidebarOpen }: { sidebarOpen: boolean }) {
   const tabs = useTabs((s) => s.tabs);
   const active = useTabs((s) => s.active);
-  const onTabRoute = useUi((s) => s.path === '/' || s.path.startsWith('/track/'));
+  const onTabRoute = useUi((s) => isTabPath(s.path));
+  const canGoBack = useTabs((s) => onTabRoute && !!s.tabs.find((t) => t.id === s.active)?.back.length);
 
   return (
     <View style={styles.bar} {...dragRegion}>
@@ -30,9 +33,12 @@ export function TabBar({ sidebarOpen }: { sidebarOpen: boolean }) {
           </IconButton>
         </View>
       ) : null}
+      <IconButton label="Back" onPress={tabBack} size={26}>
+        <ChevronLeft size={16} color={canGoBack ? colors.textDim : colors.textFaint} strokeWidth={2} style={{ opacity: canGoBack ? 1 : 0.5 }} />
+      </IconButton>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, flexShrink: 1 }} contentContainerStyle={styles.strip}>
         {tabs.map((t) => (
-          <Tab key={t.id} tab={t} active={onTabRoute && t.id === active} closable={tabs.length > 1 || !!t.trackId} />
+          <Tab key={t.id} tab={t} active={onTabRoute && t.id === active} closable={tabs.length > 1 || t.path !== '/'} />
         ))}
       </ScrollView>
       <IconButton label={`New tab (${modKey}T)`} onPress={newEmptyTab} size={26}>
@@ -44,10 +50,10 @@ export function TabBar({ sidebarOpen }: { sidebarOpen: boolean }) {
 }
 
 function Tab({ tab, active, closable }: { tab: WorkspaceTab; active: boolean; closable: boolean }) {
-  const track = useLibrary((s) => (tab.trackId ? s.tracks.find((t) => t.id === tab.trackId) : undefined));
-  const playing = usePlayer((s) => !!tab.trackId && s.playing && s.queue[s.index]?.trackId === tab.trackId);
+  const { icon, title } = useTabLabel(tab.path);
+  const trackId = trackIdOf(tab.path);
+  const playing = usePlayer((s) => !!trackId && s.playing && s.queue[s.index]?.trackId === trackId);
   const [hover, setHover] = useState(false);
-  const title = track?.title ?? 'New tab';
 
   return (
     <View
@@ -61,8 +67,8 @@ function Tab({ tab, active, closable }: { tab: WorkspaceTab; active: boolean; cl
         title,
       })}
       style={[styles.tab, active ? styles.tabActive : hover ? { backgroundColor: colors.hover } : null]}>
-      {track ? <Cover title={track.title} url={track.coverUrl} size={16} radius={4} /> : null}
-      <Text numberOfLines={1} style={[styles.label, { color: active ? colors.text : colors.textDim }, !track && { fontFamily: fonts.regular }]}>
+      {icon}
+      <Text numberOfLines={1} style={[styles.label, { color: active ? colors.text : colors.textDim }]}>
         {title}
       </Text>
       {playing && !hover ? <View style={styles.dot} /> : null}
@@ -75,6 +81,30 @@ function Tab({ tab, active, closable }: { tab: WorkspaceTab; active: boolean; cl
       )}
     </View>
   );
+}
+
+const tabIc = (Icon: typeof Library) => <Icon size={13} color={colors.textDim} strokeWidth={1.9} />;
+const tabDot = (color: string) => <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: color, marginHorizontal: 2 }} />;
+
+/** Icon and title for whatever page a tab shows. */
+function useTabLabel(path: string): { icon: ReactNode; title: string } {
+  const trackId = trackIdOf(path);
+  const seg = path.split('/')[2] ?? '';
+  const track = useLibrary((s) => findTrack(s, trackId));
+  const tag = useLibrary((s) => (path.startsWith('/tag/') ? s.tags.find((t) => t.id === seg) : undefined));
+  const collection = useLibrary((s) => (path.startsWith('/collections/') ? s.collections.find((c) => c.id === seg) : undefined));
+  if (trackId) return { icon: track ? <Cover title={track.title} url={track.coverUrl} size={16} radius={4} /> : null, title: track?.title ?? 'Track' };
+  if (collection) return { icon: <CollectionCover collection={collection} size={16} />, title: collection.name };
+  if (tag) return { icon: tabDot(tag.color), title: tag.name };
+  if (path.startsWith('/status/')) {
+    const s = TRACK_STATUSES.find((x) => x.id === seg);
+    return { icon: tabDot(STATUS_COLORS[seg as TrackStatus] ?? colors.textFaint), title: s?.label ?? 'Status' };
+  }
+  if (path === '/todo') return { icon: tabIc(ListTodo), title: 'To-do' };
+  if (path === '/recent') return { icon: tabIc(History), title: 'Recently played' };
+  if (path === '/review') return { icon: tabIc(Layers), title: 'Might be stems' };
+  if (path === '/collections') return { icon: tabIc(Layers), title: 'Collections' };
+  return { icon: tabIc(Library), title: 'Library' };
 }
 
 const styles = StyleSheet.create({

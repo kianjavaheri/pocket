@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useBottomChrome } from '@/components/bottomChrome';
 import { Cover } from '@/components/Cover';
+import { PageTitle } from '@/components/PageTitle';
 import { Text, Touchable } from '@/components/primitives';
 import { openTrackSheet } from '@/components/TrackSheet';
 import { useLibrary } from '@/stores/library';
@@ -22,7 +23,8 @@ export default function TodoScreen() {
   const insets = useSafeAreaInsets();
   const bottom = useBottomChrome();
   const { items, loaded } = useTodos();
-  const tracks = useLibrary((s) => s.tracks);
+  const songs = useLibrary((s) => s.tracks);
+  const stems = useLibrary((s) => s.stems);
   const [refreshing, setRefreshing] = useState(false);
   const [showDone, setShowDone] = useState(false);
 
@@ -32,7 +34,7 @@ export default function TodoScreen() {
     }, []),
   );
 
-  const byId = new Map(tracks.map((t) => [t.id, t]));
+  const byId = new Map([...songs, ...stems].map((t) => [t.id, t]));
   const open = items.filter((n) => n.doneAt == null && byId.has(n.trackId));
   const done = items.filter((n) => n.doneAt != null && byId.has(n.trackId)).sort((a, b) => (b.doneAt ?? 0) - (a.doneAt ?? 0));
 
@@ -53,10 +55,7 @@ export default function TodoScreen() {
       <ScrollView
         contentContainerStyle={web ? { padding: 36, paddingTop: 28, maxWidth: 760, width: '100%', alignSelf: 'center' } : { paddingTop: insets.top + 6, paddingHorizontal: 16, paddingBottom: bottom }}
         refreshControl={web ? undefined : <RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={colors.textDim} />}>
-        <View style={web ? { flexDirection: 'row', alignItems: 'baseline', gap: 10, marginBottom: 18 } : styles.titleRow}>
-          <Text style={web ? styles.webTitle : styles.title}>To-do</Text>
-          {open.length ? <Text style={styles.count}>{open.length}</Text> : null}
-        </View>
+        <PageTitle title="To-do" count={open.length || undefined} back />
 
         {loaded && !ordered.length ? (
           <View style={{ paddingVertical: 48, alignItems: 'center', gap: 6 }}>
@@ -135,10 +134,6 @@ function playAt(track: Track, note: Note) {
 }
 
 const styles = StyleSheet.create({
-  titleRow: { flexDirection: 'row', alignItems: 'baseline', gap: 10, height: 48, paddingLeft: 0, marginBottom: 8 },
-  title: { fontFamily: fonts.bold, fontSize: 28, letterSpacing: -0.8, color: colors.text, lineHeight: 48 },
-  webTitle: { fontFamily: fonts.bold, fontSize: 24, letterSpacing: -0.7, color: colors.text },
-  count: { fontFamily: fonts.medium, fontSize: web ? 14 : 17, color: colors.textFaint },
   groupHead: { flexDirection: 'row', alignItems: 'center', gap: web ? 9 : 10, paddingVertical: web ? 4 : 6, marginBottom: web ? 2 : 4 },
   groupTitle: { flex: 1, fontFamily: fonts.semibold, fontSize: web ? 13 : 15, color: colors.text },
   row: { flexDirection: 'row', gap: web ? 10 : 12, paddingVertical: web ? 6 : 9, paddingLeft: web ? 7 : 4 },

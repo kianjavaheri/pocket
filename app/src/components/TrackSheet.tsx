@@ -6,7 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 
 import { MobileTrackView } from '@/app/(app)/track/[id]';
-import { useCurrentTrack } from '@/stores/player';
+import { useCurrentTrack, useFollowPlayback } from '@/stores/player';
 import { colors } from '@/theme';
 import { haptic } from './primitives';
 
@@ -71,6 +71,9 @@ export function TrackSheetProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     trackIdRef.current = trackId;
   }, [trackId]);
+
+  // The sheet keeps showing the playing track when Next/Previous (or the song ending) moves on.
+  useFollowPlayback(trackId, (next) => setExplicitId((id) => (id ? next : id)));
 
   useEffect(() => {
     screenH.set(height);

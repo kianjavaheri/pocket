@@ -4,6 +4,7 @@ import type { CompleteUploadResponse, CreateUploadResponse, UploadCheckResponse 
 import { type AppEnv, createRouter, fail, newId, now, originOf } from "../context.ts";
 import { randomToken } from "../lib/crypto.ts";
 import { type TrackRow, type VersionRow, deleteObjects, loadLibrary, loadTracks, toVersion } from "../lib/library.ts";
+import { fileAsStem, makeOwnSong, regroup } from "../lib/stems.ts";
 import { body, z } from "../lib/validate.ts";
 
 // R2 multipart: every part except the last must be the same size (min 5 MiB).
@@ -33,21 +34,28 @@ async function trackJson(c: Context<AppEnv>, id: string) {
 	return track;
 }
 
-/** Remove a track entirely (rows cascade; R2 objects deleted explicitly). */
+/** Remove a track and its stems (rows cascade; R2 objects deleted explicitly). */
 async function deleteTrack(c: Context<AppEnv>, t: TrackRow) {
-	const { results } = await c.env.DB.prepare("SELECT r2_key, r2_upload_id, status FROM track_versions WHERE track_id = ?")
+	const { results } = await c.env.DB.prepare(
+		"SELECT r2_key, r2_upload_id, status FROM track_versions WHERE track_id = ?1 OR track_id IN (SELECT id FROM tracks WHERE parent_id = ?1)",
+	)
 		.bind(t.id)
 		.all<Pick<VersionRow, "r2_key" | "r2_upload_id" | "status">>();
+	const stemCovers = await c.env.DB.prepare("SELECT cover_key FROM tracks WHERE parent_id = ? AND cover_key IS NOT NULL").bind(t.id).all<{ cover_key: string }>();
 	for (const v of results) {
 		if (v.status === "uploading" && v.r2_upload_id) {
 			await c.env.BUCKET.resumeMultipartUpload(v.r2_key, v.r2_upload_id).abort().catch(() => {});
 		}
 	}
 	await c.env.DB.batch([
-		c.env.DB.prepare("DELETE FROM shares WHERE kind = 'track' AND target_id = ?").bind(t.id),
+		c.env.DB.prepare("DELETE FROM shares WHERE kind = 'track' AND (target_id = ?1 OR target_id IN (SELECT id FROM tracks WHERE parent_id = ?1))").bind(t.id),
+		c.env.DB.prepare("UPDATE tracks SET suggested_parent_id = NULL WHERE suggested_parent_id = ?").bind(t.id),
+		c.env.DB.prepare("DELETE FROM tracks WHERE parent_id = ?").bind(t.id),
 		c.env.DB.prepare("DELETE FROM tracks WHERE id = ?").bind(t.id),
 	]);
-	c.executionCtx.waitUntil(deleteObjects(c.env.BUCKET, [...results.map((v) => v.r2_key), t.cover_key]));
+	c.executionCtx.waitUntil(
+		deleteObjects(c.env.BUCKET, [...results.map((v) => v.r2_key), t.cover_key, ...stemCovers.results.map((r) => r.cover_key)]),
+	);
 }
 
 const peaks = z.array(z.number().min(0).max(1)).max(2000).nullable().optional();
@@ -135,7 +143,7 @@ uploads.post("/", async (c) => {
 	let track: TrackRow | null = null;
 	if (input.trackId) track = await ownedTrack(c, input.trackId);
 	else if (!input.forceNewTrack) {
-		track = await DB.prepare("SELECT * FROM tracks WHERE user_id = ? AND title_key IN (?, ?) ORDER BY updated_at DESC LIMIT 1")
+		track = await DB.prepare("SELECT * FROM tracks WHERE user_id = ? AND parent_id IS NULL AND title_key IN (?, ?) ORDER BY updated_at DESC LIMIT 1")
 			.bind(userId, key, legacyTitleKey(title))
 			.first<TrackRow>();
 		// Move matched rows onto the current normalization so later re-exports match directly.
@@ -143,9 +151,10 @@ uploads.post("/", async (c) => {
 	}
 	const isNewTrack = !track;
 	if (!track) {
-		track = { id: newId(), user_id: userId, title, title_key: key, current_version_id: null, cover_key: null, notes: "", status: "idea", status_auto: 1, created_at: t, updated_at: t };
-		await DB.prepare("INSERT INTO tracks (id, user_id, title, title_key, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
-			.bind(track.id, userId, track.title, track.title_key, t, t)
+		track = { id: newId(), user_id: userId, title, title_key: key, current_version_id: null, cover_key: null, notes: "", status: "idea", status_auto: 1, parent_id: null, suggested_parent_id: null, stem_lock: input.forceNewTrack ? 1 : 0, created_at: t, updated_at: t };
+		// "Upload as a new track" means the owner knows it's its own song: never file it as a stem.
+		await DB.prepare("INSERT INTO tracks (id, user_id, title, title_key, stem_lock, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+			.bind(track.id, userId, track.title, track.title_key, input.forceNewTrack ? 1 : 0, t, t)
 			.run();
 	}
 
@@ -283,7 +292,12 @@ uploads.post("/:versionId/complete", async (c) => {
 	if (input.analysis) stmts.push(analysisUpdate(DB, v.id, input.analysis));
 	await DB.batch(stmts);
 	await refreshStatus(DB, v.track_id, slot == null);
-	return c.json((await trackJson(c, v.track_id)) satisfies CompleteUploadResponse);
+	// A new song may be a stem of an existing one (or existing tracks may be stems of it).
+	const parent = await DB.prepare("SELECT parent_id FROM tracks WHERE id = ?").bind(v.track_id).first<{ parent_id: string | null }>();
+	if (parent && !parent.parent_id) await regroup(c.env, c.get("userId"), { mergeDuplicates: false, waitUntil: (p) => c.executionCtx.waitUntil(p) });
+	// Filing as a stem can fold this track into an existing stem; answer with wherever the version ended up.
+	const home = await DB.prepare("SELECT track_id FROM track_versions WHERE id = ?").bind(v.id).first<{ track_id: string }>();
+	return c.json((await trackJson(c, home?.track_id ?? v.track_id)) satisfies CompleteUploadResponse);
 });
 
 uploads.delete("/:versionId", async (c) => {
@@ -303,7 +317,16 @@ uploads.delete("/:versionId", async (c) => {
 // ---------------------------------------------------------------- library + tracks
 
 export const library = createRouter();
-library.get("/", async (c) => c.json(await loadLibrary(ctxOf(c), c.get("userId"))));
+library.get("/", async (c) => {
+	const userId = c.get("userId");
+	// Libraries from before stems: merge leftover duplicates and file stems once.
+	const user = await c.env.DB.prepare("SELECT regrouped_at FROM users WHERE id = ?").bind(userId).first<{ regrouped_at: number | null }>();
+	if (user && !user.regrouped_at) {
+		await regroup(c.env, userId, { mergeDuplicates: true, waitUntil: (p) => c.executionCtx.waitUntil(p) });
+		await c.env.DB.prepare("UPDATE users SET regrouped_at = ? WHERE id = ?").bind(now(), userId).run();
+	}
+	return c.json(await loadLibrary(ctxOf(c), userId));
+});
 
 export const tracks = createRouter();
 
@@ -319,8 +342,18 @@ tracks.patch("/:id", async (c) => {
 			notes: z.string().max(20000).optional(),
 			/** A status, or "auto" to hand it back to Pocket. */
 			status: z.enum(["idea", "wip", "mixing", "refining", "done", "auto"]).optional(),
+			/** File under a song as a stem, or null: "this is its own song" (also dismisses a suggestion). */
+			parentId: z.string().nullable().optional(),
 		}),
 	);
+	if (input.parentId !== undefined) {
+		const waitUntil = (p: Promise<unknown>) => c.executionCtx.waitUntil(p);
+		const ok = input.parentId ? await fileAsStem(c.env, c.get("userId"), t.id, input.parentId, waitUntil) : await makeOwnSong(c.env, c.get("userId"), t.id);
+		if (!ok) fail(400, "bad_parent", "That song can't hold stems.");
+		// Filing can fold it into an existing stem of the same name.
+		const still = await c.env.DB.prepare("SELECT id FROM tracks WHERE id = ?").bind(t.id).first();
+		if (!still) return c.body(null, 204);
+	}
 	const { DB } = c.env;
 	const stmts: D1PreparedStatement[] = [];
 	if (input.status && input.status !== "auto") {

@@ -41,6 +41,9 @@ export interface TrackRow {
 	notes: string | null;
 	status: TrackStatus;
 	status_auto: number;
+	parent_id: string | null;
+	suggested_parent_id: string | null;
+	stem_lock: number;
 	created_at: number;
 	updated_at: number;
 }
@@ -81,7 +84,10 @@ export async function loadTracks(ctx: Ctx, userId: string, trackId?: string): Pr
 	const params = trackId ? [userId, trackId] : [userId];
 
 	const [tracks, versions, counts, tags] = await DB.batch([
-		DB.prepare(`SELECT * FROM tracks t WHERE t.user_id = ?1 ${filter} ORDER BY t.updated_at DESC`).bind(...params),
+		DB.prepare(
+			`SELECT t.*, EXISTS (SELECT 1 FROM tracks p WHERE p.id = t.suggested_parent_id AND p.parent_id IS NULL AND p.current_version_id IS NOT NULL) AS suggestion_ok
+			 FROM tracks t WHERE t.user_id = ?1 ${filter} ORDER BY t.updated_at DESC`,
+		).bind(...params),
 		DB.prepare(
 			`SELECT v.* FROM track_versions v JOIN tracks t ON t.current_version_id = v.id WHERE t.user_id = ?1 ${filter}`,
 		).bind(...params),
@@ -103,7 +109,7 @@ export async function loadTracks(ctx: Ctx, userId: string, trackId?: string): Pr
 		tagsByTrack.set(r.track_id, list);
 	}
 
-	const rows = (tracks!.results as unknown as TrackRow[]).filter((t) => t.current_version_id);
+	const rows = (tracks!.results as unknown as (TrackRow & { suggestion_ok: number })[]).filter((t) => t.current_version_id);
 	return Promise.all(
 		rows.map(async (t) => {
 			const v = t.current_version_id ? versionById.get(t.current_version_id) : undefined;
@@ -117,6 +123,9 @@ export async function loadTracks(ctx: Ctx, userId: string, trackId?: string): Pr
 				tagIds: tagsByTrack.get(t.id) ?? [],
 				coverUrl: await cover(ctx, t.cover_key),
 				notes: t.notes ?? "",
+				parentId: t.parent_id ?? null,
+				// A suggestion pointing at a song that's gone (or now a stem) is stale.
+				suggestedParentId: t.suggestion_ok ? t.suggested_parent_id : null,
 				createdAt: t.created_at,
 				updatedAt: t.updated_at,
 			} satisfies Track;

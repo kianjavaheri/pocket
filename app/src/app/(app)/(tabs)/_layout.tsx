@@ -21,7 +21,7 @@ export default function TabsLayout() {
 }
 
 /**
- * Floating Liquid Glass bar over expo-router's headless tabs: a full-width 2-tab glass pill
+ * Floating Liquid Glass bar over expo-router's headless tabs: a full-width 3-tab glass pill
  * paired with a detached "+" glass circle (no gap).
  */
 function GlassTabsLayout() {
@@ -31,11 +31,11 @@ function GlassTabsLayout() {
       <TabSlot />
       {/* Registers the routes; the visible triggers live in GlassTabBar. */}
       <TabList style={{ display: 'none' }}>
-        <TabTrigger name="index" href="/" />
-        <TabTrigger name="todo" href="/todo" />
+        <TabTrigger name="(library)" href="/" />
+        <TabTrigger name="collections" href="/collections" />
         <TabTrigger name="profile" href="/profile" />
       </TabList>
-      <GlassTabBar active={path === '/profile' ? 'profile' : path === '/todo' ? 'todo' : 'index'} />
+      <GlassTabBar active={path === '/profile' ? 'profile' : path.startsWith('/collections') ? 'collections' : '(library)'} />
     </Tabs>
   );
 }
@@ -77,13 +77,13 @@ function NativeTabBarLayout() {
 function SystemTabs() {
   return (
     <NativeTabs tintColor={colors.text} minimizeBehavior="never">
-      <NativeTabs.Trigger name="index">
+      <NativeTabs.Trigger name="(library)">
         <NativeTabs.Trigger.Icon sf="waveform" />
         <NativeTabs.Trigger.Label>Library</NativeTabs.Trigger.Label>
       </NativeTabs.Trigger>
-      <NativeTabs.Trigger name="todo">
-        <NativeTabs.Trigger.Icon sf={{ default: 'checklist', selected: 'checklist.checked' }} />
-        <NativeTabs.Trigger.Label>To-do</NativeTabs.Trigger.Label>
+      <NativeTabs.Trigger name="collections">
+        <NativeTabs.Trigger.Icon sf={{ default: 'square.stack', selected: 'square.stack.fill' }} />
+        <NativeTabs.Trigger.Label>Collections</NativeTabs.Trigger.Label>
       </NativeTabs.Trigger>
       <NativeTabs.Trigger name="profile">
         <NativeTabs.Trigger.Icon sf={{ default: 'person', selected: 'person.fill' }} />

@@ -6,3 +6,29 @@ export const dom = (props: Record<string, unknown>) => props as object;
 
 /** Marks an element as a window drag handle in the Tauri desktop app (no-op in a browser). */
 export const dragRegion = dom({ dataSet: { tauriDragRegion: '' } });
+
+/**
+ * Windows (and Linux) draw classic gray scrollbars with arrow buttons. Swap them for thin overlay-style
+ * thumbs that only show while the pointer is over the scrolling area. macOS already does this natively,
+ * and styling ::-webkit-scrollbar there would turn its overlay scrollbars into permanent ones.
+ */
+export function installScrollbarStyle() {
+  if (typeof document === 'undefined' || /Mac|iPhone|iPad/i.test(navigator.platform)) return;
+  if (document.getElementById('pocket-scrollbars')) return;
+  const style = document.createElement('style');
+  style.id = 'pocket-scrollbars';
+  style.textContent = `
+    :root { color-scheme: dark; }
+    ::-webkit-scrollbar { width: 10px; height: 10px; background: transparent; }
+    ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+    ::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+    ::-webkit-scrollbar-thumb {
+      min-height: 40px; border-radius: 5px; border: 3px solid transparent;
+      background-clip: padding-box; background-color: transparent;
+    }
+    *:hover::-webkit-scrollbar-thumb { background-color: rgba(255, 255, 255, 0.13); }
+    ::-webkit-scrollbar-thumb:hover { background-color: rgba(255, 255, 255, 0.24); }
+    ::-webkit-scrollbar-thumb:active { background-color: rgba(255, 255, 255, 0.3); }
+  `;
+  document.head.appendChild(style);
+}

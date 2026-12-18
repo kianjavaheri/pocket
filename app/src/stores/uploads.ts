@@ -5,7 +5,7 @@ import { api, ApiError } from '@/lib/api';
 import { sendPart } from '@/lib/sendPart';
 import type { UploadSource } from '@/lib/source';
 import { useDownloads } from './downloads';
-import { useLibrary } from './library';
+import { findTrack, useLibrary } from './library';
 import { ui } from './ui';
 
 export interface UploadItem {
@@ -17,6 +17,8 @@ export interface UploadItem {
   error?: string;
   trackId?: string;
   versionNumber?: number;
+  /** Filed under this song as a stem. */
+  stemOf?: string;
 }
 
 interface UploadsState {
@@ -29,6 +31,12 @@ interface UploadsState {
 }
 
 const PART_CONCURRENCY = 3;
+
+let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+const refreshSoon = () => {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(() => void useLibrary.getState().refresh(), 1500);
+};
 
 export const isAudioFile = (name: string) =>
   (AUDIO_EXTENSIONS as readonly string[]).includes(name.split('.').pop()?.toLowerCase() ?? '');
@@ -93,7 +101,10 @@ export const useUploads = create<UploadsState>((set, get) => {
     useDownloads.getState().sync();
     source.onUploaded?.();
     if (duplicateOfVersion && !source.quiet) ui.toast(`Same audio as v${duplicateOfVersion}, skipped`);
-    patch(id, { status: 'done', trackId: track.id, versionNumber: duplicateOfVersion ?? init.versionNumber });
+    const song = track.parentId ? findTrack(useLibrary.getState(), track.parentId) : undefined;
+    patch(id, { status: 'done', trackId: track.id, versionNumber: duplicateOfVersion ?? init.versionNumber, stemOf: song?.title });
+    // A new song can adopt stems uploaded before it; pick up the regrouping once things settle.
+    if (!track.parentId) refreshSoon();
   }
 
   async function drain() {

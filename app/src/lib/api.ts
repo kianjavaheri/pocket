@@ -1,6 +1,7 @@
 import type {
   AudioAnalysis,
   AuthResponse,
+  Collection,
   CompleteUploadRequest,
   UploadCheckRequest,
   UploadCheckResponse,
@@ -136,8 +137,16 @@ export const api = {
     request<Note>('PATCH', `/api/notes/${id}`, patch),
   deleteNote: (id: string) => request<void>('DELETE', `/api/notes/${id}`),
 
-  createShare: (targetId: string, settings: ShareSettings = {}) =>
-    request<Share>('POST', '/api/shares', { kind: 'track', targetId, ...settings }),
+  /** File under a song as a stem, or null for "its own song". Undefined when it was folded into a stem of the same name. */
+  setTrackParent: (id: string, parentId: string | null) => request<Track | undefined>('PATCH', `/api/tracks/${id}`, { parentId }),
+
+  createCollection: (name: string, trackIds: string[] = []) => request<Collection>('POST', '/api/packs', { name, trackIds }),
+  updateCollection: (id: string, patch: { name?: string; description?: string; trackIds?: string[] }) =>
+    request<Collection>('PATCH', `/api/packs/${id}`, patch),
+  deleteCollection: (id: string) => request<void>('DELETE', `/api/packs/${id}`),
+
+  createShare: (targetId: string, settings: ShareSettings = {}, kind: 'track' | 'pack' = 'track') =>
+    request<Share>('POST', '/api/shares', { kind, targetId, ...settings }),
   updateShare: (token: string, settings: ShareSettings) => request<Share>('PATCH', `/api/shares/${token}`, settings),
   shares: () => request<Share[]>('GET', '/api/shares'),
   revokeShare: (token: string) => request<void>('DELETE', `/api/shares/${token}`),

@@ -3,14 +3,23 @@ import { create } from 'zustand';
 
 import { deleteDownload, downloadsSize, downloadVersion, offlineSupported, scanDownloads } from '@/lib/offline';
 import { kv } from '@/lib/storage';
-import { useLibrary } from './library';
+import { trackById, useLibrary } from './library';
 
 export type StorageMode = 'offline' | 'cloud';
+/**
+ * Which tracks download without being asked. "new" = tracks whose current version was exported
+ * after `since`, so a desktop back-catalog import (versions dated by file time) stays in the cloud.
+ */
+export type AutoDownload = 'all' | 'new' | 'off';
 
 interface Prefs {
-  autoDownload: boolean;
+  auto: AutoDownload;
+  since: number;
   modes: Record<string, StorageMode>;
 }
+
+/** Before the three-way choice the pref was a boolean. */
+type StoredPrefs = Partial<Prefs> & { autoDownload?: boolean };
 
 interface DownloadsState extends Prefs {
   supported: boolean;
@@ -24,7 +33,7 @@ interface DownloadsState extends Prefs {
   init(): Promise<void>;
   modeFor(track: Track): StorageMode;
   setMode(trackId: string, mode: StorageMode): void;
-  setAutoDownload(on: boolean): void;
+  setAutoDownload(auto: AutoDownload): void;
   sync(): void;
   localUri(versionId: string | undefined): string | null;
   clearAll(): void;
@@ -40,8 +49,8 @@ export const useDownloads = create<DownloadsState>((set, get) => {
   let queue: { versionId: string; url: string; ext: string }[] = [];
 
   const savePrefs = () => {
-    const { autoDownload, modes } = get();
-    void kv.set(PREFS_KEY, { autoDownload, modes } satisfies Prefs);
+    const { auto, since, modes } = get();
+    void kv.set(PREFS_KEY, { auto, since, modes } satisfies Prefs);
   };
 
   const pump = () => {
@@ -76,7 +85,8 @@ export const useDownloads = create<DownloadsState>((set, get) => {
 
   return {
     supported: offlineSupported,
-    autoDownload: true,
+    auto: 'new',
+    since: Date.now(),
     modes: {},
     files: {},
     progress: {},
@@ -85,17 +95,26 @@ export const useDownloads = create<DownloadsState>((set, get) => {
 
     async init() {
       if (!offlineSupported) return;
-      const prefs = await kv.get<Prefs>(PREFS_KEY);
-      set({ ...(prefs ?? {}), files: scanDownloads(), bytesUsed: downloadsSize() });
+      const p = await kv.get<StoredPrefs>(PREFS_KEY);
+      const auto: AutoDownload = p?.auto ?? (p?.autoDownload === false ? 'off' : p ? 'all' : 'new');
+      set({ auto, since: p?.since ?? Date.now(), modes: p?.modes ?? {}, files: scanDownloads(), bytesUsed: downloadsSize() });
+      if (!p?.auto) savePrefs();
     },
 
     modeFor(track) {
-      return get().modes[track.id] ?? (get().autoDownload ? 'offline' : 'cloud');
+      const { modes, auto, since } = get();
+      const picked = modes[track.id];
+      if (picked) return picked;
+      // Stems only download when asked for.
+      if (track.parentId) return 'cloud';
+      if (auto === 'all') return 'offline';
+      if (auto === 'new' && (track.currentVersion?.createdAt ?? 0) >= since) return 'offline';
+      return 'cloud';
     },
 
     setMode(trackId, mode) {
       // Asking for a download again also retries one that failed earlier.
-      const vid = useLibrary.getState().tracks.find((t) => t.id === trackId)?.currentVersion?.id;
+      const vid = trackById(trackId)?.currentVersion?.id;
       set((s) => {
         const failed = { ...s.failed };
         if (mode === 'offline' && vid) delete failed[vid];
@@ -105,8 +124,9 @@ export const useDownloads = create<DownloadsState>((set, get) => {
       get().sync();
     },
 
-    setAutoDownload(on) {
-      set({ autoDownload: on });
+    setAutoDownload(auto) {
+      if (auto === get().auto) return;
+      set({ auto, since: Date.now() });
       savePrefs();
       get().sync();
     },
@@ -114,9 +134,9 @@ export const useDownloads = create<DownloadsState>((set, get) => {
     /** Reconcile local files with the library: fetch what's wanted, delete what isn't. */
     sync() {
       if (!offlineSupported) return;
-      const { tracks } = useLibrary.getState();
+      const { tracks, stems } = useLibrary.getState();
       const wanted = new Map<string, { url: string; ext: string }>();
-      for (const t of tracks) {
+      for (const t of [...tracks, ...stems]) {
         const v = t.currentVersion;
         if (v && get().modeFor(t) === 'offline') wanted.set(v.id, { url: v.url, ext: extOf(v.filename) });
       }

@@ -1,4 +1,5 @@
 import type { Track, TrackVersion } from '@shared/types';
+import { useEffect, useRef } from 'react';
 import { create } from 'zustand';
 
 import { api, type VersionPatch } from '@/lib/api';
@@ -10,7 +11,7 @@ import { patchFrom } from '@/lib/measure';
 import { kv } from '@/lib/storage';
 import { useAuth } from './auth';
 import { useDownloads } from './downloads';
-import { trackById, useLibrary } from './library';
+import { findTrack, trackById, useLibrary } from './library';
 import { ui } from './ui';
 
 export interface QueueItem {
@@ -315,9 +316,27 @@ export async function persistVersionPatch(trackId: string, versionId: string, pa
 
 export const useCurrentTrack = (): Track | undefined => {
   const item = usePlayer((s) => s.queue[s.index]);
-  const track = useLibrary((s) => (item ? s.tracks.find((t) => t.id === item.trackId) : undefined));
+  const track = useLibrary((s) => findTrack(s, item?.trackId));
   return track;
 };
+
+/**
+ * Calls `onAdvance(nextId)` when playback moves on from track `id` (Next/Previous, lock screen,
+ * or the song ending), so a screen showing the playing track can follow it.
+ */
+export function useFollowPlayback(id: string | null | undefined, onAdvance: (nextId: string) => void) {
+  const advance = useRef(onAdvance);
+  useEffect(() => {
+    advance.current = onAdvance;
+  });
+  useEffect(() => {
+    if (!id) return;
+    return usePlayer.subscribe((s, prev) => {
+      const now = s.queue[s.index]?.trackId;
+      if (now && now !== id && prev.queue[prev.index]?.trackId === id) advance.current(now);
+    });
+  }, [id]);
+}
 
 export const useCurrentItem = () => usePlayer((s) => s.queue[s.index]);
 

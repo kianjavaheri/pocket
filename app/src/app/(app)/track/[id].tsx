@@ -6,7 +6,7 @@ import { ActivityIndicator, Platform, ScrollView, StyleSheet, useWindowDimension
 import Animated from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { openTagPicker, openTrackActions, shareLink, uploadNewVersion } from '@/components/actions';
+import { openStemActions, openTagPicker, openTrackActions, shareLink, uploadNewVersion } from '@/components/actions';
 import { Chip } from '@/components/Chip';
 import { DownloadButton } from '@/components/DownloadControl';
 import { GeneralNotes } from '@/components/GeneralNotes';
@@ -14,13 +14,14 @@ import { Avatar, Cover } from '@/components/Cover';
 import { DialogHost, Toast } from '@/components/Sheet';
 import { dom } from '@/components/desktop/dom';
 import { Button, Field, IconButton, Text, Touchable } from '@/components/primitives';
+import { openTrack, playStems } from '@/components/stems';
 import { ABPill, InfoButton, LoopButton, StatusPill, TempoKey } from '@/components/trackBits';
 import { type WaveMark, Waveform } from '@/components/Waveform';
 import { api, ApiError } from '@/lib/api';
 import { useLive } from '@/lib/live';
 import { useAuth } from '@/stores/auth';
-import { useLibrary } from '@/stores/library';
-import { prefetchVersion, usePlayer } from '@/stores/player';
+import { findTrack, useLibrary, useStems, useTrackById } from '@/stores/library';
+import { prefetchVersion, useFollowPlayback, usePlayer } from '@/stores/player';
 import { useTodos } from '@/stores/todos';
 import { ui } from '@/stores/ui';
 import { colors, fonts, formatDuration } from '@/theme';
@@ -32,6 +33,7 @@ const fmtSize = (b: number) => `${(b / 1024 / 1024).toFixed(1)} MB`;
 export default function TrackScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const t = useTrack(id);
+  useFollowPlayback(web ? null : id, (next) => router.setParams({ id: next }));
   if (!t.track) {
     return (
       <View style={[styles.screen, { alignItems: 'center', justifyContent: 'center' }]}>
@@ -67,7 +69,7 @@ const syncTodos = () => {
 };
 
 function useTrack(id: string, onDeleted?: () => void) {
-  const track = useLibrary((s) => s.tracks.find((t) => t.id === id));
+  const track = useLibrary((s) => findTrack(s, id));
   const item = usePlayer((s) => (s.queue[s.index]?.trackId === id ? s.queue[s.index] : undefined));
   const playing = usePlayer((s) => s.playing && s.queue[s.index]?.trackId === id);
   const buffering = usePlayer((s) => s.buffering && s.queue[s.index]?.trackId === id);
@@ -330,7 +332,7 @@ function MobileTrack(
             {track.title}
           </Text>
           <View style={styles.subline}>
-            <StatusPill track={track} />
+            {track.parentId ? <StemOf track={track} /> : <StatusPill track={track} />}
             {track.versionCount > 1 ? (
               <View style={styles.subline}>
                 <Text variant="caption" style={{ fontSize: 14 }}>
@@ -425,6 +427,8 @@ function MobileTrack(
             <VersionRow key={v.id} v={v} track={track} playingId={item?.version.id} onPress={() => d.playVersion(v)} onMenu={() => d.versionMenu(v)} />
           ))}
         </Section>
+
+        <StemsSection song={track} />
       </ScrollView>
       {/* Only claim dialog/toast scope while this sheet is actually open. */}
       {active ? (
@@ -467,7 +471,7 @@ function DesktopTrack(d: TrackData) {
               {track.title}
             </Text>
             <View style={styles.metaRow}>
-              <StatusPill track={track} compact />
+              {track.parentId ? <StemOf track={track} /> : <StatusPill track={track} compact />}
               <View style={styles.metaItem}>
                 <Avatar name={owner} size={18} bg={colors.surfaceHigh} />
                 <Text style={styles.metaStrong}>{owner}</Text>
@@ -602,6 +606,7 @@ function DesktopTrack(d: TrackData) {
               ))}
             </View>
             {versions.length === 1 ? <Text style={styles.hint}>Export again with the same name to add a version.</Text> : null}
+            <StemsSection song={track} />
           </View>
         </View>
       </Animated.View>
@@ -694,6 +699,80 @@ function VersionRow({ v, track, playingId, onPress, onMenu }: { v: TrackVersion;
     <Touchable onPress={onPress} onLongPress={onMenu} style={styles.versionRow}>
       {body}
     </Touchable>
+  );
+}
+
+/** "Stem of chowa" — taps through to the song. */
+function StemOf({ track }: { track: Track }) {
+  const song = useTrackById(track.parentId);
+  if (!song) return null;
+  return (
+    <Touchable onPress={() => openTrack(song.id)} style={styles.stemOf} accessibilityLabel={`Open ${song.title}`}>
+      <Layers size={web ? 12 : 14} color={colors.textDim} strokeWidth={1.9} />
+      <Text numberOfLines={1} style={{ fontFamily: fonts.medium, fontSize: web ? 12 : 13.5, color: colors.textDim, flexShrink: 1 }}>
+        Stem of <Text style={{ fontFamily: fonts.semibold, color: colors.text }}>{song.title}</Text>
+      </Text>
+    </Touchable>
+  );
+}
+
+/** Parts of the song (drums, bass, vox…), separate from its versions. */
+function StemsSection({ song }: { song: Track }) {
+  const stems = useStems(song.parentId ? null : song.id);
+  const playingId = usePlayer((s) => s.queue[s.index]?.trackId);
+  if (!stems.length) return null;
+  const rows = stems.map((t, i) => {
+    const isPlaying = playingId === t.id;
+    const meta = [formatDuration(t.currentVersion?.durationMs), t.versionCount > 1 ? `${t.versionCount} versions` : null].filter(Boolean).join(' · ');
+    const menu = () => openStemActions(t, song);
+    const body = (
+      <>
+        <View style={[styles.vBadge, isPlaying && { backgroundColor: colors.accent }]}>
+          {isPlaying ? (
+            <Play size={web ? 12 : 14} color={colors.accentText} fill={colors.accentText} strokeWidth={0} />
+          ) : (
+            <Layers size={web ? 13 : 15} color={colors.textDim} strokeWidth={1.8} />
+          )}
+        </View>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text numberOfLines={1} style={{ fontFamily: fonts.medium, fontSize: web ? 13 : 15, color: isPlaying ? colors.accent : colors.text }}>
+            {t.title}
+          </Text>
+          {meta ? (
+            <Text numberOfLines={1} style={{ fontSize: web ? 11 : 12, color: colors.textDim, marginTop: 1 }}>
+              {meta}
+            </Text>
+          ) : null}
+        </View>
+        <IconButton label={`Options for ${t.title}`} onPress={menu} size={web ? 24 : 34}>
+          <MoreHorizontal size={web ? 14 : 18} color={colors.textDim} />
+        </IconButton>
+      </>
+    );
+    return web ? (
+      <HoverRow key={t.id} onPress={() => playStems(stems, i)} onDoublePress={() => openTrack(t.id)} onMenu={menu} style={styles.versionRow}>
+        {body}
+      </HoverRow>
+    ) : (
+      <Touchable key={t.id} onPress={() => playStems(stems, i)} onLongPress={menu} style={styles.versionRow}>
+        {body}
+      </Touchable>
+    );
+  });
+  const title = `Stems · ${stems.length}`;
+  const playAll = { label: 'Play all', onPress: () => playStems(stems, 0) };
+  if (!web) return <Section title={title} action={playAll}>{rows}</Section>;
+  return (
+    <View style={{ marginTop: 28 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+        <Text style={styles.colTitle}>{title}</Text>
+        <View style={{ flex: 1 }} />
+        <Touchable onPress={playAll.onPress}>
+          <Text style={{ fontSize: 12, color: colors.textDim }}>{playAll.label}</Text>
+        </Touchable>
+      </View>
+      <View style={{ marginTop: 6 }}>{rows}</View>
+    </View>
   );
 }
 
@@ -809,5 +888,6 @@ const styles = StyleSheet.create({
   dPlay: { width: 34, height: 34, borderRadius: 17, backgroundColor: colors.text, alignItems: 'center', justifyContent: 'center', marginRight: 4 },
   wavePanel: { marginTop: 28, padding: 18, paddingBottom: 20, borderRadius: 12, backgroundColor: colors.panel, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
   dNote: { flexDirection: 'row', gap: 10, paddingVertical: 7, marginTop: 2 },
+  stemOf: { flexDirection: 'row', alignItems: 'center', gap: 5, height: web ? 22 : 26, paddingHorizontal: web ? 8 : 10, borderRadius: 13, backgroundColor: colors.surface, maxWidth: '100%' },
   hint: { fontSize: 11.5, lineHeight: 17, color: colors.textFaint, marginTop: 10 },
 });

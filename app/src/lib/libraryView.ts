@@ -1,4 +1,4 @@
-import type { Track } from '@shared/types';
+import type { Track, TrackStatus } from '@shared/types';
 import { useMemo } from 'react';
 
 import { useDownloads } from '@/stores/downloads';
@@ -20,51 +20,57 @@ export const matchesBpm = (t: Track, r: BpmRange) => {
   return bpm != null && Math.round(bpm) >= r.min && Math.round(bpm) <= r.max;
 };
 
-/** Library tracks after search, tag, download-state, tempo and key filters and sort. */
-export function useVisibleTracks({
-  query,
-  tagFilter,
-  filter,
-  sort,
-  bpm = null,
-  musicalKey = null,
-}: {
-  query: string;
-  tagFilter: string | null;
-  filter: Filter;
-  sort: Sort;
+export interface ListOptions {
+  query?: string;
+  tagFilter?: string | null;
+  filter?: Filter;
+  /** "manual" keeps the order given (collections, recently played). */
+  sort: Sort | 'manual';
   bpm?: BpmRange | null;
   /** Stored form, e.g. "F# minor". */
   musicalKey?: string | null;
-}) {
+  status?: TrackStatus | null;
+}
+
+/** Search, tag, download-state, tempo, key and status filters, then sort. */
+export function filterTracks(tracks: Track[], o: ListOptions, files: Record<string, string> = {}): Track[] {
+  const q = (o.query ?? '').trim().toLowerCase();
+  const list = tracks.filter((t) => {
+    if (o.tagFilter && !t.tagIds.includes(o.tagFilter)) return false;
+    if (o.status && t.status !== o.status) return false;
+    if (q && !t.title.toLowerCase().includes(q)) return false;
+    if (o.bpm && !matchesBpm(t, o.bpm)) return false;
+    if (o.musicalKey && t.currentVersion?.key !== o.musicalKey) return false;
+    if (o.filter && o.filter !== 'all') {
+      const isLocal = !!(t.currentVersion && files[t.currentVersion.id]);
+      if (o.filter === 'offline' ? !isLocal : isLocal) return false;
+    }
+    return true;
+  });
+  if (o.sort === 'manual') return list;
+  return list.sort((a, b) => {
+    switch (o.sort) {
+      case 'oldest':
+        return a.createdAt - b.createdAt;
+      case 'name':
+        return a.title.localeCompare(b.title, undefined, { sensitivity: 'base', numeric: true });
+      case 'longest':
+        return (b.currentVersion?.durationMs ?? 0) - (a.currentVersion?.durationMs ?? 0);
+      default:
+        return b.updatedAt - a.updatedAt;
+    }
+  });
+}
+
+/** Library songs after filters and sort. */
+export function useVisibleTracks(o: ListOptions & { filter: Filter; sort: Sort }) {
   const tracks = useLibrary((s) => s.tracks);
   const files = useDownloads((s) => s.files);
-  return useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const list = tracks.filter((t) => {
-      if (tagFilter && !t.tagIds.includes(tagFilter)) return false;
-      if (q && !t.title.toLowerCase().includes(q)) return false;
-      if (bpm && !matchesBpm(t, bpm)) return false;
-      if (musicalKey && t.currentVersion?.key !== musicalKey) return false;
-      if (filter !== 'all') {
-        const isLocal = !!(t.currentVersion && files[t.currentVersion.id]);
-        if (filter === 'offline' ? !isLocal : isLocal) return false;
-      }
-      return true;
-    });
-    return list.sort((a, b) => {
-      switch (sort) {
-        case 'oldest':
-          return a.createdAt - b.createdAt;
-        case 'name':
-          return a.title.localeCompare(b.title, undefined, { sensitivity: 'base', numeric: true });
-        case 'longest':
-          return (b.currentVersion?.durationMs ?? 0) - (a.currentVersion?.durationMs ?? 0);
-        default:
-          return b.updatedAt - a.updatedAt;
-      }
-    });
-  }, [tracks, tagFilter, query, filter, sort, files, bpm, musicalKey]);
+  const { query, tagFilter, filter, sort, bpm, musicalKey, status } = o;
+  return useMemo(
+    () => filterTracks(tracks, { query, tagFilter, filter, sort, bpm, musicalKey, status }, files),
+    [tracks, files, query, tagFilter, filter, sort, bpm, musicalKey, status],
+  );
 }
 
 /**

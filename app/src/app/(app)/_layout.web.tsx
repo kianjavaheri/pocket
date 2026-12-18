@@ -1,29 +1,31 @@
 import { router, Slot, usePathname } from 'expo-router';
-import { ChevronLeft } from 'lucide-react-native';
+import { ChevronLeft, PanelLeft } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 
-import { dragRegion } from '@/components/desktop/dom';
+import { dragRegion, installScrollbarStyle } from '@/components/desktop/dom';
 import { PlayerBar } from '@/components/desktop/PlayerBar';
-import { importFiles, Sidebar, useSidebar } from '@/components/desktop/Sidebar';
+import { importFiles, searchLibrary, Sidebar } from '@/components/desktop/Sidebar';
 import { SidebarResizer } from '@/components/desktop/SidebarResizer';
 import { TabBar } from '@/components/desktop/TabBar';
-import { cycleTab, newEmptyTab, pruneTabs, restoreTabs, showActiveTab, syncTabsToPath, toggleSidebar, useTabs } from '@/components/desktop/tabs';
-import { Text, Touchable } from '@/components/primitives';
+import { cycleTab, newEmptyTab, pruneTabs, restoreTabs, showActiveTab, syncTabsToPath, tabBack, toggleSidebar, useTabs } from '@/components/desktop/tabs';
+import { IconButton, Text, Touchable } from '@/components/primitives';
 import { restoreAppIcon } from '@/lib/appIcon';
 import { installZoomShortcuts, isDesktop, isMacDesktop } from '@/lib/desktop';
-import { useLibrary } from '@/stores/library';
+import { findTrack, useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
 import { useUi } from '@/stores/ui';
 import { colors } from '@/theme';
+
+installScrollbarStyle();
 
 /** Below this width the sidebar and workspace swap places instead of sitting side by side. */
 const SPLIT_MIN = 760;
 
 /**
- * Desktop/web shell: track list in a collapsible sidebar, tabbed workspace (one track per tab),
- * transport across the bottom.
+ * Desktop/web shell: navigation sidebar (library, views, collections), tabbed workspace (each tab
+ * a list or a track), transport across the bottom.
  */
 export default function DesktopShell() {
   const { width } = useWindowDimensions();
@@ -31,6 +33,8 @@ export default function DesktopShell() {
   const sidebarOpen = useTabs((s) => s.sidebarOpen);
   const sidebarWidth = useTabs((s) => s.sidebarWidth);
   const [resizing, setResizing] = useState(false);
+  const [drawer, setDrawer] = useState(false);
+  const back = useTabs((s) => s.tabs.find((t) => t.id === s.active)?.back.length ?? 0);
   const split = width >= SPLIT_MIN;
   const atHome = path === '/';
   const ready = useTabSync(path);
@@ -38,25 +42,34 @@ export default function DesktopShell() {
   useShortcuts();
 
   if (!split) {
-    // Narrow window: list or detail, like a phone.
+    // Narrow window: one page at a time, sidebar slides over it.
     return (
       <View style={styles.root}>
         <View style={styles.body}>
-          {atHome ? (
-            <Sidebar style={{ width: '100%', borderRightWidth: 0 }} />
-          ) : (
-            <View style={styles.main}>
-              <View style={[styles.narrowChrome, { paddingLeft: isMacDesktop ? 78 : 8 }]} {...dragRegion}>
-                <Touchable onPress={() => router.replace('/')} style={styles.back}>
+          <View style={styles.main}>
+            <View style={[styles.narrowChrome, { paddingLeft: isMacDesktop ? 78 : 8 }]} {...dragRegion}>
+              <IconButton label="Show sidebar" onPress={() => setDrawer(true)}>
+                <PanelLeft size={15} color={colors.textDim} strokeWidth={1.8} />
+              </IconButton>
+              {!atHome && back ? (
+                <Touchable onPress={tabBack} style={styles.back}>
                   <ChevronLeft size={16} color={colors.textDim} />
-                  <Text variant="caption">Library</Text>
+                  <Text variant="caption">Back</Text>
                 </Touchable>
-              </View>
-              <View style={{ flex: 1 }}>
-                <Slot />
-              </View>
+              ) : null}
             </View>
-          )}
+            <View style={{ flex: 1 }}>{ready ? <Slot /> : null}</View>
+          </View>
+          {drawer ? (
+            <>
+              <Touchable onPress={() => setDrawer(false)} style={styles.scrim} accessibilityLabel="Close sidebar">
+                <View />
+              </Touchable>
+              <Animated.View style={[styles.drawer, drawerIn]}>
+                <Sidebar style={{ flex: 1 }} hideToggle onNavigate={() => setDrawer(false)} />
+              </Animated.View>
+            </>
+          ) : null}
         </View>
         <PlayerBar compact={width < 640} />
       </View>
@@ -88,10 +101,19 @@ export default function DesktopShell() {
   );
 }
 
+const drawerIn = {
+  animationName: { from: { transform: [{ translateX: -24 }], opacity: 0 }, to: { transform: [{ translateX: 0 }], opacity: 1 } },
+  animationDuration: '160ms',
+  animationTimingFunction: 'ease-out',
+} as const;
+
 /** Restore last session's tabs, then keep the active tab in step with the URL. */
 function useTabSync(path: string) {
   const [ready, setReady] = useState(false);
   const tracks = useLibrary((s) => s.tracks);
+  const stems = useLibrary((s) => s.stems);
+  const collections = useLibrary((s) => s.collections);
+  const tags = useLibrary((s) => s.tags);
   const loaded = useLibrary((s) => s.loaded);
 
   useEffect(() => {
@@ -111,8 +133,16 @@ function useTabSync(path: string) {
   }, [path, ready]);
 
   useEffect(() => {
-    if (loaded) pruneTabs(new Set(tracks.map((t) => t.id)));
-  }, [tracks, loaded]);
+    if (!loaded) return;
+    const lib = { tracks, stems };
+    pruneTabs((p) => {
+      const [, kind, id] = p.split('/');
+      if (kind === 'track') return !!findTrack(lib, id);
+      if (kind === 'collections' && id) return collections.some((c) => c.id === id);
+      if (kind === 'tag') return tags.some((t) => t.id === id);
+      return true;
+    });
+  }, [tracks, stems, collections, tags, loaded]);
 
   return ready;
 }
@@ -129,14 +159,16 @@ function useShortcuts() {
       const key = e.key.toLowerCase();
       if (mod && key === 'f') {
         e.preventDefault();
-        if (!useTabs.getState().sidebarOpen) toggleSidebar();
-        useSidebar.setState({ searching: true });
+        searchLibrary();
       } else if (mod && key === 'o') {
         e.preventDefault();
         void importFiles();
       } else if (mod && key === 't') {
         e.preventDefault();
         newEmptyTab();
+      } else if (mod && !e.shiftKey && e.key === '[' && !typing) {
+        e.preventDefault();
+        tabBack();
       } else if (mod && e.shiftKey && (e.key === ']' || e.key === '}')) {
         e.preventDefault();
         cycleTab(1);
@@ -163,8 +195,19 @@ function useShortcuts() {
         usePlayer.getState().previous();
       }
     };
+    // Mouse "back" button steps back within the tab.
+    const onMouse = (e: MouseEvent) => {
+      if (e.button === 3) {
+        e.preventDefault();
+        tabBack();
+      }
+    };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('mouseup', onMouse);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('mouseup', onMouse);
+    };
   }, []);
 }
 
@@ -172,6 +215,8 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg, height: '100%' as unknown as number },
   body: { flex: 1, flexDirection: 'row', minHeight: 0 },
   main: { flex: 1, minWidth: 0, backgroundColor: colors.bg },
-  narrowChrome: { height: isDesktop ? 44 : 40, justifyContent: 'center' },
-  back: { flexDirection: 'row', alignItems: 'center', gap: 2, alignSelf: 'flex-start', paddingVertical: 4, paddingRight: 8 },
+  narrowChrome: { height: isDesktop ? 44 : 40, flexDirection: 'row', alignItems: 'center', gap: 4 },
+  back: { flexDirection: 'row', alignItems: 'center', gap: 2, paddingVertical: 4, paddingRight: 8 },
+  scrim: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.45)' },
+  drawer: { position: 'absolute', top: 0, left: 0, bottom: 0, width: 280, shadowColor: '#000', shadowOpacity: 0.5, shadowRadius: 24 },
 });

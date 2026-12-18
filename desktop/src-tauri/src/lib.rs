@@ -212,6 +212,41 @@ mod macos_icon {
   }
 }
 
+/// Windows 11: paint the native title bar the workspace color so it doesn't sit on top of the app
+/// as a lighter gray strip. (Windows 10 ignores these attributes and keeps its dark title bar.)
+#[cfg(windows)]
+mod windows_titlebar {
+  use std::ffi::c_void;
+
+  #[link(name = "dwmapi")]
+  unsafe extern "system" {
+    fn DwmSetWindowAttribute(hwnd: *mut c_void, attribute: u32, value: *const c_void, size: u32) -> i32;
+  }
+
+  const DWMWA_BORDER_COLOR: u32 = 34;
+  const DWMWA_CAPTION_COLOR: u32 = 35;
+  const DWMWA_TEXT_COLOR: u32 = 36;
+
+  /// COLORREF is 0x00BBGGRR.
+  const fn colorref(rgb: u32) -> u32 {
+    ((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF)
+  }
+
+  pub fn apply(window: &tauri::WebviewWindow) {
+    let Ok(hwnd) = window.hwnd() else { return };
+    for (attribute, rgb) in [
+      (DWMWA_CAPTION_COLOR, 0x0A0A0B), // colors.bg
+      (DWMWA_BORDER_COLOR, 0x222226),  // colors.border
+      (DWMWA_TEXT_COLOR, 0x8E8C88),    // colors.textDim
+    ] {
+      let value = colorref(rgb);
+      unsafe {
+        DwmSetWindowAttribute(hwnd.0 as *mut c_void, attribute, &value as *const u32 as *const c_void, 4);
+      }
+    }
+  }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   let builder = tauri::Builder::default()
@@ -223,6 +258,10 @@ pub fn run() {
 
   builder
     .setup(|app| {
+      #[cfg(windows)]
+      if let Some(window) = tauri::Manager::get_webview_window(app, "main") {
+        windows_titlebar::apply(&window);
+      }
       if cfg!(debug_assertions) {
         app.handle().plugin(
           tauri_plugin_log::Builder::default()
