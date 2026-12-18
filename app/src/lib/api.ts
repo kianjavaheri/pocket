@@ -11,6 +11,7 @@ import type {
   Library,
   Note,
   NoteKind,
+  NotesStyle,
   Share,
   ShareSettings,
   Tag,
@@ -105,7 +106,7 @@ export const api = {
   library: () => request<Library>('GET', '/api/library'),
 
   track: (id: string) => request<Track>('GET', `/api/tracks/${id}`),
-  updateTrack: (id: string, patch: { title?: string; tagIds?: string[]; notes?: string; status?: TrackStatus | 'auto' }) =>
+  updateTrack: (id: string, patch: { title?: string; tagIds?: string[]; notes?: string; notesStyle?: NotesStyle; status?: TrackStatus | 'auto' }) =>
     request<Track>('PATCH', `/api/tracks/${id}`, patch),
   deleteTrack: (id: string) => request<void>('DELETE', `/api/tracks/${id}`),
   versions: (id: string) => request<TrackVersion[]>('GET', `/api/tracks/${id}/versions`),
@@ -139,6 +140,9 @@ export const api = {
 
   /** File under a song as a stem, or null for "its own song". Undefined when it was folded into a stem of the same name. */
   setTrackParent: (id: string, parentId: string | null) => request<Track | undefined>('PATCH', `/api/tracks/${id}`, { parentId }),
+  /** Fold a track into another song as one of its versions (optionally renaming the song); returns that song. */
+  mergeAsVersion: (id: string, songId: string, title?: string) =>
+    request<Track>('PATCH', `/api/tracks/${id}`, title ? { versionOf: songId, title } : { versionOf: songId }),
 
   createCollection: (name: string, trackIds: string[] = []) => request<Collection>('POST', '/api/packs', { name, trackIds }),
   updateCollection: (id: string, patch: { name?: string; description?: string; trackIds?: string[] }) =>

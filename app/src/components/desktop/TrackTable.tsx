@@ -1,28 +1,31 @@
 // The desktop main-area song list: Library, a status, a tag, a collection, recently played.
 import { shortKey, type Track } from '@shared/types';
 import { router } from 'expo-router';
-import { ArrowUpDown, Layers, MoreHorizontal, Play, Search, Shuffle, SquarePlus, Volume2, X } from 'lucide-react-native';
+import { ArrowUpDown, Check, CircleCheck, Layers, ListPlus, MoreHorizontal, Play, Search, SquareArrowOutUpRight, SquarePlus, Tag, Trash2, Volume2, X } from 'lucide-react-native';
 import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
-import { FlatList, StyleSheet, type TextInput, View } from 'react-native';
+import { FlatList, Pressable, StyleSheet, type TextInput, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { create } from 'zustand';
 
 import { openTrackActions } from '@/components/actions';
+import { bulkDelete, bulkPlay, openBulkStatus, openBulkTags } from '@/components/bulk';
+import { openAddToCollection } from '@/components/collections';
 import { Cover } from '@/components/Cover';
-import { Field, IconButton, Text, Touchable } from '@/components/primitives';
+import { Field, IconButton, Text } from '@/components/primitives';
+import { ShuffleButton } from '@/components/ShuffleButton';
 import { stemCountLabel } from '@/components/stems';
 import { bpmLabel, openBpmFilter, openKeyFilter } from '@/components/tempoKeyFilter';
 import { statusInk, statusLabel, tempoKeyText } from '@/components/trackBits';
 import { modKey } from '@/lib/desktop';
-import { lastPlayed } from '@/lib/history';
-import { type BpmRange, filterTracks, smartShuffle, type Sort, SORT_LABEL } from '@/lib/libraryView';
+import { type BpmRange, filterTracks, type Sort, SORT_LABEL } from '@/lib/libraryView';
 import { useDownloads } from '@/stores/downloads';
 import { useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
-import { type SheetAction, ui } from '@/stores/ui';
+import { type SheetAction, ui, useUi } from '@/stores/ui';
 import { colors, fonts, formatDuration } from '@/theme';
 import { dom } from './dom';
 import { openTrackInNewTab } from './tabs';
+import { startTrackDrag, wasTrackDrag } from './trackDrag';
 
 type InputRef = React.ComponentRef<typeof TextInput>;
 type ListSort = Sort | 'manual';
@@ -30,6 +33,8 @@ type ListSort = Sort | 'manual';
 /** Sort for the library-style lists, remembered across pages; ⌘F asks the visible list to focus search. */
 const useTableUi = create<{ sort: Sort; focusNonce: number }>(() => ({ sort: 'recent', focusNonce: 0 }));
 export const focusListSearch = () => useTableUi.setState((s) => ({ focusNonce: s.focusNonce + 1 }));
+
+const ic = { size: 20, color: colors.text, strokeWidth: 1.6 };
 
 const SORT_ALL: Record<ListSort, string> = { manual: 'Custom order', ...SORT_LABEL };
 
@@ -43,15 +48,24 @@ export interface TrackTableProps {
   manual?: boolean;
   /** Extra items at the top of a row's menu. */
   rowActions?: (t: Track, index: number) => SheetAction[];
-  /** Buttons at the right of the toolbar. */
+  /** Buttons at the right of the title (e.g. a collection's Add songs). */
   actions?: ReactNode;
   empty?: ReactNode;
   footer?: ReactNode;
-  /** Above the toolbar (e.g. the upload tray, "might be stems" banner). */
+  /** Above the toolbar (e.g. the upload tray, "unsorted" banner). */
   banner?: ReactNode;
+  /** Extra buttons in select mode (e.g. Remove from this collection). */
+  bulkActions?: (ids: string[], done: () => void) => BulkAction[];
 }
 
-export function TrackTable({ title, icon, subtitle, tracks, manual, rowActions, actions, empty, footer, banner }: TrackTableProps) {
+export interface BulkAction {
+  label: string;
+  icon: ReactNode;
+  onPress: () => void;
+  danger?: boolean;
+}
+
+export function TrackTable({ title, icon, subtitle, tracks, manual, rowActions, actions, empty, footer, banner, bulkActions }: TrackTableProps) {
   const globalSort = useTableUi((s) => s.sort);
   const [manualSort, setManualSort] = useState<ListSort>('manual');
   const sort: ListSort = manual ? manualSort : globalSort;
@@ -64,11 +78,20 @@ export function TrackTable({ title, icon, subtitle, tracks, manual, rowActions, 
   const loaded = useLibrary((s) => s.loaded);
   const stems = useLibrary((s) => s.stems);
   const searchRef = useRef<InputRef>(null);
-  const focusNonce = useTableUi((s) => s.focusNonce);
+  const [searchOpen, setSearchOpen] = useState(false);
+  /** Clicked row: one click picks a song, a double-click plays it, Open (or Enter) shows its page. */
+  const [selected, setSelected] = useState<string | null>(null);
+  /** Select mode: clicks tick songs instead, for doing things to many at once. */
+  const [selecting, setSelecting] = useState(false);
+  const [picked, setPicked] = useState<string[]>([]);
+  const [anchor, setAnchor] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (focusNonce) searchRef.current?.focus();
-  }, [focusNonce]);
+  const openSearch = () => {
+    setSearchOpen(true);
+    setTimeout(() => searchRef.current?.focus(), 0);
+  };
+  // ⌘F
+  useEffect(() => useTableUi.subscribe((s, prev) => s.focusNonce !== prev.focusNonce && openSearch()), []);
 
   const visible = useMemo(() => filterTracks(tracks, { query, sort, bpm, musicalKey }, files), [tracks, query, sort, bpm, musicalKey, files]);
   const stemCounts = useMemo(() => {
@@ -80,10 +103,57 @@ export function TrackTable({ title, icon, subtitle, tracks, manual, rowActions, 
   const filtered = !!(query || bpm || musicalKey);
   const cols = { added: width >= 700, tempo: width >= 600, status: width >= 480 };
 
-  const playAll = (shuffle: boolean) => {
-    const list = shuffle ? smartShuffle(visible, lastPlayed) : visible;
-    if (list.length) void usePlayer.getState().playTracks(list.map((t) => t.id));
+  // With shuffle on, this starts on a random song (and Next keeps picking at random).
+  const playAll = () => {
+    if (visible.length) void usePlayer.getState().playTracks(visible.map((t) => t.id));
   };
+
+  // Only songs still in this list count (one may have been deleted or filtered away).
+  const pickedIds = useMemo(() => {
+    const here = new Set(visible.map((t) => t.id));
+    return picked.filter((id) => here.has(id));
+  }, [picked, visible]);
+  const startSelecting = () => {
+    setSelecting(true);
+    setPicked(selected ? [selected] : []);
+    setAnchor(selected);
+  };
+  const stopSelecting = () => {
+    setSelecting(false);
+    setPicked([]);
+    setAnchor(null);
+  };
+  /** Shift-click ticks everything between the last click and this one. */
+  const toggle = (id: string, range: boolean) => {
+    const ids = visible.map((t) => t.id);
+    if (range && anchor && ids.includes(anchor)) {
+      const [a, b] = [ids.indexOf(anchor), ids.indexOf(id)].sort((x, y) => x - y);
+      setPicked((p) => [...new Set([...p, ...ids.slice(a, b + 1)])]);
+    } else setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+    setAnchor(id);
+  };
+  const allPicked = !!visible.length && pickedIds.length === visible.length;
+  const pickAll = () => setPicked(allPicked ? [] : visible.map((t) => t.id));
+
+  // Enter opens the picked song. In select mode: ⌘A ticks everything, Escape leaves.
+  useEffect(() => {
+    if (!selected && !selecting) return;
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if ((el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) || useUi.getState().dialog) return;
+      if (selecting) {
+        if (e.key === 'Escape') stopSelecting();
+        else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
+          e.preventDefault();
+          setPicked(visible.map((t) => t.id));
+        }
+      } else if (e.key === 'Enter') router.push(`/track/${selected}`);
+      else if (e.key === 'Escape') setSelected(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+  const searching = searchOpen || !!query;
 
   return (
     <View style={{ flex: 1 }} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
@@ -96,70 +166,115 @@ export function TrackTable({ title, icon, subtitle, tracks, manual, rowActions, 
             </Text>
             <Text style={styles.subtitle}>{subtitle ?? `${tracks.length} ${tracks.length === 1 ? 'song' : 'songs'}`}</Text>
           </View>
+          {actions ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>{actions}</View> : null}
         </Animated.View>
         {banner}
-        <View style={styles.toolbar}>
-          <Touchable onPress={() => playAll(false)} disabled={!visible.length} accessibilityLabel="Play" style={[styles.play, !visible.length && { opacity: 0.4 }]}>
-            <Play size={15} color={colors.accentText} fill={colors.accentText} strokeWidth={0} style={{ marginLeft: 2 }} />
-          </Touchable>
-          {visible.length > 1 ? (
-            <IconButton label="Shuffle" size={30} onPress={() => playAll(true)}>
-              <Shuffle size={15} color={colors.textDim} strokeWidth={1.9} />
-            </IconButton>
-          ) : null}
-          <View style={styles.search}>
-            <Field
-              ref={searchRef}
-              value={query}
-              onChangeText={setQuery}
-              placeholder={`Search  ${modKey}F`}
-              onKeyPress={(e) => {
-                if ((e.nativeEvent as unknown as KeyboardEvent).key === 'Escape') {
-                  setQuery('');
-                  searchRef.current?.blur();
-                }
-              }}
-              style={{ paddingLeft: 28, height: 30, fontSize: 12.5, backgroundColor: colors.surface }}
-            />
-            <View pointerEvents="none" style={{ position: 'absolute', left: 10, top: 9 }}>
-              <Search size={12} color={colors.textFaint} strokeWidth={2} />
-            </View>
-            {query ? (
-              <View style={{ position: 'absolute', right: 3, top: 3 }}>
-                <IconButton label="Clear search" size={24} onPress={() => setQuery('')}>
-                  <X size={12} color={colors.textDim} />
-                </IconButton>
-              </View>
-            ) : null}
-          </View>
-          {hasTempoKey || bpm || musicalKey ? (
-            <>
-              <ToolPill label={bpm ? bpmLabel(bpm) : 'BPM'} active={!!bpm} onPress={() => openBpmFilter(bpm, setBpm)} />
-              <ToolPill label={musicalKey ? shortKey(musicalKey) : 'Key'} active={!!musicalKey} onPress={() => openKeyFilter(musicalKey, setMusicalKey)} />
-            </>
-          ) : null}
-          <View style={{ flex: 1 }} />
-          <ToolPill
-            label={SORT_ALL[sort]}
-            icon={<ArrowUpDown size={11} color={colors.textDim} strokeWidth={2} />}
-            onPress={() =>
-              ui.actions({
-                title: 'Sort by',
-                actions: ((manual ? ['manual', ...Object.keys(SORT_LABEL)] : Object.keys(SORT_LABEL)) as ListSort[]).map((s) => ({
-                  label: SORT_ALL[s],
-                  selected: s === sort,
-                  onPress: () => setSort(s),
-                })),
-              })
-            }
+        {selecting ? (
+          <BulkBar
+            count={pickedIds.length}
+            allPicked={allPicked}
+            compact={width < 760}
+            onPickAll={pickAll}
+            onDone={stopSelecting}
+            actions={[
+              { label: 'Play', icon: <Play size={12} color={colors.text} fill={colors.text} strokeWidth={0} />, onPress: () => bulkPlay(pickedIds) },
+              { label: 'Add to collection', icon: <ListPlus size={13} color={colors.text} strokeWidth={2} />, onPress: () => openAddToCollection(pickedIds) },
+              { label: 'Tags', icon: <Tag size={12} color={colors.text} strokeWidth={2} />, onPress: () => openBulkTags(pickedIds) },
+              { label: 'Status', icon: <View style={styles.statusIcon} />, onPress: () => openBulkStatus(pickedIds) },
+              ...(bulkActions?.(pickedIds, stopSelecting) ?? []),
+              {
+                label: 'Delete',
+                danger: true,
+                icon: <Trash2 size={12} color={colors.danger} strokeWidth={2} />,
+                onPress: () => void bulkDelete(pickedIds).then((gone) => gone && stopSelecting()),
+              },
+            ]}
           />
-          {actions}
-        </View>
+        ) : (
+          <View style={styles.toolbar}>
+            <Pressable onPress={playAll} disabled={!visible.length} accessibilityLabel="Play" style={[styles.play, !visible.length && { opacity: 0.4 }]}>
+              <Play size={15} color={colors.accentText} fill={colors.accentText} strokeWidth={0} style={{ marginLeft: 2 }} />
+            </Pressable>
+            <ShuffleButton />
+            {/* A magnifying glass that grows into the search field, taking the free space. */}
+            <View style={[styles.search, { flexGrow: searching ? 1 : 0 }]}>
+              <Field
+                ref={searchRef}
+                value={query}
+                onChangeText={setQuery}
+                placeholder={searching ? `Search  ${modKey}F` : ''}
+                tabIndex={searching ? 0 : -1}
+                onBlur={() => !query && setSearchOpen(false)}
+                onKeyPress={(e) => {
+                  if ((e.nativeEvent as unknown as KeyboardEvent).key === 'Escape') {
+                    setQuery('');
+                    setSearchOpen(false);
+                    searchRef.current?.blur();
+                  }
+                }}
+                style={[
+                  { paddingLeft: 30, height: 30, fontSize: 12.5, width: '100%', backgroundColor: colors.surface },
+                  !searching && { backgroundColor: 'transparent', borderColor: 'transparent' },
+                  fade,
+                ]}
+              />
+              {searching ? (
+                <View pointerEvents="none" style={{ position: 'absolute', left: 9, top: 9 }}>
+                  <Search size={12} color={colors.textFaint} strokeWidth={2} />
+                </View>
+              ) : (
+                <Pressable
+                  onPress={openSearch}
+                  accessibilityLabel={`Search (${modKey}F)`}
+                  {...({ title: `Search (${modKey}F)` } as object)}
+                  style={({ hovered }: { hovered?: boolean }) => [styles.searchIcon, hovered && { backgroundColor: colors.surfaceHigh }]}>
+                  <Search size={15} color={colors.textDim} strokeWidth={1.9} />
+                </Pressable>
+              )}
+              {query ? (
+                <View style={{ position: 'absolute', right: 3, top: 3 }}>
+                  <IconButton label="Clear search" size={24} onPress={() => setQuery('')}>
+                    <X size={12} color={colors.textDim} />
+                  </IconButton>
+                </View>
+              ) : null}
+            </View>
+            {hasTempoKey || bpm || musicalKey ? (
+              <>
+                <ToolPill label={bpm ? bpmLabel(bpm) : 'BPM'} active={!!bpm} onPress={() => openBpmFilter(bpm, setBpm)} />
+                <ToolPill label={musicalKey ? shortKey(musicalKey) : 'Key'} active={!!musicalKey} onPress={() => openKeyFilter(musicalKey, setMusicalKey)} />
+              </>
+            ) : null}
+            <View style={[{ flexGrow: searching ? 0 : 1, flexBasis: 0 }, grow]} />
+            <QuietButton
+              label="Select"
+              title="Pick songs to change several at once"
+              icon={<CircleCheck size={12} color={colors.textDim} strokeWidth={2} />}
+              onPress={startSelecting}
+              disabled={!visible.length}
+            />
+            <QuietButton
+              label="Sort by"
+              title={`Sorted by ${SORT_ALL[sort].toLowerCase()}`}
+              icon={<ArrowUpDown size={12} color={colors.textDim} strokeWidth={2} />}
+              onPress={() =>
+                ui.actions({
+                  title: 'Sort by',
+                  actions: ((manual ? ['manual', ...Object.keys(SORT_LABEL)] : Object.keys(SORT_LABEL)) as ListSort[]).map((s) => ({
+                    label: SORT_ALL[s],
+                    selected: s === sort,
+                    onPress: () => setSort(s),
+                  })),
+                })
+              }
+            />
+          </View>
+        )}
         <View style={styles.colHead}>
           <Text style={[styles.colText, { width: 28, textAlign: 'right' }]}>#</Text>
           <Text style={[styles.colText, { flex: 1, paddingLeft: 42 }]}>Title</Text>
           {cols.status ? <Text style={[styles.colText, { width: 92 }]}>Status</Text> : null}
-          {cols.tempo ? <Text style={[styles.colText, { width: 96 }]}>BPM · Key</Text> : null}
+          {cols.tempo ? <Text style={[styles.colText, { width: 120 }]}>BPM · Key</Text> : null}
           {cols.added ? <Text style={[styles.colText, { width: 84 }]}>Added</Text> : null}
           <Text style={[styles.colText, { width: 48, textAlign: 'right' }]}>Time</Text>
           <View style={{ width: 30 }} />
@@ -169,7 +284,17 @@ export function TrackTable({ title, icon, subtitle, tracks, manual, rowActions, 
         data={visible}
         keyExtractor={(t) => t.id}
         renderItem={({ item, index }) => (
-          <Row track={item} index={index} list={visible} cols={cols} stemCount={stemCounts.get(item.id) ?? 0} extra={rowActions?.(item, index)} />
+          <Row
+            track={item}
+            index={index}
+            list={visible}
+            cols={cols}
+            stemCount={stemCounts.get(item.id) ?? 0}
+            extra={rowActions?.(item, index)}
+            selected={selecting ? pickedIds.includes(item.id) : selected === item.id}
+            selecting={selecting}
+            onSelect={selecting ? toggle : setSelected}
+          />
         )}
         ListEmptyComponent={
           loaded ? (
@@ -197,6 +322,9 @@ const Row = memo(function Row({
   cols,
   stemCount,
   extra,
+  selected,
+  selecting,
+  onSelect,
 }: {
   track: Track;
   index: number;
@@ -204,6 +332,9 @@ const Row = memo(function Row({
   cols: { added: boolean; tempo: boolean; status: boolean };
   stemCount: number;
   extra?: SheetAction[];
+  selected: boolean;
+  selecting: boolean;
+  onSelect: (id: string, range: boolean) => void;
 }) {
   const isCurrent = usePlayer((s) => s.queue[s.index]?.trackId === track.id);
   const playing = usePlayer((s) => s.playing && s.queue[s.index]?.trackId === track.id);
@@ -211,21 +342,39 @@ const Row = memo(function Row({
   const [hover, setHover] = useState(false);
   const v = track.currentVersion;
 
-  const play = () => void usePlayer.getState().playTracks(list.map((t) => t.id), index);
+  const play = () =>
+    void usePlayer.getState().playTracks(
+      list.map((t) => t.id),
+      index,
+    );
   const open = () => router.push(`/track/${track.id}`);
   const menu = () =>
     openTrackActions(track, {
       withPlay: true,
-      extra: [...(extra ?? []), { label: 'Open in new tab', icon: <SquarePlus size={20} color={colors.text} strokeWidth={1.6} />, onPress: () => openTrackInNewTab(track.id) }],
+      extra: [
+        { label: 'Open', icon: <SquareArrowOutUpRight {...ic} />, onPress: open },
+        { label: 'Open in new tab', icon: <SquarePlus {...ic} />, onPress: () => openTrackInNewTab(track.id) },
+        ...(extra ?? []),
+      ],
     });
 
   const events = dom({
+    // Like Spotify: click picks, double-click plays, ⌘-click opens in a new tab (Enter or the menu's Open shows the page).
+    // Dragging a row to the tab bar drops it into a group (or onto the strip as a tab).
+    // In select mode every click ticks the song (shift for a range).
     onClick: (e: MouseEvent) => {
-      if (e.detail === 2) play();
+      if (wasTrackDrag()) return;
+      if (selecting) {
+        if (e.shiftKey) window.getSelection()?.removeAllRanges();
+        onSelect(track.id, e.shiftKey);
+      } else if (e.detail === 2) play();
       else if (e.detail === 1) {
         if (e.metaKey || e.ctrlKey) openTrackInNewTab(track.id);
-        else open();
+        else onSelect(track.id, false);
       }
+    },
+    onPointerDown: (e: PointerEvent) => {
+      if (!selecting) startTrackDrag(e, track);
     },
     onAuxClick: (e: MouseEvent) => e.button === 1 && openTrackInNewTab(track.id),
     onContextMenu: (e: MouseEvent) => {
@@ -234,14 +383,20 @@ const Row = memo(function Row({
     },
     onMouseEnter: () => setHover(true),
     onMouseLeave: () => setHover(false),
-    role: 'button',
+    // A row, not a button: it holds buttons of its own (play, options), and buttons can't nest.
+    role: 'row',
     'aria-label': track.title,
+    'aria-selected': selecting ? selected : undefined,
   });
 
   return (
-    <View {...events} style={[styles.row, hover && { backgroundColor: colors.hover }]}>
+    <View {...events} style={[styles.row, selected ? { backgroundColor: selecting ? '#242428' : colors.surfaceHigh } : hover ? { backgroundColor: colors.hover } : null]}>
       <View style={{ width: 28, alignItems: 'flex-end' }}>
-        {hover ? (
+        {selecting ? (
+          <View style={[styles.tick, selected ? styles.tickOn : hover && { borderColor: colors.textDim }]}>
+            {selected ? <Check size={11} color={colors.accentText} strokeWidth={3} /> : null}
+          </View>
+        ) : hover ? (
           <IconButton label={`Play ${track.title}`} size={22} onPress={play}>
             <Play size={12} color={colors.text} fill={colors.text} strokeWidth={0} />
           </IconButton>
@@ -278,7 +433,7 @@ const Row = memo(function Row({
         </Text>
       ) : null}
       {cols.tempo ? (
-        <Text numberOfLines={1} style={[styles.cell, { width: 96 }]}>
+        <Text numberOfLines={1} style={[styles.cell, { width: 120 }]}>
           {tempoKeyText(v) || '–'}
         </Text>
       ) : null}
@@ -289,7 +444,7 @@ const Row = memo(function Row({
       ) : null}
       <Text style={[styles.cell, { width: 48, textAlign: 'right', fontVariant: ['tabular-nums'] }]}>{formatDuration(v?.durationMs)}</Text>
       <View style={{ width: 30, alignItems: 'flex-end' }}>
-        {hover ? (
+        {hover && !selecting ? (
           <IconButton label={`Options for ${track.title}`} size={24} onPress={menu}>
             <MoreHorizontal size={14} color={colors.textDim} />
           </IconButton>
@@ -298,6 +453,82 @@ const Row = memo(function Row({
     </View>
   );
 });
+
+/** Text button without a fill (until hovered), so it doesn't compete with real buttons. */
+function QuietButton({ label, title, icon, disabled, onPress }: { label: string; title?: string; icon?: ReactNode; disabled?: boolean; onPress: () => void }) {
+  const [hover, setHover] = useState(false);
+  return (
+    <View
+      {...dom({
+        onClick: disabled ? undefined : onPress,
+        onMouseEnter: () => setHover(true),
+        onMouseLeave: () => setHover(false),
+        role: 'button',
+        'aria-disabled': disabled,
+        title,
+      })}
+      style={[styles.quiet, hover && !disabled && { backgroundColor: colors.surfaceHigh }, disabled && { opacity: 0.4 }]}>
+      {icon}
+      <Text style={{ fontFamily: fonts.medium, fontSize: 12, color: hover ? colors.text : colors.textDim }}>{label}</Text>
+    </View>
+  );
+}
+
+/** Takes the toolbar's place in select mode: how many are ticked, then what to do with them. */
+function BulkBar({
+  count,
+  allPicked,
+  compact,
+  actions,
+  onPickAll,
+  onDone,
+}: {
+  count: number;
+  allPicked: boolean;
+  compact: boolean;
+  actions: BulkAction[];
+  onPickAll: () => void;
+  onDone: () => void;
+}) {
+  return (
+    <View style={[styles.toolbar, styles.bulk]}>
+      <IconButton label="Done selecting (Esc)" size={28} onPress={onDone}>
+        <X size={14} color={colors.text} strokeWidth={2} />
+      </IconButton>
+      <Text style={styles.bulkCount}>{count ? `${count} selected` : 'Pick songs'}</Text>
+      <QuietButton label={allPicked ? 'Select none' : 'Select all'} title={`${modKey}A`} onPress={onPickAll} />
+      <View style={{ flex: 1 }} />
+      {actions.map((a) => (
+        <BulkButton key={a.label} action={a} compact={compact} disabled={!count} />
+      ))}
+    </View>
+  );
+}
+
+function BulkButton({ action, compact, disabled }: { action: BulkAction; compact: boolean; disabled: boolean }) {
+  const [hover, setHover] = useState(false);
+  return (
+    <View
+      {...dom({
+        onClick: disabled ? undefined : action.onPress,
+        onMouseEnter: () => setHover(true),
+        onMouseLeave: () => setHover(false),
+        role: 'button',
+        'aria-label': action.label,
+        'aria-disabled': disabled,
+        title: compact ? action.label : undefined,
+      })}
+      style={[
+        styles.bulkBtn,
+        compact && { paddingHorizontal: 0, width: 28, justifyContent: 'center' },
+        hover && !disabled && { backgroundColor: colors.border },
+        disabled && { opacity: 0.35 },
+      ]}>
+      {action.icon}
+      {compact ? null : <Text style={{ fontFamily: fonts.medium, fontSize: 12, color: action.danger ? colors.danger : colors.text }}>{action.label}</Text>}
+    </View>
+  );
+}
 
 function ToolPill({ label, icon, active, onPress }: { label: string; icon?: ReactNode; active?: boolean; onPress: () => void }) {
   const [hover, setHover] = useState(false);
@@ -338,14 +569,33 @@ const enter = {
   animationTimingFunction: 'ease-out',
 } as const;
 
+const fade = { transitionProperty: 'background-color, border-color', transitionDuration: '180ms' } as object;
+const grow = { transitionProperty: 'flex-grow', transitionDuration: '240ms', transitionTimingFunction: 'cubic-bezier(.2,.8,.2,1)' } as object;
+
 const styles = StyleSheet.create({
-  head: { paddingHorizontal: 28, paddingTop: 22 },
+  head: { paddingHorizontal: 28, paddingTop: 22, userSelect: 'none', WebkitUserSelect: 'none' } as object,
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: 14, marginBottom: 14 },
   title: { fontFamily: fonts.bold, fontSize: 26, letterSpacing: -0.8, color: colors.text },
   subtitle: { fontSize: 12.5, color: colors.textDim, marginTop: 2 },
   toolbar: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 10 },
   play: { width: 32, height: 32, borderRadius: 16, backgroundColor: colors.text, alignItems: 'center', justifyContent: 'center', marginRight: 2 },
-  search: { width: 220, flexShrink: 1, minWidth: 90, marginLeft: 4 },
+  search: {
+    flexBasis: 30,
+    flexShrink: 1,
+    minWidth: 30,
+    marginLeft: 2,
+    transitionProperty: 'flex-grow',
+    transitionDuration: '240ms',
+    transitionTimingFunction: 'cubic-bezier(.2,.8,.2,1)',
+  } as object,
+  searchIcon: { position: 'absolute', left: 0, top: 0, width: 30, height: 30, borderRadius: 6, alignItems: 'center', justifyContent: 'center', cursor: 'default' as 'auto' },
+  quiet: { height: 26, borderRadius: 6, paddingHorizontal: 8, flexDirection: 'row', alignItems: 'center', gap: 6, cursor: 'default' as 'auto' },
+  bulk: { height: 32, backgroundColor: colors.surface, borderRadius: 9, paddingLeft: 2, paddingRight: 4, gap: 4 },
+  bulkCount: { fontFamily: fonts.semibold, fontSize: 12.5, color: colors.text, marginRight: 4 },
+  bulkBtn: { height: 26, borderRadius: 6, paddingHorizontal: 9, flexDirection: 'row', alignItems: 'center', gap: 6, cursor: 'default' as 'auto' },
+  statusIcon: { width: 9, height: 9, borderRadius: 5, borderWidth: 1.5, borderColor: colors.text },
+  tick: { width: 16, height: 16, borderRadius: 8, borderWidth: 1.5, borderColor: colors.textFaint, alignItems: 'center', justifyContent: 'center', marginRight: 2 },
+  tickOn: { backgroundColor: colors.text, borderColor: colors.text },
   pill: { height: 26, borderRadius: 13, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: colors.surface, cursor: 'default' as 'auto' },
   colHead: {
     flexDirection: 'row',
@@ -355,9 +605,11 @@ const styles = StyleSheet.create({
     marginHorizontal: -8,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.border,
-  },
+    userSelect: 'none',
+    WebkitUserSelect: 'none',
+  } as object,
   colText: { fontFamily: fonts.medium, fontSize: 11, color: colors.textFaint },
-  row: { flexDirection: 'row', alignItems: 'center', height: 48, paddingHorizontal: 8, marginHorizontal: -8, borderRadius: 7, cursor: 'default' as 'auto' },
+  row: { flexDirection: 'row', alignItems: 'center', height: 48, paddingHorizontal: 8, marginHorizontal: -8, borderRadius: 7, cursor: 'default' as 'auto', userSelect: 'none', WebkitUserSelect: 'none' } as object,
   num: { fontSize: 12, color: colors.textFaint, fontVariant: ['tabular-nums'], marginRight: 4 },
   cell: { fontSize: 12, color: colors.textDim },
   chip: { flexDirection: 'row', alignItems: 'center', gap: 4, height: 18, paddingHorizontal: 6, borderRadius: 5, backgroundColor: colors.surface },

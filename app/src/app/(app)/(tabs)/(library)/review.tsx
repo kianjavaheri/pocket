@@ -9,7 +9,7 @@ import { colors } from '@/theme';
 
 const web = Platform.OS === 'web';
 
-/** "Might be stems": uploads that might be stems. */
+/** "Unsorted": uploads that might be a stem or another version of a song. */
 export default function ReviewScreen() {
   const insets = useSafeAreaInsets();
   const bottom = useBottomChrome();
@@ -20,7 +20,7 @@ export default function ReviewScreen() {
         contentContainerStyle={
           web ? { padding: 36, paddingTop: 28, maxWidth: 760, width: '100%', alignSelf: 'center' } : { paddingTop: insets.top + 6, paddingHorizontal: 16, paddingBottom: bottom }
         }>
-        <PageTitle title="Might be stems" count={count || undefined} back />
+        <PageTitle title="Unsorted" count={count || undefined} back />
         <StemReviewList />
       </ScrollView>
     </View>

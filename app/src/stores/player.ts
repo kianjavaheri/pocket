@@ -20,6 +20,8 @@ export interface QueueItem {
   version: TrackVersion;
 }
 
+export type RepeatMode = 'off' | 'one' | 'all';
+
 interface PlayerState {
   queue: QueueItem[];
   index: number;
@@ -32,8 +34,23 @@ interface PlayerState {
   muted: boolean;
   /** A/B loop on one track (seconds). Survives switching versions of that track. */
   loop: Loop | null;
+  /** Next picks a random song from the queue that hasn't played yet (a toggle, like Spotify's). */
+  shuffle: boolean;
+  /** Desktop: when true, an open track page switches its tab to follow the currently playing song. */
+  followPlayback: boolean;
+  /** True: stay in the current song's container when it ends (never advance to the next song). */
+  stayOnTrack: boolean;
+  /** Repeat mode: off, loop current song, or loop the whole queue/collection. */
+  repeat: RepeatMode;
+  /** Index Next will play, or null at the end of the queue. */
+  upNext: number | null;
 
+  /** No `startIndex`: from the top, or a random song when shuffle is on. */
   playTracks(trackIds: string[], startIndex?: number): Promise<void>;
+  toggleShuffle(): void;
+  toggleFollowPlayback(): void;
+  toggleStayOnTrack(): void;
+  cycleRepeat(): void;
   playVersion(trackId: string, version: TrackVersion, atSeconds?: number): Promise<void>;
   toggle(): void;
   next(): void;
@@ -44,6 +61,8 @@ interface PlayerState {
   toggleMute(): void;
   /** `keepPlayhead` while dragging a handle, so the playhead doesn't jump on every move. */
   setLoop(loop: Loop | null, keepPlayhead?: boolean): void;
+  /** Keep playback and the queue intact when `oldTrackId` is merged as a version of `merged`. */
+  replaceTrack(oldTrackId: string, merged: Track): void;
 }
 
 export interface Loop {
@@ -53,6 +72,10 @@ export interface Loop {
 }
 
 const VOLUME_KEY = 'pocket.volume';
+const SHUFFLE_KEY = 'pocket.shuffle';
+const FOLLOW_KEY = 'pocket.followPlayback';
+const STAY_KEY = 'pocket.stayOnTrack';
+const REPEAT_KEY = 'pocket.repeat';
 const POLL_MS = 200;
 
 /** Bumped by every load/stop; a load that finishes after a newer one gives up. */
@@ -64,6 +87,10 @@ let ended = false;
 let poll: ReturnType<typeof setInterval> | null = null;
 let loopTimer: ReturnType<typeof setTimeout> | null = null;
 const patched = new Set<string>();
+/** Shuffle bookkeeping for the current queue: what has played, in order (Previous walks back through it). */
+let played: number[] = [];
+
+const randomOf = (xs: number[]) => xs[Math.floor(Math.random() * xs.length)];
 
 const sourceOf = (v: TrackVersion): EngineSource => ({ id: v.id, url: v.url, filename: v.filename });
 
@@ -84,6 +111,37 @@ export function prefetchVersion(version: TrackVersion | null | undefined) {
 
 export const usePlayer = create<PlayerState>((set, get) => {
   const current = () => get().queue[get().index];
+  /** What Next plays from here: the following song, or a random unplayed one when shuffling (wrapping when repeat === 'all'). */
+  const pickNext = (allowWrap = true): number | null => {
+    const { queue, index, shuffle, repeat } = get();
+    if (!queue.length) return null;
+    if (!shuffle) {
+      if (index < queue.length - 1) return index + 1;
+      return allowWrap && repeat === 'all' ? 0 : null;
+    }
+    const seen = new Set(played);
+    const left = queue.map((_, i) => i).filter((i) => i !== index && !seen.has(i));
+    if (left.length) return randomOf(left)!;
+    if (allowWrap && repeat === 'all') {
+      const pool = queue.length > 1 ? queue.map((_, i) => i).filter((i) => i !== index) : [0];
+      return randomOf(pool)!;
+    }
+    return null;
+  };
+  const armNext = () => {
+    const upNext = pickNext();
+    set({ upNext });
+    const { queue, index } = get();
+    if (loaded) engine.setNowPlaying(metadataFor(queue[index]), upNext != null, queue.length > 1);
+    if (upNext != null && upNext !== index) prefetchVersion(queue[upNext]?.version);
+  };
+  const replayCurrent = () => {
+    ended = false;
+    engine.seek(0);
+    engine.play();
+    set({ playing: true, position: 0 });
+    startPolling();
+  };
   const loopFor = (item: QueueItem | undefined): EngineLoop | null => {
     const l = get().loop;
     return l && item && l.trackId === item.trackId ? { start: l.start, end: l.end } : null;
@@ -105,8 +163,10 @@ export const usePlayer = create<PlayerState>((set, get) => {
     poll = null;
   };
 
-  const load = async (queue: QueueItem[], index: number, atSeconds = 0) => {
+  const load = async (queue: QueueItem[], index: number, atSeconds = 0, fresh = false) => {
     if (!queue[index]) return;
+    if (fresh) played = [];
+    if (played[played.length - 1] !== index) played.push(index);
     engine.unlock();
     const my = ++token;
     loaded = false;
@@ -133,9 +193,8 @@ export const usePlayer = create<PlayerState>((set, get) => {
       engine.play();
       set({ duration, playing: true, buffering: false });
       startPolling();
-      engine.setNowPlaying(metadataFor(item), index < fresh.length - 1, fresh.length > 1);
+      armNext();
       onItemStarted(item, duration);
-      prefetchVersion(fresh[index + 1]?.version);
     } catch (e) {
       if (my !== token) return;
       set({ buffering: false, playing: false });
@@ -149,8 +208,30 @@ export const usePlayer = create<PlayerState>((set, get) => {
   };
 
   engine.onEnded(() => {
-    const { index, queue } = get();
-    if (index < queue.length - 1) return goTo(index + 1);
+    const { queue, index, shuffle, stayOnTrack, repeat } = get();
+    if (!queue.length) return;
+    // Stay-on-track mode: never leave this song's container (and never cycle versions).
+    // Both repeat 'one' and 'all' loop this track; 'off' stops at the end.
+    if (stayOnTrack) {
+      if (repeat !== 'off') return replayCurrent();
+      ended = true;
+      stopPolling();
+      set({ playing: false, position: 0 });
+      return;
+    }
+    if (repeat === 'one') return replayCurrent();
+    // Play through collection/library.
+    const nextUnseen = pickNext(false);
+    if (nextUnseen != null) return goTo(nextUnseen);
+    if (repeat === 'all') {
+      if (queue.length === 1) return replayCurrent();
+      if (shuffle) {
+        played = [];
+        const pool = queue.map((_, i) => i).filter((i) => i !== index);
+        return goTo(randomOf(pool)!);
+      }
+      return goTo(0);
+    }
     ended = true;
     stopPolling();
     set({ playing: false, position: 0 });
@@ -180,8 +261,13 @@ export const usePlayer = create<PlayerState>((set, get) => {
     volume: 1,
     muted: false,
     loop: null,
+    shuffle: false,
+    followPlayback: false,
+    stayOnTrack: false,
+    repeat: 'off' as RepeatMode,
+    upNext: null,
 
-    async playTracks(trackIds, startIndex = 0) {
+    async playTracks(trackIds, startIndex) {
       const items: QueueItem[] = [];
       let start = 0;
       trackIds.forEach((id, i) => {
@@ -190,11 +276,42 @@ export const usePlayer = create<PlayerState>((set, get) => {
         if (i === startIndex) start = items.length;
         items.push({ trackId: id, version: t.currentVersion });
       });
-      await load(items, start);
+      if (startIndex == null && get().shuffle && items.length) start = Math.floor(Math.random() * items.length);
+      await load(items, start, 0, true);
     },
 
     async playVersion(trackId, version, atSeconds) {
-      await load([{ trackId, version }], 0, atSeconds);
+      await load([{ trackId, version }], 0, atSeconds, true);
+    },
+
+    toggleShuffle() {
+      const shuffle = !get().shuffle;
+      set({ shuffle });
+      // Starting fresh from here: everything else in the queue is up for grabs.
+      played = get().queue.length ? [get().index] : [];
+      armNext();
+      void kv.set(SHUFFLE_KEY, shuffle);
+    },
+
+    toggleFollowPlayback() {
+      const followPlayback = !get().followPlayback;
+      set({ followPlayback });
+      void kv.set(FOLLOW_KEY, followPlayback);
+    },
+
+    toggleStayOnTrack() {
+      const stayOnTrack = !get().stayOnTrack;
+      set({ stayOnTrack });
+      armNext();
+      void kv.set(STAY_KEY, stayOnTrack);
+    },
+
+    cycleRepeat() {
+      const cur = get().repeat;
+      const repeat: RepeatMode = cur === 'off' ? 'one' : cur === 'one' ? 'all' : 'off';
+      set({ repeat });
+      armNext();
+      void kv.set(REPEAT_KEY, repeat);
     },
 
     toggle() {
@@ -216,7 +333,9 @@ export const usePlayer = create<PlayerState>((set, get) => {
       }
       if (ended) {
         ended = false;
-        if (get().index !== 0) return goTo(0);
+        played = [];
+        const first = get().shuffle ? Math.floor(Math.random() * get().queue.length) : 0;
+        if (get().index !== first) return goTo(first);
         engine.seek(0);
       }
       engine.play();
@@ -224,10 +343,15 @@ export const usePlayer = create<PlayerState>((set, get) => {
       startPolling();
     },
     next() {
-      goTo(get().index + 1);
+      const upNext = get().upNext ?? pickNext();
+      if (upNext != null) goTo(upNext);
     },
     previous() {
       // Like most players: restart the track unless we're near the start.
+      if (get().position <= 3 && get().shuffle && played.length > 1) {
+        played.pop();
+        return goTo(played[played.length - 1]!);
+      }
       if (get().position > 3 || get().index === 0) get().seek(0);
       else goTo(get().index - 1);
     },
@@ -244,7 +368,8 @@ export const usePlayer = create<PlayerState>((set, get) => {
       ended = false;
       stopPolling();
       engine.stop();
-      set({ queue: [], index: 0, playing: false, buffering: false, position: 0, duration: 0 });
+      played = [];
+      set({ queue: [], index: 0, upNext: null, playing: false, buffering: false, position: 0, duration: 0 });
     },
     setVolume(v) {
       const volume = Math.min(1, Math.max(0, v));
@@ -279,6 +404,59 @@ export const usePlayer = create<PlayerState>((set, get) => {
       set({ muted });
       engine.setVolume(muted ? 0 : get().volume);
       void kv.set(VOLUME_KEY, { volume: get().volume, muted });
+    },
+    replaceTrack(oldTrackId, merged) {
+      const { queue, index, loop } = get();
+      const hasTrack = queue.some((q) => q.trackId === oldTrackId);
+      const nextLoop = loop?.trackId === oldTrackId ? { ...loop, trackId: merged.id } : loop;
+      if (!hasTrack) {
+        if (nextLoop !== loop) set({ loop: nextLoop });
+        return;
+      }
+      const playingId = queue[index]?.trackId;
+      const keepActive = playingId === oldTrackId || playingId === merged.id;
+      const nextQueue: QueueItem[] = [];
+      const indexMap = new Map<number, number>();
+      let seenMerged = false;
+      queue.forEach((q, i) => {
+        const isOld = q.trackId === oldTrackId;
+        const isMerged = isOld || q.trackId === merged.id;
+        if (isMerged) {
+          // If both tracks were in the queue, keep whichever one is currently playing (else the first).
+          if (keepActive && i !== index) return;
+          if (!keepActive && seenMerged) return;
+          seenMerged = true;
+        }
+        const version = isOld && merged.currentVersion?.id === q.version.id ? merged.currentVersion : q.version;
+        indexMap.set(i, nextQueue.length);
+        nextQueue.push(isOld ? { trackId: merged.id, version } : q);
+      });
+      const nextIndex = indexMap.get(index) ?? 0;
+      played = played.map((i) => indexMap.get(i)).filter((i): i is number => i !== undefined);
+      set({ queue: nextQueue, index: nextIndex, loop: nextLoop });
+      armNext();
+
+      // Sync the renumbered version metadata (e.g. "Version 2 of 2") without interrupting audio.
+      const currentVerId = nextQueue[nextIndex]?.version.id;
+      void api
+        .versions(merged.id)
+        .then((versions) => {
+          const cur = get().queue;
+          const byId = new Map(versions.map((v) => [v.id, v]));
+          let changed = false;
+          const updated = cur.map((q) => {
+            if (q.trackId !== merged.id) return q;
+            const match = byId.get(q.version.id) ?? (q.version.id === currentVerId ? merged.currentVersion : null);
+            if (!match) return q;
+            changed = true;
+            return { ...q, version: { ...match, url: q.version.url } };
+          });
+          if (changed) {
+            set({ queue: updated });
+            armNext();
+          }
+        })
+        .catch(() => {});
     },
   };
 });
@@ -339,6 +517,19 @@ export function useFollowPlayback(id: string | null | undefined, onAdvance: (nex
 }
 
 export const useCurrentItem = () => usePlayer((s) => s.queue[s.index]);
+
+void kv.get<boolean>(SHUFFLE_KEY).then((on) => {
+  if (on) usePlayer.setState({ shuffle: true });
+});
+void kv.get<boolean>(FOLLOW_KEY).then((on) => {
+  if (on) usePlayer.setState({ followPlayback: true });
+});
+void kv.get<boolean>(STAY_KEY).then((on) => {
+  if (on) usePlayer.setState({ stayOnTrack: true });
+});
+void kv.get<RepeatMode>(REPEAT_KEY).then((mode) => {
+  if (mode === 'off' || mode === 'one' || mode === 'all') usePlayer.setState({ repeat: mode });
+});
 
 // Restore the volume slider position.
 void kv.get<{ volume: number; muted: boolean }>(VOLUME_KEY).then((v) => {

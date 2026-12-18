@@ -64,18 +64,20 @@ export function IconButton({
   label,
   size = web ? 28 : 40,
   active,
+  hideTitle,
 }: {
   children: ReactNode;
   onPress: () => void;
   label: string;
   size?: number;
   active?: boolean;
+  hideTitle?: boolean;
 }) {
   return (
     <Pressable
       onPress={onPress}
       accessibilityLabel={label}
-      {...(web ? ({ title: label } as object) : null)}
+      {...(web && !hideTitle ? ({ title: label } as object) : null)}
       hitSlop={web ? 2 : 8}
       style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
         { width: size, height: size, alignItems: 'center', justifyContent: 'center', borderRadius: web ? 6 : size / 2 },

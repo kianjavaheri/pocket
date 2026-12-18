@@ -247,6 +247,53 @@ mod windows_titlebar {
   }
 }
 
+/// The macOS menu bar, like Tauri's default but ⌘W closes a tab (the page handles it) instead of
+/// the window, which would quit Pocket.
+#[cfg(target_os = "macos")]
+fn mac_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+  use tauri::menu::{Menu, MenuItem, PredefinedMenuItem as P, Submenu};
+  let name = app.package_info().name.clone();
+  let close_tab = MenuItem::with_id(app, "close_tab", "Close Tab", true, Some("CmdOrCtrl+W"))?;
+  Menu::with_items(
+    app,
+    &[
+      &Submenu::with_items(
+        app,
+        &name,
+        true,
+        &[
+          &P::about(app, None, None)?,
+          &P::separator(app)?,
+          &P::services(app, None)?,
+          &P::separator(app)?,
+          &P::hide(app, None)?,
+          &P::hide_others(app, None)?,
+          &P::show_all(app, None)?,
+          &P::separator(app)?,
+          &P::quit(app, None)?,
+        ],
+      )?,
+      &Submenu::with_items(app, "File", true, &[&close_tab])?,
+      &Submenu::with_items(
+        app,
+        "Edit",
+        true,
+        &[
+          &P::undo(app, None)?,
+          &P::redo(app, None)?,
+          &P::separator(app)?,
+          &P::cut(app, None)?,
+          &P::copy(app, None)?,
+          &P::paste(app, None)?,
+          &P::select_all(app, None)?,
+        ],
+      )?,
+      &Submenu::with_items(app, "View", true, &[&P::fullscreen(app, None)?])?,
+      &Submenu::with_items(app, "Window", true, &[&P::minimize(app, None)?, &P::maximize(app, None)?])?,
+    ],
+  )
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   let builder = tauri::Builder::default()
@@ -255,6 +302,15 @@ pub fn run() {
     .plugin(tauri_plugin_dialog::init())
     .invoke_handler(tauri::generate_handler![toggle_zoom_animated, set_app_icon])
     .manage(ZoomState::default());
+
+  #[cfg(target_os = "macos")]
+  let builder = builder.menu(mac_menu).on_menu_event(|app, event| {
+    if event.id().as_ref() == "close_tab" {
+      if let Some(window) = tauri::Manager::get_webview_window(app, "main") {
+        let _ = window.eval("window.dispatchEvent(new Event('pocket:close-tab'))");
+      }
+    }
+  });
 
   builder
     .setup(|app| {

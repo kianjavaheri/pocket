@@ -2,17 +2,18 @@
 import type { Track } from '@shared/types';
 import { router } from 'expo-router';
 import { Search } from 'lucide-react-native';
-import { useMemo, useState } from 'react';
-import { Platform, ScrollView, View } from 'react-native';
+import { useMemo, useRef, useState } from 'react';
+import { Platform, ScrollView, StyleSheet, type TextInput, View } from 'react-native';
 
 import { api, ApiError } from '@/lib/api';
 import { trackById, useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
-import { ui } from '@/stores/ui';
+import { ui, useUi } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
 import { Cover } from './Cover';
-import { Field, Text, Touchable } from './primitives';
-import { openTrackSheet } from './TrackSheet';
+import { replaceTrackInTabs } from './desktop/tabs';
+import { Button, Field, Text, Touchable } from './primitives';
+import { closeTrackSheetIfOpen, openTrackSheet } from './TrackSheet';
 
 const web = Platform.OS === 'web';
 const report = (e: unknown) => ui.toast(e instanceof ApiError ? e.message : 'Something went wrong.');
@@ -31,7 +32,12 @@ async function setParent(track: Track, parentId: string | null, done: string) {
   try {
     const t = await api.setTrackParent(track.id, parentId);
     if (t) useLibrary.getState().upsertTrack(t);
-    else useLibrary.getState().removeTrack(track.id); // folded into a stem with the same name
+    else {
+      // Folded into a stem with the same name: clear player if it was playing this id.
+      const p = usePlayer.getState();
+      if (p.queue[p.index]?.trackId === track.id) p.stop();
+      useLibrary.getState().removeTrack(track.id);
+    }
     void useLibrary.getState().refresh();
     ui.toast(done);
   } catch (e) {
@@ -42,18 +48,160 @@ async function setParent(track: Track, parentId: string | null, done: string) {
 export const makeOwnSong = (stem: Track) => setParent(stem, null, 'Moved to your library');
 export const fileUnder = (track: Track, song: Track) => setParent(track, song.id, `Filed under ${song.title}`);
 
+/** "It's another version of that song": its versions move into the song and it disappears. */
+export async function mergeAsVersion(track: Track, song: Track, title?: string) {
+  try {
+    const clean = title?.trim();
+    const merged = await api.mergeAsVersion(track.id, song.id, clean && clean !== song.title ? clean : undefined);
+    const lib = useLibrary.getState();
+    // Upsert the merged song and re-point the player BEFORE removing the old track id so the player bar never blanks out.
+    lib.upsertTrack(merged);
+    usePlayer.getState().replaceTrack(track.id, merged);
+    if (web) replaceTrackInTabs(track.id, song.id);
+    lib.removeTrack(track.id);
+    // Wherever it was open, show the song instead.
+    const path = useUi.getState().path;
+    if (path === `/track/${track.id}`) router.replace(`/track/${song.id}`);
+    else if (closeTrackSheetIfOpen(track.id)) openTrackSheet(song.id);
+    void lib.refresh();
+    ui.toast(`Added as a version of ${merged.title}`);
+  } catch (e) {
+    report(e);
+  }
+}
+
+/** Ask which title the combined song container should have (existing, added, or custom), then merge. */
+export function openMergeNamePicker(track: Track, song: Track) {
+  ui.custom({
+    title: 'Name this song',
+    centered: true,
+    width: 400,
+    render: () => (
+      <MergeNamePicker
+        track={track}
+        song={song}
+        onConfirm={(chosenTitle) => {
+          ui.dismiss();
+          void mergeAsVersion(track, song, chosenTitle);
+        }}
+        onCancel={() => ui.dismiss()}
+      />
+    ),
+  });
+}
+
+function MergeNamePicker({
+  track,
+  song,
+  onConfirm,
+  onCancel,
+}: {
+  track: Track;
+  song: Track;
+  onConfirm: (title: string) => void;
+  onCancel: () => void;
+}) {
+  const sameName = track.title.trim().toLowerCase() === song.title.trim().toLowerCase();
+  const [choice, setChoice] = useState<'song' | 'track' | 'custom'>('song');
+  const [custom, setCustom] = useState('');
+  const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+
+  const chosen = choice === 'song' ? song.title : choice === 'track' ? track.title : custom.trim();
+  const submit = () => {
+    if (!chosen) return;
+    onConfirm(chosen);
+  };
+
+  return (
+    <View style={{ gap: 10 }}>
+      <Text variant="caption" style={{ fontSize: web ? 12.5 : 14, lineHeight: web ? 18 : 20 }}>
+        Choose the song’s name. Each version keeps its own file name inside.
+      </Text>
+      <View style={{ gap: 6, marginTop: 2 }}>
+        <NameOption label={song.title} hint="Existing song" active={choice === 'song'} onPress={() => setChoice('song')} />
+        {sameName ? null : <NameOption label={track.title} hint="Added song" active={choice === 'track'} onPress={() => setChoice('track')} />}
+        <Touchable
+          onPress={() => {
+            setChoice('custom');
+            setTimeout(() => inputRef.current?.focus(), 0);
+          }}
+          style={[styles.option, choice === 'custom' && styles.optionOn]}>
+          <View style={styles.optionRow}>
+            <Radio on={choice === 'custom'} />
+            <Text style={styles.optionLabel}>Custom name</Text>
+          </View>
+          <View style={{ paddingLeft: 24, marginTop: 8 }}>
+            <Field
+              ref={inputRef}
+              value={custom}
+              onFocus={() => setChoice('custom')}
+              onChangeText={(v) => {
+                setCustom(v);
+                if (choice !== 'custom') setChoice('custom');
+              }}
+              onSubmitEditing={submit}
+              placeholder="e.g. 2gether"
+              returnKeyType="done"
+              style={{ height: web ? 34 : 42, fontSize: web ? 13 : 15 }}
+            />
+          </View>
+        </Touchable>
+      </View>
+      <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8, marginTop: 6 }}>
+        <Button size={web ? 'sm' : 'md'} title="Cancel" variant="secondary" onPress={onCancel} />
+        <Button size={web ? 'sm' : 'md'} title="Merge versions" onPress={submit} disabled={!chosen} />
+      </View>
+    </View>
+  );
+}
+
+function NameOption({ label, hint, active, onPress }: { label: string; hint: string; active: boolean; onPress: () => void }) {
+  return (
+    <Touchable onPress={onPress} style={[styles.option, active && styles.optionOn]}>
+      <View style={styles.optionRow}>
+        <Radio on={active} />
+        <Text numberOfLines={1} style={[styles.optionLabel, { flex: 1 }]}>
+          {label}
+        </Text>
+        <Text style={{ fontSize: web ? 11 : 12.5, color: colors.textFaint }}>{hint}</Text>
+      </View>
+    </Touchable>
+  );
+}
+
+function Radio({ on }: { on: boolean }) {
+  return (
+    <View style={[styles.radio, on && { borderColor: colors.text }]}>
+      {on ? <View style={styles.radioDot} /> : null}
+    </View>
+  );
+}
+
+export function versionOfSuggestion(track: Track) {
+  const song = track.suggestedParentId ? trackById(track.suggestedParentId) : undefined;
+  if (song) openMergeNamePicker(track, song);
+}
+
 export function confirmSuggestion(track: Track) {
   const song = track.suggestedParentId ? trackById(track.suggestedParentId) : undefined;
   if (song) void fileUnder(track, song);
 }
 export const dismissSuggestion = (track: Track) => setParent(track, null, 'Kept as its own song');
 
-/** Pick the song a track (or stem) belongs to. */
-export function openMoveToSong(track: Track, currentSongId?: string | null) {
+/** Pick the song a track (or stem) belongs to: as a stem, or as another version of it. */
+export function openMoveToSong(track: Track, currentSongId?: string | null, as: 'stem' | 'version' = 'stem') {
   ui.custom({
-    title: track.parentId ? 'Move stem to…' : 'Stem of…',
+    title: as === 'version' ? 'Version of…' : track.parentId ? 'Move stem to…' : 'Stem of…',
     width: 340,
-    render: () => <SongPicker exclude={[track.id, currentSongId ?? '']} onPick={(song) => void fileUnder(track, song)} />,
+    render: () => (
+      <SongPicker
+        exclude={[track.id, as === 'stem' ? (currentSongId ?? '') : '']}
+        onPick={(song) => {
+          if (as === 'version') openMergeNamePicker(track, song);
+          else void fileUnder(track, song);
+        }}
+      />
+    ),
   });
 }
 
@@ -92,3 +240,43 @@ function SongPicker({ exclude, onPick }: { exclude: string[]; onPick: (song: Tra
     </View>
   );
 }
+
+const styles = StyleSheet.create({
+  option: {
+    borderRadius: 9,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    paddingHorizontal: 11,
+    paddingVertical: web ? 9 : 12,
+    backgroundColor: 'transparent',
+  },
+  optionOn: {
+    borderColor: '#45454C',
+    backgroundColor: colors.surfaceHigh,
+  },
+  optionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+  },
+  optionLabel: {
+    fontFamily: fonts.medium,
+    fontSize: web ? 13 : 15,
+    color: colors.text,
+  },
+  radio: {
+    width: 15,
+    height: 15,
+    borderRadius: 8,
+    borderWidth: 1.5,
+    borderColor: colors.textFaint,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  radioDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: colors.text,
+  },
+});

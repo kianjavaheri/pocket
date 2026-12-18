@@ -79,7 +79,8 @@ const ROOT_ALIASES: Record<string, number> = {
  * ("F# minor", "A major"); null if it isn't a key.
  */
 export function parseKey(input: string): string | null {
-	const m = input.trim().replace(/♯/g, "#").replace(/♭/g, "b").match(/^([A-Ga-g])\s*([#b]?)\s*(.*)$/);
+	// "A#/Bb", "C#m/Dbm": both names for the same key; the first one decides.
+	const m = input.trim().replace(/♯/g, "#").replace(/♭/g, "b").replace(/\s*\/.*$/, "").match(/^([A-Ga-g])\s*([#b]?)\s*(.*)$/);
 	if (!m) return null;
 	const root = ROOT_ALIASES[(m[1]!.toUpperCase() + (m[2] === "b" ? "B" : m[2])).toUpperCase()];
 	if (root == null) return null;
@@ -91,12 +92,35 @@ export function parseKey(input: string): string | null {
 	return `${KEY_ROOTS[root]} ${mode}`;
 }
 
-/** "F# minor" → "F#m", "A major" → "A" (compact, how producers write it). */
+/** Black keys go by two names; show both rather than pick one ("A#/Bb"). */
+const SHARP_OF: Record<string, string> = { Db: "C#", Eb: "D#", Gb: "F#", Ab: "G#", Bb: "A#", "C#": "C#", "D#": "D#", "F#": "F#", "G#": "G#", "A#": "A#" };
+const FLAT_OF: Record<string, string> = { "C#": "Db", "D#": "Eb", "F#": "Gb", "G#": "Ab", "A#": "Bb" };
+
+/** "F# minor" → "F#m/Gbm", "Bb major" → "A#/Bb", "A major" → "A" (compact, how producers write it). */
 export function shortKey(key: string | null | undefined): string {
 	if (!key) return "";
-	const [root, mode] = key.split(" ");
-	return mode === "minor" ? `${root}m` : (root ?? "");
+	const [root = "", mode] = key.split(" ");
+	const m = mode === "minor" ? "m" : "";
+	const sharp = SHARP_OF[root];
+	return sharp ? `${sharp}${m}/${FLAT_OF[sharp]}${m}` : `${root}${m}`;
 }
+
+export type NotesStyle = "text" | "list";
+
+/** A bullet list read from notes text: "- " starts a bullet, other lines continue the one above. */
+export function notesToBullets(text: string): string[] {
+	const out: string[] = [];
+	for (const line of text.split("\n")) {
+		const m = line.match(/^\s*[-•*]\s?(.*)$/);
+		if (m) out.push(m[1]!);
+		else if (out.length) out[out.length - 1] += `\n${line}`;
+		else if (line.trim()) out.push(line);
+	}
+	return out.map((b) => b.replace(/\n+$/, ""));
+}
+
+/** The bullets written out as text, one "- " line each. */
+export const bulletsToNotes = (bullets: string[]) => bullets.map((b) => `- ${b}`).join("\n");
 
 export interface Track {
 	id: string;
@@ -111,6 +135,8 @@ export interface Track {
 	coverUrl: string | null;
 	/** Free-form notes for the whole track (not pinned to a time). */
 	notes: string;
+	/** "list": the notes are bullet points, one per "- " line. */
+	notesStyle: NotesStyle;
 	/** Set on stems: the song this is a part of. Stems stay out of the main track list. */
 	parentId: string | null;
 	/** Pocket thinks this may be a stem of that song and is waiting for the owner to say. */
@@ -286,23 +312,94 @@ export const AUDIO_EXTENSIONS = ["wav", "mp3", "m4a", "aac", "flac", "aif", "aif
 // Words DAWs and producers tack onto re-exports: "Song (Master)", "song_final_mix", "Song - bounce 3".
 const RENDER_WORDS = "final|finished|master(ed)?|mix(ed|down)?|bounce|export(ed)?|render(ed)?|rough|demo|edit|new|updated?|alt|copy|wip|draft|ref(erence)?";
 const TRAILERS = [
-	/[\s_-]*\((\d+|copy)\)$/, // "(1)", "(copy)" from Finder/Explorer duplicates
-	/[\s_-]*\[[^\]]*\]$/, // "[master]"
-	/[\s_-]*\(([^)]*)\)$/, // "(Final Mix)" — only stripped if every word is a render word (checked below)
-	/[\s_-]+v(er(sion)?)?[\s_-]*\d+([._]\d+)?$/, // "v2", "ver 3", "version 2.1"
-	/[\s_-]+\d{2,4}[-_.]\d{1,2}[-_.]\d{1,4}$/, // dates: "2026-12-16", "12.16.26"
-	new RegExp(`[\\s_-]+(${RENDER_WORDS})([\\s_-]*\\d+)?$`), // "final", "mix 2", "bounce3"
+	/[\s_-]*\((\d+|copy)\)$/i, // "(1)", "(copy)" from Finder/Explorer duplicates
+	/[\s_-]*\[[^\]]*\]$/i, // "[master]"
+	/[\s_-]*\(([^)]*)\)$/i, // "(Final Mix)" — only stripped if every word is a render word (checked below)
+	/[\s_-]+v(er(sion)?)?[\s_-]*\d+([._]\d+)?$/i, // "v2", "ver 3", "version 2.1"
+	/[\s_-]+\d{2,4}[-_.]\d{1,2}[-_.]\d{1,4}$/i, // dates: "2026-12-16", "12.16.26"
+	new RegExp(`[\\s_-]+(${RENDER_WORDS})([\\s_-]*\\d+)?$`, "i"), // "final", "mix 2", "bounce3"
 	/(?<=[^\s_\d])_\d{1,2}$/, // "song_2": the underscore suffix a re-export to the same folder gets
 ];
 
+// Tempo/key tags producers put in export names: "flies 156BPM C#m", "lum 160bpm Bm or F#m", "sirens A#".
+const BPM_NUM = /^(\d{2,3}(?:\.\d)?)$/;
+const BPM_GLUED = /^(?:(\d{2,3}(?:\.\d)?)bpm|bpm(\d{2,3}))$/i;
+const KEY_TOKEN = /^([a-g])([#b♯♭]?)(m|min|minor|maj|major|mi|ma)?$/i;
+const MODE_WORD = /^(m|min|minor|maj|major)$/i;
+const TAG_JOINERS = new Set(["or", "and", "in", "key", "/", "|", "&"]);
+
+export interface TempoKeyTag {
+	/** The title with the tag removed ("flies"), or the whole title when there's no tag. */
+	base: string;
+	bpm: number | null;
+	/** Stored-form keys ("C# minor"); more than one when the name hedges ("Bm or F#m"). */
+	keys: string[];
+}
+
 /**
- * Normalize a title so re-exports group as versions of one track: "Song v2", "song_final (1)",
- * "Song (Master)", "SONG - mixdown 3", "song_2" and "song 2026-12-16" all map to "song". A number
- * after a space ("Home 2", "track 808") is kept, since that's usually part of the name.
+ * Pull a trailing tempo/key tag off a title. A tag needs a BPM ("156bpm", "156 BPM") or an
+ * unmistakable key ("C#m", "Bb", "F# minor"): a bare "A" or "Em" alone could be part of the name.
  */
-export function titleKey(title: string): string {
-	let t = title.toLowerCase().replace(/\.[a-z0-9]{2,5}$/, "").trim();
-	const words = new RegExp(`^((${RENDER_WORDS}|v?\\d+)[\\s_-]*)+$`);
+export function splitTempoKey(title: string): TempoKeyTag {
+	const none = { base: title, bpm: null, keys: [] };
+	const re = /[a-z0-9#♯♭.]+|[/|&]/gi;
+	const toks: { text: string; start: number }[] = [];
+	for (let m: RegExpExecArray | null; (m = re.exec(title)); ) toks.push({ text: m[0], start: m.index });
+	let bpm: number | null = null;
+	let hasBpm = false;
+	let strongKey = false;
+	const keys: string[] = [];
+	let start = toks.length;
+	for (let i = toks.length - 1; i >= 0; i--) {
+		const t = toks[i]!.text.replace(/\.$/, "");
+		const glued = t.match(BPM_GLUED);
+		if (glued) {
+			hasBpm = true;
+			bpm = Number(glued[1] ?? glued[2]);
+		} else if (/^bpm$/i.test(t) && i > 0 && BPM_NUM.test(toks[i - 1]!.text)) {
+			hasBpm = true;
+			bpm = Number(toks[i - 1]!.text);
+			i--;
+		} else if (MODE_WORD.test(t) && t.length > 1 && i > 0 && KEY_TOKEN.test(toks[i - 1]!.text) && !KEY_TOKEN.exec(toks[i - 1]!.text)![3]) {
+			// "F# minor"
+			const k = parseKey(`${toks[i - 1]!.text} ${t}`);
+			if (!k) break;
+			keys.unshift(k);
+			strongKey = true;
+			i--;
+		} else if (KEY_TOKEN.test(t)) {
+			const k = parseKey(t.replace(/^([a-g])/i, (c) => c.toUpperCase()));
+			if (!k) break;
+			const m = KEY_TOKEN.exec(t)!;
+			if (m[2] || (m[3] && m[3].length > 1)) strongKey = true;
+			keys.unshift(k);
+		} else if (TAG_JOINERS.has(t.toLowerCase())) {
+			// fine inside a tag ("Bm or F#m"); trimmed off the front below
+		} else break;
+		start = i;
+	}
+	while (start < toks.length && TAG_JOINERS.has(toks[start]!.text.toLowerCase())) start++;
+	if (start >= toks.length || start === 0 || !(hasBpm || strongKey)) return none;
+	const base = title.slice(0, toks[start]!.start).replace(/[\s_\-(\[,]+$/, "").trim();
+	if (!base) return none;
+	return { base, bpm: bpm != null && bpm >= 40 && bpm <= 250 ? bpm : null, keys: [...new Set(keys)] };
+}
+
+/** Tempo/key written in an export's file name, ignoring the extension and duplicate trailers ("_2", "(1)"). */
+export function tempoKeyFromFilename(filename: string): { bpm: number | null; keys: string[] } {
+	let t = filename.replace(/\.[a-z0-9]{2,5}$/i, "").trim();
+	for (let i = 0; i < 3; i++) t = t.replace(/[\s_-]*\((\d+|copy)\)$/i, "").replace(/(?<=\S)_\d{1,2}$/, "").trim();
+	const { bpm, keys } = splitTempoKey(t);
+	return { bpm, keys };
+}
+
+/**
+ * Strip version/render/tempo-key trailers ("_5", "v2", "(Final Mix)", "156BPM C#m") while keeping
+ * original casing and spacing: "julien_5.mp3" → "julien", "My Song v2.wav" → "My Song".
+ */
+export function stripTitleTrailers(raw: string): string {
+	let t = raw.replace(/\.[a-z0-9]{2,5}$/i, "").trim();
+	const words = new RegExp(`^((${RENDER_WORDS}|v?\\d+)[\\s_-]*)+$`, "i");
 	for (let guard = 0; guard < 8; guard++) {
 		const before = t;
 		for (const re of TRAILERS) {
@@ -312,12 +409,23 @@ export function titleKey(title: string): string {
 			if (re === TRAILERS[2] && !words.test(m[1]!.trim())) continue;
 			t = t.slice(0, m.index).trim();
 		}
+		// "flies 156bpm c#m" is the same song as "flies" (a parenthesised tag too: "flies (156 bpm)").
+		t = splitTempoKey(t.replace(/[\s_-]*[([]([^)\]]*)[)\]]$/, (all, inner: string) => (splitTempoKey(`x ${inner}`).base === "x" ? "" : all))).base;
 		if (t === before) break;
 	}
-	return t.replace(/[\s_-]+/g, " ").trim();
+	return t || raw.replace(/\.[^.]+$/, "").trim() || raw;
 }
 
-/** Display title from a filename: strip extension only. */
+/**
+ * Normalize a title so re-exports group as versions of one track: "Song v2", "song_final (1)",
+ * "Song (Master)", "SONG - mixdown 3", "song_2", "song 2026-12-16" and "song 140bpm Am" all map to "song". A number
+ * after a space ("Home 2", "track 808") is kept, since that's usually part of the name.
+ */
+export function titleKey(title: string): string {
+	return stripTitleTrailers(title).toLowerCase().replace(/[\s_-]+/g, " ").trim();
+}
+
+/** Display title from a filename: strip extension and version/render trailers ("julien_5.mp3" → "julien"). */
 export function titleFromFilename(filename: string): string {
-	return filename.replace(/\.[^.]+$/, "").trim() || filename;
+	return stripTitleTrailers(filename);
 }

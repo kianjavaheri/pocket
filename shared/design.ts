@@ -14,6 +14,8 @@ export const colors = {
 	accent: "#F2EFE6", // the cream "+" button
 	accentText: "#111111",
 	danger: "#F07A6E",
+	/** A toggle that's switched on (shuffle). */
+	on: "#F5B946",
 } as const;
 
 /** Muted tints for monogram covers and tag dots — readable on the dark background. */

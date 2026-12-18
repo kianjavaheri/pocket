@@ -1,0 +1,153 @@
+// Actions on many songs at once (select mode in the library and collections, desktop and phone).
+import { autoStatus, STATUS_COLORS, type Track, TRACK_STATUSES, type TrackStatus } from '@shared/types';
+import { Check, Minus, Plus, Sparkles } from 'lucide-react-native';
+import { useMemo } from 'react';
+import { Platform, ScrollView, View } from 'react-native';
+
+import { api, ApiError } from '@/lib/api';
+import { useDownloads } from '@/stores/downloads';
+import { findTrack, useLibrary } from '@/stores/library';
+import { usePlayer } from '@/stores/player';
+import { ui } from '@/stores/ui';
+import { colors, tints } from '@/theme';
+import { Text, Touchable } from './primitives';
+
+const web = Platform.OS === 'web';
+const report = (e: unknown) => ui.toast(e instanceof ApiError ? e.message : 'Something went wrong.');
+const songs = (n: number) => `${n} ${n === 1 ? 'song' : 'songs'}`;
+const tracksOf = (ids: string[]) => ids.map((id) => findTrack(useLibrary.getState(), id)).filter((t): t is Track => !!t);
+
+/** Runs a patch on every song, showing the change right away and undoing it per song if the server says no. */
+async function patchAll(ids: string[], patch: (t: Track) => { optimistic: Track; body: Parameters<typeof api.updateTrack>[1] } | null) {
+  const lib = useLibrary.getState();
+  const jobs = tracksOf(ids)
+    .map((t) => ({ t, p: patch(t) }))
+    .filter((j): j is { t: Track; p: NonNullable<ReturnType<typeof patch>> } => !!j.p);
+  for (const j of jobs) lib.upsertTrack(j.p.optimistic);
+  const results = await Promise.allSettled(jobs.map((j) => api.updateTrack(j.t.id, j.p.body)));
+  let failed: unknown;
+  results.forEach((r, i) => {
+    if (r.status === 'fulfilled') lib.upsertTrack(r.value);
+    else {
+      lib.upsertTrack(jobs[i]!.t);
+      failed = r.reason;
+    }
+  });
+  if (failed) report(failed);
+}
+
+export function openBulkStatus(ids: string[]) {
+  const set = (status: TrackStatus | 'auto') =>
+    void patchAll(ids, (t) => ({
+      optimistic: status === 'auto' ? { ...t, status: autoStatus(t.versionCount), statusAuto: true } : { ...t, status, statusAuto: false },
+      body: { status },
+    }));
+  const dot = (c: string) => <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: c, margin: 5 }} />;
+  ui.actions({
+    title: 'Status',
+    subtitle: songs(ids.length),
+    actions: [
+      { label: 'Automatic', icon: <Sparkles size={18} color={colors.textDim} strokeWidth={1.7} />, onPress: () => set('auto') },
+      ...TRACK_STATUSES.map((s, i) => ({ label: s.label, icon: dot(STATUS_COLORS[s.id]), separatorBefore: i === 0, onPress: () => set(s.id) })),
+    ],
+  });
+}
+
+export function openBulkTags(ids: string[]) {
+  ui.custom({ title: `Tags · ${songs(ids.length)}`, render: () => <BulkTagPicker ids={ids} /> });
+}
+
+/** Each tag shows ✓ when every picked song has it, – when some do. Tapping adds it to all (or takes it off all). */
+function BulkTagPicker({ ids }: { ids: string[] }) {
+  const tags = useLibrary((s) => s.tags);
+  const all = useLibrary((s) => s.tracks);
+  const stems = useLibrary((s) => s.stems);
+  const tracks = useMemo(() => ids.map((id) => findTrack({ tracks: all, stems }, id)).filter((t): t is Track => !!t), [ids, all, stems]);
+  const toggle = (tagId: string) => {
+    const all = tracks.every((t) => t.tagIds.includes(tagId));
+    void patchAll(ids, (t) => {
+      const has = t.tagIds.includes(tagId);
+      if (all ? !has : has) return null;
+      const tagIds = all ? t.tagIds.filter((x) => x !== tagId) : [...t.tagIds, tagId];
+      return { optimistic: { ...t, tagIds }, body: { tagIds } };
+    });
+  };
+  const create = async () => {
+    const name = await ui.prompt({ title: 'New tag', placeholder: 'e.g. Jazz, Chill, Needs mix', confirmLabel: 'Create' });
+    if (!name) return;
+    try {
+      const tag = await api.createTag(name, tints[tags.length % tints.length]!);
+      useLibrary.getState().upsertTag(tag);
+      await patchAll(ids, (t) => ({ optimistic: { ...t, tagIds: [...t.tagIds, tag.id] }, body: { tagIds: [...t.tagIds, tag.id] } }));
+    } catch (e) {
+      report(e);
+    }
+  };
+  const ic = { size: web ? 15 : 20, color: colors.text, strokeWidth: 2 };
+  return (
+    <ScrollView style={{ maxHeight: 420 }}>
+      <TagRow label="New tag" icon={<Plus {...ic} strokeWidth={1.6} />} onPress={create} />
+      {tags.map((t) => {
+        const n = tracks.filter((x) => x.tagIds.includes(t.id)).length;
+        return (
+          <TagRow
+            key={t.id}
+            label={t.name}
+            icon={<View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: t.color, margin: 5 }} />}
+            mark={n && n === tracks.length ? <Check {...ic} /> : n ? <Minus {...ic} color={colors.textDim} /> : null}
+            onPress={() => toggle(t.id)}
+          />
+        );
+      })}
+    </ScrollView>
+  );
+}
+
+function TagRow({ label, icon, mark, onPress }: { label: string; icon: React.ReactNode; mark?: React.ReactNode; onPress: () => void }) {
+  return (
+    <Touchable onPress={onPress} haptics style={{ flexDirection: 'row', alignItems: 'center', gap: web ? 9 : 14, paddingVertical: web ? 6 : 12, paddingHorizontal: web ? 4 : 0 }}>
+      <View style={web ? { transform: [{ scale: 0.8 }] } : undefined}>{icon}</View>
+      <Text variant={web ? 'body' : 'label'} style={{ flex: 1 }}>
+        {label}
+      </Text>
+      {mark}
+    </Touchable>
+  );
+}
+
+/** Asks first; resolves true once the songs are gone. */
+export async function bulkDelete(ids: string[]): Promise<boolean> {
+  const n = ids.length;
+  const ok = await ui.confirm({
+    title: `Delete ${songs(n)}?`,
+    message: `This removes ${n === 1 ? 'it' : 'them'}, with every version, from every device. This can't be undone.`,
+    confirmLabel: 'Delete',
+    destructive: true,
+  });
+  if (!ok) return false;
+  const results = await Promise.allSettled(ids.map((id) => api.deleteTrack(id)));
+  const player = usePlayer.getState();
+  let failed: unknown;
+  results.forEach((r, i) => {
+    const id = ids[i]!;
+    if (r.status === 'rejected') return void (failed = r.reason);
+    if (player.queue[player.index]?.trackId === id) player.stop();
+    useLibrary.getState().removeTrack(id);
+  });
+  useDownloads.getState().sync();
+  if (failed) report(failed);
+  else ui.toast(`Deleted ${songs(n)}`);
+  return true;
+}
+
+/** Phone only: keep them all on the device, or (if they already are) let them go back to streaming. */
+export function bulkDownload(ids: string[]) {
+  const dl = useDownloads.getState();
+  const tracks = tracksOf(ids);
+  const allOffline = tracks.every((t) => dl.modeFor(t) === 'offline');
+  for (const t of tracks) dl.setMode(t.id, allOffline ? 'cloud' : 'offline');
+  ui.toast(allOffline ? `Removed ${songs(tracks.length)} from this device` : `Downloading ${songs(tracks.length)}`);
+}
+
+/** With shuffle on this starts anywhere in the picked songs, like Play on a list. */
+export const bulkPlay = (ids: string[]) => void usePlayer.getState().playTracks(ids);

@@ -1,4 +1,4 @@
-// "Might be stems": uploads that might be stems of an existing song, waiting for a yes or no.
+// "Unsorted": uploads that might belong to an existing song (a stem or another version), waiting for an answer.
 import type { Track } from '@shared/types';
 import { router } from 'expo-router';
 import { Layers } from 'lucide-react-native';
@@ -7,8 +7,8 @@ import { Platform, StyleSheet, View } from 'react-native';
 import { trackById, useStemSuggestions } from '@/stores/library';
 import { colors, fonts } from '@/theme';
 import { Cover } from './Cover';
-import { Text, Touchable } from './primitives';
-import { confirmSuggestion, dismissSuggestion } from './stems';
+import { Button, Text, Touchable } from './primitives';
+import { confirmSuggestion, dismissSuggestion, versionOfSuggestion } from './stems';
 
 const web = Platform.OS === 'web';
 
@@ -17,12 +17,12 @@ export function StemReviewBanner() {
   const waiting = useStemSuggestions();
   if (!waiting.length) return null;
   return (
-    <Touchable onPress={() => router.push('/review')} style={styles.banner} accessibilityLabel="Review possible stems">
+    <Touchable onPress={() => router.push('/review')} style={styles.banner} accessibilityLabel="Sort uploads">
       <Layers size={web ? 14 : 17} color={colors.textDim} strokeWidth={1.8} />
       <Text style={{ flex: 1, fontSize: web ? 12.5 : 14, color: colors.text }}>
-        {waiting.length === 1 ? '1 upload might be a stem' : `${waiting.length} uploads might be stems`}
+        {waiting.length === 1 ? '1 upload to sort' : `${waiting.length} uploads to sort`}
       </Text>
-      <Text style={{ fontFamily: fonts.medium, fontSize: web ? 12.5 : 14, color: colors.textDim }}>Review</Text>
+      <Text style={{ fontFamily: fonts.medium, fontSize: web ? 12.5 : 14, color: colors.textDim }}>Sort</Text>
     </Touchable>
   );
 }
@@ -40,7 +40,7 @@ export function StemReviewList() {
   return (
     <View>
       <Text variant="caption" style={{ lineHeight: 19, marginBottom: 14 }}>
-        These start with a song’s name. File them under it as stems, or keep them as their own songs.
+        These start with a song’s name. File each one under that song as a stem or another version, or keep it as its own song.
       </Text>
       {waiting.map((t) => (
         <SuggestionRow key={t.id} track={t} />
@@ -57,23 +57,37 @@ export function StemReviewList() {
 function SuggestionRow({ track }: { track: Track }) {
   const song = track.suggestedParentId ? trackById(track.suggestedParentId) : undefined;
   if (!song) return null;
+  const buttons = (
+    <View style={styles.buttons}>
+      <Choice label="Own song" onPress={() => void dismissSuggestion(track)} a11y={`Keep ${track.title} as its own song`} />
+      <Choice label="Version" onPress={() => versionOfSuggestion(track)} a11y={`Add ${track.title} as a version of ${song.title}`} />
+      <Choice label="Stem" primary onPress={() => confirmSuggestion(track)} a11y={`File ${track.title} as a stem of ${song.title}`} />
+    </View>
+  );
   return (
     <View style={styles.row}>
-      <Cover title={track.title} url={track.coverUrl} size={web ? 32 : 42} radius={6} />
-      <View style={{ flex: 1, minWidth: 0 }}>
-        <Text numberOfLines={1} style={{ fontFamily: fonts.semibold, fontSize: web ? 13 : 15, color: colors.text }}>
-          {track.title}
-        </Text>
-        <Text numberOfLines={1} variant="caption" style={{ fontSize: web ? 11.5 : 13 }}>
-          Stem of {song.title}?
-        </Text>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: web ? 1 : undefined }}>
+        <Cover title={track.title} url={track.coverUrl} size={web ? 32 : 42} radius={6} />
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text numberOfLines={1} style={{ fontFamily: fonts.semibold, fontSize: web ? 13 : 15, color: colors.text }}>
+            {track.title}
+          </Text>
+          <Text numberOfLines={1} variant="caption" style={{ fontSize: web ? 11.5 : 13 }}>
+            Part of {song.title}?
+          </Text>
+        </View>
+        {web ? buttons : null}
       </View>
-      <Touchable onPress={() => void dismissSuggestion(track)} style={[styles.btn, { backgroundColor: colors.surface }]} accessibilityLabel={`Keep ${track.title} as its own song`}>
-        <Text style={[styles.btnText, { color: colors.text }]}>Own song</Text>
-      </Touchable>
-      <Touchable onPress={() => confirmSuggestion(track)} style={[styles.btn, { backgroundColor: colors.accent }]} accessibilityLabel={`File ${track.title} under ${song.title}`}>
-        <Text style={[styles.btnText, { color: colors.accentText }]}>Stem</Text>
-      </Touchable>
+      {/* Three buttons don't fit beside the title on a phone. */}
+      {web ? null : <View style={{ paddingLeft: 52, marginTop: 8 }}>{buttons}</View>}
+    </View>
+  );
+}
+
+function Choice({ label, primary, onPress, a11y }: { label: string; primary?: boolean; onPress: () => void; a11y: string }) {
+  return (
+    <View accessibilityLabel={a11y}>
+      <Button title={label} size="sm" variant={primary ? 'primary' : 'secondary'} onPress={onPress} />
     </View>
   );
 }
@@ -90,7 +104,6 @@ const styles = StyleSheet.create({
     marginBottom: 8,
     marginTop: 2,
   },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: web ? 6 : 8 },
-  btn: { height: web ? 26 : 32, paddingHorizontal: web ? 10 : 12, borderRadius: web ? 13 : 16, alignItems: 'center', justifyContent: 'center' },
-  btnText: { fontFamily: fonts.semibold, fontSize: web ? 12 : 13.5 },
+  row: { paddingVertical: web ? 6 : 10 },
+  buttons: { flexDirection: 'row', gap: web ? 6 : 8 },
 });

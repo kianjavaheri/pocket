@@ -1,10 +1,10 @@
 import type { Context } from "hono";
-import { AUDIO_EXTENSIONS, autoStatus, titleFromFilename, titleKey } from "../../../shared/types.ts";
+import { AUDIO_EXTENSIONS, autoStatus, stripTitleTrailers, titleFromFilename, titleKey } from "../../../shared/types.ts";
 import type { CompleteUploadResponse, CreateUploadResponse, UploadCheckResponse } from "../../../shared/types.ts";
 import { type AppEnv, createRouter, fail, newId, now, originOf } from "../context.ts";
 import { randomToken } from "../lib/crypto.ts";
 import { type TrackRow, type VersionRow, deleteObjects, loadLibrary, loadTracks, toVersion } from "../lib/library.ts";
-import { fileAsStem, makeOwnSong, regroup } from "../lib/stems.ts";
+import { fileAsStem, makeOwnSong, mergeAsVersion, regroup, titleTempoKey } from "../lib/stems.ts";
 import { body, z } from "../lib/validate.ts";
 
 // R2 multipart: every part except the last must be the same size (min 5 MiB).
@@ -146,8 +146,25 @@ uploads.post("/", async (c) => {
 		track = await DB.prepare("SELECT * FROM tracks WHERE user_id = ? AND parent_id IS NULL AND title_key IN (?, ?) ORDER BY updated_at DESC LIMIT 1")
 			.bind(userId, key, legacyTitleKey(title))
 			.first<TrackRow>();
-		// Move matched rows onto the current normalization so later re-exports match directly.
-		if (track && track.title_key !== key) await DB.prepare("UPDATE tracks SET title_key = ? WHERE id = ?").bind(key, track.id).run();
+		// Move matched rows onto the current normalization and strip leftover version trailers ("julien_5" → "julien").
+		if (track) {
+			const cleanTitle = stripTitleTrailers(track.title);
+			if (track.title_key !== key || cleanTitle !== track.title) {
+				await DB.prepare("UPDATE tracks SET title = ?, title_key = ? WHERE id = ?").bind(cleanTitle, key, track.id).run();
+				track.title = cleanTitle;
+				track.title_key = key;
+			}
+		} else {
+			// A renamed container ("2gether" holding "instru" and "instru vocals") still catches new
+			// exports named like any of its versions. Its own name stays as the owner set it.
+			const { results } = await DB.prepare(
+				"SELECT v.track_id, v.filename FROM track_versions v JOIN tracks t ON t.id = v.track_id WHERE t.user_id = ? AND t.parent_id IS NULL ORDER BY v.created_at DESC",
+			)
+				.bind(userId)
+				.all<{ track_id: string; filename: string }>();
+			const hit = results.find((v) => titleKey(titleFromFilename(v.filename)) === key);
+			if (hit) track = await DB.prepare("SELECT * FROM tracks WHERE id = ?").bind(hit.track_id).first<TrackRow>();
+		}
 	}
 	const isNewTrack = !track;
 	if (!track) {
@@ -258,7 +275,8 @@ uploads.post("/:versionId/complete", async (c) => {
 					.first<VersionRow>()
 			: null;
 	if (same) {
-		await DB.prepare("DELETE FROM track_versions WHERE id = ?").bind(v.id).run();
+		// The name may still add something: "flies 156BPM C#m.wav" re-saved from the same render.
+		await DB.batch([...titleTempoKey(DB, { ...same, filename: v.filename }), DB.prepare("DELETE FROM track_versions WHERE id = ?").bind(v.id)]);
 		c.executionCtx.waitUntil(deleteObjects(c.env.BUCKET, [v.r2_key]));
 		return c.json({ ...(await trackJson(c, v.track_id)), duplicateOfVersion: same.version_number } satisfies CompleteUploadResponse);
 	}
@@ -290,6 +308,8 @@ uploads.post("/:versionId/complete", async (c) => {
 		);
 	}
 	if (input.analysis) stmts.push(analysisUpdate(DB, v.id, input.analysis));
+	// Tempo/key in the file name beat detection (and a value carried over from the last version).
+	stmts.push(...titleTempoKey(DB, { ...v, bpm_manual: 0, key_manual: 0 }));
 	await DB.batch(stmts);
 	await refreshStatus(DB, v.track_id, slot == null);
 	// A new song may be a stem of an existing one (or existing tracks may be stems of it).
@@ -340,12 +360,26 @@ tracks.patch("/:id", async (c) => {
 			title: z.string().trim().min(1).max(200).optional(),
 			tagIds: z.array(z.string()).max(50).optional(),
 			notes: z.string().max(20000).optional(),
+			notesStyle: z.enum(["text", "list"]).optional(),
 			/** A status, or "auto" to hand it back to Pocket. */
 			status: z.enum(["idea", "wip", "mixing", "refining", "done", "auto"]).optional(),
 			/** File under a song as a stem, or null: "this is its own song" (also dismisses a suggestion). */
 			parentId: z.string().nullable().optional(),
+			/** Fold this track into another song as one of its versions. Answers with that song. */
+			versionOf: z.string().optional(),
 		}),
 	);
+	if (input.versionOf) {
+		const ok = await mergeAsVersion(c.env, c.get("userId"), t.id, input.versionOf, (p) => c.executionCtx.waitUntil(p));
+		if (!ok) fail(400, "bad_target", "Can't merge into that song.");
+		if (input.title !== undefined) {
+			await c.env.DB.prepare("UPDATE tracks SET title = ?, title_key = ?, updated_at = ? WHERE id = ?")
+				.bind(input.title, titleKey(input.title), now(), input.versionOf)
+				.run();
+		}
+		await refreshStatus(c.env.DB, input.versionOf, false);
+		return c.json(await trackJson(c, input.versionOf));
+	}
 	if (input.parentId !== undefined) {
 		const waitUntil = (p: Promise<unknown>) => c.executionCtx.waitUntil(p);
 		const ok = input.parentId ? await fileAsStem(c.env, c.get("userId"), t.id, input.parentId, waitUntil) : await makeOwnSong(c.env, c.get("userId"), t.id);
@@ -362,6 +396,7 @@ tracks.patch("/:id", async (c) => {
 		stmts.push(DB.prepare("UPDATE tracks SET status_auto = 1 WHERE id = ?").bind(t.id));
 	}
 	if (input.notes !== undefined) stmts.push(DB.prepare("UPDATE tracks SET notes = ? WHERE id = ?").bind(input.notes, t.id));
+	if (input.notesStyle) stmts.push(DB.prepare("UPDATE tracks SET notes_style = ? WHERE id = ?").bind(input.notesStyle, t.id));
 	if (input.title !== undefined) {
 		stmts.push(DB.prepare("UPDATE tracks SET title = ?, title_key = ? WHERE id = ?").bind(input.title, titleKey(input.title), t.id));
 	}

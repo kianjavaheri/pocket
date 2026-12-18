@@ -6,6 +6,7 @@ import {
   ImageIcon,
   ArrowUpRight,
   FolderInput,
+  GitMerge,
   Layers,
   Link2,
   SquareArrowOutUpRight,
@@ -74,7 +75,10 @@ export function openTrackActions(track: Track, opts: { withPlay?: boolean; extra
     { label: 'Rename', icon: <Pencil {...ic} />, onPress: () => renameTrack(track), separatorBefore: true },
     { label: track.coverUrl ? 'Change cover' : 'Add cover', icon: <ImageIcon {...ic} />, onPress: () => changeCover(track) },
     ...(!track.parentId && !useLibrary.getState().stems.some((x) => x.parentId === track.id)
-      ? [{ label: 'File as a stem of…', icon: <Layers {...ic} />, onPress: () => openMoveToSong(track) }]
+      ? [
+          { label: 'File as a stem of…', icon: <Layers {...ic} />, onPress: () => openMoveToSong(track) },
+          { label: 'Version of another song…', icon: <GitMerge {...ic} />, onPress: () => openMoveToSong(track, null, 'version') },
+        ]
       : []),
     { label: 'Delete', icon: <Trash2 {...icDanger} />, destructive: true, onPress: () => deleteTrack(track), separatorBefore: true },
   );
@@ -99,14 +103,21 @@ export async function uploadNewVersion(track: Track) {
   useUploads.getState().enqueue(sources, { trackId: track.id });
 }
 
-async function renameTrack(track: Track) {
-  const title = await ui.prompt({ title: 'Rename track', initial: track.title, confirmLabel: 'Save' });
+export async function saveTrackTitle(track: Track, next: string) {
+  const title = next.trim();
   if (!title || title === track.title) return;
+  useLibrary.getState().upsertTrack({ ...track, title });
   try {
     useLibrary.getState().upsertTrack(await api.updateTrack(track.id, { title }));
   } catch (e) {
+    useLibrary.getState().upsertTrack(track);
     report(e);
   }
+}
+
+export async function renameTrack(track: Track) {
+  const title = await ui.prompt({ title: 'Rename track', initial: track.title, confirmLabel: 'Save' });
+  if (title) await saveTrackTitle(track, title);
 }
 
 async function changeCover(track: Track) {

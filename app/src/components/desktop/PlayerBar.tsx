@@ -1,12 +1,15 @@
 import { router } from 'expo-router';
-import { Pause, Play, SkipBack, SkipForward, Volume, Volume1, Volume2, VolumeX } from 'lucide-react-native';
+import { Eye, Pause, Pin, Play, Repeat, Repeat1, SkipBack, SkipForward, Volume, Volume1, Volume2, VolumeX } from 'lucide-react-native';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import { useCurrentTrack, usePlayer } from '@/stores/player';
 import { colors, fonts, formatDuration } from '@/theme';
 import { Cover } from '../Cover';
 import { IconButton, Text, Touchable } from '../primitives';
+import { ShuffleButton } from '../ShuffleButton';
+import { Tooltip } from '../Tooltip';
 import { Slider } from './Slider';
+import { followTrackInActiveTab } from './tabs';
 
 export const PLAYER_BAR_HEIGHT = 72;
 
@@ -20,20 +23,49 @@ export function PlayerBar({ compact }: { compact?: boolean }) {
   const volume = usePlayer((s) => s.volume);
   const muted = usePlayer((s) => s.muted);
   const canPrev = usePlayer((s) => s.queue.length > 0);
-  const canNext = usePlayer((s) => s.index < s.queue.length - 1);
+  const canNext = usePlayer((s) => s.upNext != null);
   const versionNumber = usePlayer((s) => s.queue[s.index]?.version.versionNumber);
+  const followPlayback = usePlayer((s) => s.followPlayback);
+  const stayOnTrack = usePlayer((s) => s.stayOnTrack);
+  const repeat = usePlayer((s) => s.repeat);
   const p = usePlayer.getState();
   const has = !!track;
 
   const VolIcon = muted || volume === 0 ? VolumeX : volume < 0.34 ? Volume : volume < 0.67 ? Volume1 : Volume2;
 
+  const toggleFollow = () => {
+    const turningOn = !usePlayer.getState().followPlayback;
+    p.toggleFollowPlayback();
+    // Turning follow on while viewing another track jumps that tab straight to the playing song.
+    if (turningOn) {
+      const cur = usePlayer.getState();
+      const playingId = cur.queue[cur.index]?.trackId;
+      if (playingId) followTrackInActiveTab(playingId);
+    }
+  };
+
+  const repeatLabel =
+    repeat === 'off'
+      ? 'Loop off'
+      : repeat === 'one' || stayOnTrack
+        ? 'Loop current song'
+        : 'Loop collection';
+  const repeatTip =
+    repeat === 'off'
+      ? 'Loop: off'
+      : repeat === 'one'
+        ? 'Loop: current song'
+        : stayOnTrack
+          ? 'Loop: current song (stay on song)'
+          : 'Loop: collection';
+
   return (
     <View style={styles.bar}>
-      <View style={[styles.side, compact && { width: undefined, flex: 1 }]}>
+      <View style={[styles.side, compact && { flex: 1, maxWidth: undefined }]}>
         {track ? (
           <Touchable onPress={() => router.push(`/track/${track.id}`)} style={styles.now}>
             <Cover title={track.title} url={track.coverUrl} size={42} radius={6} />
-            <View style={{ flex: 1, minWidth: 0 }}>
+            <View style={{ flexShrink: 1, minWidth: 0 }}>
               <Text numberOfLines={1} style={{ fontFamily: fonts.semibold, fontSize: 13, color: colors.text }}>
                 {track.title}
               </Text>
@@ -43,10 +75,36 @@ export function PlayerBar({ compact }: { compact?: boolean }) {
             </View>
           </Touchable>
         ) : null}
+        {compact ? null : (
+          <View style={styles.modeButtons}>
+            <ModeButton
+              label={followPlayback ? 'Follow playing song: on' : 'Follow playing song: off'}
+              tooltip={followPlayback ? 'Follow playing song: on — updates track tab' : 'Follow playing song: off'}
+              active={followPlayback}
+              onPress={toggleFollow}>
+              <Eye size={15} color={followPlayback ? colors.on : colors.textDim} strokeWidth={followPlayback ? 2.1 : 1.8} />
+            </ModeButton>
+            <ModeButton
+              label={stayOnTrack ? 'Stay on current song' : 'Play next in list'}
+              tooltip={stayOnTrack ? 'Stay on current song — stops after this track' : 'Play next in list — continues through queue'}
+              active={stayOnTrack}
+              onPress={p.toggleStayOnTrack}>
+              <Pin size={14} color={stayOnTrack ? colors.on : colors.textDim} strokeWidth={stayOnTrack ? 2.1 : 1.8} />
+            </ModeButton>
+            <ModeButton label={repeatLabel} tooltip={repeatTip} active={repeat !== 'off'} onPress={p.cycleRepeat}>
+              {repeat === 'one' ? (
+                <Repeat1 size={15} color={colors.on} strokeWidth={2.1} />
+              ) : (
+                <Repeat size={15} color={repeat === 'all' ? colors.on : colors.textDim} strokeWidth={repeat === 'all' ? 2.1 : 1.8} />
+              )}
+            </ModeButton>
+          </View>
+        )}
       </View>
 
       <View style={[styles.center, compact && { flex: 0, width: 140 }]}>
         <View style={styles.controls}>
+          <ShuffleButton size={30} iconSize={15} />
           <IconButton label="Previous" onPress={p.previous} size={30}>
             <SkipBack size={16} color={canPrev ? colors.text : colors.textFaint} fill={canPrev ? colors.text : colors.textFaint} />
           </IconButton>
@@ -62,6 +120,8 @@ export function PlayerBar({ compact }: { compact?: boolean }) {
           <IconButton label="Next" onPress={p.next} size={30}>
             <SkipForward size={16} color={canNext ? colors.text : colors.textFaint} fill={canNext ? colors.text : colors.textFaint} />
           </IconButton>
+          {/* Balances shuffle so play stays centred. */}
+          <View style={{ width: 30 }} />
         </View>
         {compact ? null : (
           <View style={styles.scrub}>
@@ -72,7 +132,7 @@ export function PlayerBar({ compact }: { compact?: boolean }) {
         )}
       </View>
 
-      <View style={[styles.side, { justifyContent: 'flex-end' }, compact && { width: 120 }]}>
+      <View style={[styles.side, { justifyContent: 'flex-end' }, compact && { flex: 0, width: 120 }]}>
         <IconButton label={muted ? 'Unmute' : 'Mute'} onPress={p.toggleMute} size={28}>
           <VolIcon size={16} color={colors.textDim} strokeWidth={1.8} />
         </IconButton>
@@ -81,6 +141,18 @@ export function PlayerBar({ compact }: { compact?: boolean }) {
         </View>
       </View>
     </View>
+  );
+}
+
+/** Live-bar toggle button matching ShuffleButton's active dot indicator and delayed hover tooltip. */
+function ModeButton({ label, tooltip, active, onPress, children }: { label: string; tooltip: string; active: boolean; onPress: () => void; children: React.ReactNode }) {
+  return (
+    <Tooltip text={tooltip}>
+      <IconButton label={label} size={30} hideTitle onPress={onPress}>
+        {children}
+        {active ? <View pointerEvents="none" style={styles.activeDot} /> : null}
+      </IconButton>
+    </Tooltip>
   );
 }
 
@@ -95,9 +167,11 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.border,
   },
-  side: { width: 260, flexDirection: 'row', alignItems: 'center', gap: 6 },
-  now: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, minWidth: 0, paddingRight: 8 },
-  center: { flex: 1, alignItems: 'center', gap: 4, maxWidth: 620, marginHorizontal: 'auto' },
+  side: { flex: 1, minWidth: 0, maxWidth: 360, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  now: { flexDirection: 'row', alignItems: 'center', gap: 10, flexShrink: 1, minWidth: 0, paddingRight: 4 },
+  modeButtons: { flexDirection: 'row', alignItems: 'center', gap: 2, flexShrink: 0 },
+  activeDot: { position: 'absolute', bottom: 1, width: 4, height: 4, borderRadius: 2, backgroundColor: colors.on },
+  center: { flex: 1.4, alignItems: 'center', gap: 4, maxWidth: 560, marginHorizontal: 'auto' },
   controls: { flexDirection: 'row', alignItems: 'center', gap: 14 },
   play: { width: 30, height: 30, borderRadius: 15, backgroundColor: colors.text, alignItems: 'center', justifyContent: 'center' },
   scrub: { flexDirection: 'row', alignItems: 'center', gap: 10, alignSelf: 'stretch' },

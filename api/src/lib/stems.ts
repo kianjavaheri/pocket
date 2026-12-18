@@ -1,5 +1,5 @@
 import { StemMatcher } from "../../../shared/stems.ts";
-import { titleKey } from "../../../shared/types.ts";
+import { stripTitleTrailers, tempoKeyFromFilename, titleKey } from "../../../shared/types.ts";
 import { deleteObjects } from "./library.ts";
 
 type Row = {
@@ -46,6 +46,10 @@ export async function mergeTracks(DB: D1Database, bucket: R2Bucket, target: Row,
 			DB.prepare("DELETE FROM tracks WHERE id = ?").bind(s.id),
 		);
 	}
+	await DB.batch(stmts);
+	stmts.length = 0;
+	// The same render saved under two names ("flies" and "flies 156BPM C#m") is one version, not two.
+	await dropDuplicateVersions(DB, target.id, waitUntil, bucket);
 	stmts.push(
 		DB.prepare(
 			`UPDATE track_versions SET version_number = (
@@ -64,6 +68,67 @@ export async function mergeTracks(DB: D1Database, bucket: R2Bucket, target: Row,
 	if (manual) stmts.push(DB.prepare("UPDATE tracks SET status = ?, status_auto = 0 WHERE id = ?").bind(manual, target.id));
 	await DB.batch(stmts);
 	if (orphanCovers.length) waitUntil(deleteObjects(bucket, orphanCovers));
+}
+
+/**
+ * Delete versions of a track whose audio is identical to an earlier version (same size and waveform),
+ * keeping the earlier one. Tempo/key someone pinned on the dropped copy moves to the kept one.
+ */
+async function dropDuplicateVersions(DB: D1Database, trackId: string, waitUntil: (p: Promise<unknown>) => void, bucket: R2Bucket) {
+	const dups = (
+		await DB.prepare(
+			`SELECT d.id, d.r2_key, d.bpm, d.bpm_manual, d.musical_key, d.key_manual,
+			   (SELECT k.id FROM track_versions k WHERE k.track_id = d.track_id AND k.id != d.id AND k.status = 'ready'
+			      AND k.size_bytes = d.size_bytes AND k.peaks = d.peaks
+			      AND (k.lufs IS NULL OR d.lufs IS NULL OR ABS(k.lufs - d.lufs) < 0.005)
+			      AND (k.created_at < d.created_at OR (k.created_at = d.created_at AND k.id < d.id))
+			    ORDER BY k.created_at, k.id LIMIT 1) AS keep_id
+			 FROM track_versions d WHERE d.track_id = ? AND d.status = 'ready' AND d.peaks IS NOT NULL`,
+		)
+			.bind(trackId)
+			.all<{ id: string; r2_key: string; bpm: number | null; bpm_manual: number; musical_key: string | null; key_manual: number; keep_id: string | null }>()
+	).results.filter((d) => d.keep_id);
+	if (!dups.length) return;
+	const dropped = new Set(dups.map((d) => d.id));
+	const stmts: D1PreparedStatement[] = [];
+	for (const d of dups) {
+		// Chains (a = b = c) all land on the earliest copy.
+		let keep = d.keep_id!;
+		for (let guard = 0; dropped.has(keep) && guard < 50; guard++) keep = dups.find((x) => x.id === keep)!.keep_id!;
+		if (d.bpm_manual) stmts.push(DB.prepare("UPDATE track_versions SET bpm = ?, bpm_manual = 1 WHERE id = ? AND bpm_manual = 0").bind(d.bpm, keep));
+		if (d.key_manual) stmts.push(DB.prepare("UPDATE track_versions SET musical_key = ?, key_manual = 1 WHERE id = ? AND key_manual = 0").bind(d.musical_key, keep));
+		stmts.push(
+			DB.prepare("UPDATE notes SET version_id = ?1 WHERE version_id = ?2").bind(keep, d.id),
+			DB.prepare("UPDATE notes SET done_version_id = ?1 WHERE done_version_id = ?2").bind(keep, d.id),
+			DB.prepare("DELETE FROM track_versions WHERE id = ?").bind(d.id),
+		);
+	}
+	await DB.batch(stmts);
+	waitUntil(deleteObjects(bucket, dups.map((d) => d.r2_key)));
+}
+
+/**
+ * Pin the tempo/key an export's name states ("flies 156BPM C#m.wav"), like a value typed in by hand.
+ * A hedged key ("Bm or F#m") is left to detection. Values the owner typed win.
+ */
+export function titleTempoKey(DB: D1Database, v: { id: string; filename: string; bpm_manual: number; key_manual: number }): D1PreparedStatement[] {
+	const { bpm, keys } = tempoKeyFromFilename(v.filename);
+	const stmts: D1PreparedStatement[] = [];
+	if (bpm != null && !v.bpm_manual) stmts.push(DB.prepare("UPDATE track_versions SET bpm = ?, bpm_manual = 1 WHERE id = ?").bind(bpm, v.id));
+	if (keys.length === 1 && !v.key_manual) stmts.push(DB.prepare("UPDATE track_versions SET musical_key = ?, key_manual = 1 WHERE id = ?").bind(keys[0], v.id));
+	return stmts;
+}
+
+/** Owner says `track` is another version of `songId`: fold it in (identical audio collapses). */
+export async function mergeAsVersion(env: Env, userId: string, trackId: string, songId: string, waitUntil: (p: Promise<unknown>) => void) {
+	const { DB } = env;
+	const [track, song] = await Promise.all([
+		DB.prepare("SELECT * FROM tracks WHERE id = ? AND user_id = ?").bind(trackId, userId).first<Row>(),
+		DB.prepare("SELECT * FROM tracks WHERE id = ? AND user_id = ?").bind(songId, userId).first<Row>(),
+	]);
+	if (!track || !song || track.id === song.id || song.parent_id === track.id) return false;
+	await mergeTracks(DB, env.BUCKET, song, [track], waitUntil);
+	return true;
 }
 
 export interface RegroupResult {
@@ -97,6 +162,17 @@ export async function regroup(
 	let rows = await load();
 
 	if (opts.mergeDuplicates) {
+		const versions = (
+			await DB.prepare(
+				`SELECT v.id, v.filename, v.bpm_manual, v.key_manual FROM track_versions v JOIN tracks t ON t.id = v.track_id
+				 WHERE t.user_id = ? AND v.status = 'ready'`,
+			)
+				.bind(userId)
+				.all<{ id: string; filename: string; bpm_manual: number; key_manual: number }>()
+		).results;
+		const pins = versions.flatMap((v) => titleTempoKey(DB, v));
+		for (let i = 0; i < pins.length; i += 50) await DB.batch(pins.slice(i, i + 50));
+
 		const groups = new Map<string, Row[]>();
 		for (const r of rows) {
 			if (r.parent_id || r.stem_lock) continue;
@@ -105,17 +181,23 @@ export async function regroup(
 		}
 		for (const [k, g] of groups) {
 			if (g.length < 2) {
-				if (g[0] && g[0].title_key !== k) await DB.prepare("UPDATE tracks SET title_key = ? WHERE id = ?").bind(k, g[0].id).run();
+				const row = g[0];
+				if (row) {
+					const clean = stripTitleTrailers(row.title);
+					if (row.title_key !== k || clean !== row.title) {
+						await DB.prepare("UPDATE tracks SET title = ?, title_key = ? WHERE id = ?").bind(clean, k, row.id).run();
+					}
+				}
 				continue;
 			}
 			// Keep the oldest row (its notes/links), titled with the cleanest name in the group.
 			const [target, ...rest] = g;
-			const clean = g.find((r) => r.title.toLowerCase().replace(/[\s_-]+/g, " ").trim() === k)?.title ?? target!.title;
+			const clean = stripTitleTrailers(g.find((r) => r.title.toLowerCase().replace(/[\s_-]+/g, " ").trim() === k)?.title ?? target!.title);
 			await DB.prepare("UPDATE tracks SET title = ?, title_key = ? WHERE id = ?").bind(clean, k, target!.id).run();
 			await mergeTracks(DB, env.BUCKET, target!, rest, opts.waitUntil);
 			result.merged += rest.length;
 		}
-		if (result.merged) rows = await load();
+		rows = await load(); // merged rows and refreshed title keys
 	}
 
 	const hasStems = new Set(rows.filter((r) => r.parent_id).map((r) => r.parent_id!));
@@ -132,7 +214,11 @@ export async function regroup(
 
 	for (const r of candidates) {
 		const m = matcher.match(r.title, r.id);
-		if (!m) continue;
+		if (!m) {
+			// Rules changed (e.g. "flies 140bpm" is now flies itself, not a maybe-stem): drop the question.
+			if (r.suggested_parent_id) await DB.prepare("UPDATE tracks SET suggested_parent_id = NULL WHERE id = ?").bind(r.id).run();
+			continue;
+		}
 		if (!m.sure) {
 			if (r.suggested_parent_id !== m.songId) {
 				await DB.prepare("UPDATE tracks SET suggested_parent_id = ? WHERE id = ?").bind(m.songId, r.id).run();

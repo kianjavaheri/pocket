@@ -1,7 +1,17 @@
 import { useLocalSearchParams } from 'expo-router';
 import { ArrowDown, ArrowUp, ListMinus, MoreHorizontal, Plus } from 'lucide-react-native';
 
-import { CollectionCover, moveInCollection, openAddSongs, openCollectionActions, removeFromCollection, songCount, useCollection, useCollectionTracks } from '@/components/collections';
+import {
+  CollectionCover,
+  moveInCollection,
+  openAddSongs,
+  openCollectionActions,
+  removeFromCollection,
+  removeTracksFromCollection,
+  songCount,
+  useCollection,
+  useCollectionTracks,
+} from '@/components/collections';
 import { TableEmpty, TrackTable } from '@/components/desktop/TrackTable';
 import { Button, IconButton } from '@/components/primitives';
 import { colors } from '@/theme';
@@ -29,6 +39,13 @@ export default function CollectionPage() {
           { label: `Remove from ${c.name}`, icon: <ListMinus {...ic} />, onPress: () => void removeFromCollection(c, t.id) },
         ];
       }}
+      bulkActions={(ids, done) => [
+        {
+          label: 'Remove',
+          icon: <ListMinus size={13} color={colors.text} strokeWidth={2} />,
+          onPress: () => void removeTracksFromCollection(c, ids).then(done),
+        },
+      ]}
       actions={
         <>
           <Button variant="secondary" title="Add songs" icon={<Plus size={13} color={colors.text} strokeWidth={2} />} onPress={() => openAddSongs(c)} />

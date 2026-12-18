@@ -10,11 +10,26 @@ import { openTrackActions } from './actions';
 import { Cover } from './Cover';
 import { DownloadBadge } from './DownloadControl';
 import { IconButton, Text, Touchable } from './primitives';
+import { SelectTick } from './SelectMode';
 import { stemCountLabel } from './stems';
 import { statusInk, statusLabel } from './trackBits';
 
 /** One line in the iPhone library list. */
-export const TrackRow = memo(function TrackRow({ track, onPress, onMenu, caption }: { track: Track; onPress: () => void; onMenu?: () => void; caption?: string }) {
+export const TrackRow = memo(function TrackRow({
+  track,
+  onPress,
+  onMenu,
+  caption,
+  picked,
+}: {
+  track: Track;
+  onPress: () => void;
+  onMenu?: () => void;
+  caption?: string;
+  /** Select mode: whether it's ticked (undefined when not selecting). */
+  picked?: boolean;
+}) {
+  const selecting = picked !== undefined;
   const menu = onMenu ?? (() => openTrackActions(track));
   const stemCount = useLibrary((s) => (track.parentId ? 0 : s.stems.reduce((n, x) => n + (x.parentId === track.id ? 1 : 0), 0)));
   const isCurrent = usePlayer((s) => s.queue[s.index]?.trackId === track.id);
@@ -26,7 +41,12 @@ export const TrackRow = memo(function TrackRow({ track, onPress, onMenu, caption
   const duration = formatDuration(track.currentVersion?.durationMs);
 
   return (
-    <Touchable onPress={onPress} onLongPress={menu} style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 7, gap: 12 }}>
+    <Touchable
+      onPress={onPress}
+      onLongPress={selecting ? undefined : menu}
+      accessibilityState={selecting ? { selected: picked } : undefined}
+      style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 7, gap: 12 }}>
+      {selecting ? <SelectTick on={picked} /> : null}
       <Cover title={track.title} url={track.coverUrl} size={46} radius={7} />
       <View style={{ flex: 1, gap: 2 }}>
         <Text numberOfLines={1} style={{ fontFamily: fonts.semibold, fontSize: 15, letterSpacing: -0.2, color: isCurrent ? colors.accent : colors.text }}>
@@ -49,9 +69,11 @@ export const TrackRow = memo(function TrackRow({ track, onPress, onMenu, caption
           {tags.length > shownTags.length ? <Text variant="caption" style={{ fontSize: 11 }}>+{tags.length - shownTags.length}</Text> : null}
         </View>
       </View>
-      <IconButton label={`More options for ${track.title}`} onPress={menu} size={34}>
-        <MoreHorizontal size={18} color={colors.textDim} strokeWidth={1.8} />
-      </IconButton>
+      {selecting ? null : (
+        <IconButton label={`More options for ${track.title}`} onPress={menu} size={34}>
+          <MoreHorizontal size={18} color={colors.textDim} strokeWidth={1.8} />
+        </IconButton>
+      )}
     </Touchable>
   );
 });

@@ -1,6 +1,6 @@
 // Stem detection: "chowa_8 synth", "chowa bass", "Chowa-808 C" are parts of the song "chowa".
 
-import { titleKey } from "./types";
+import { splitTempoKey, titleKey } from "./types";
 
 /** Words that make "<song> <words>" clearly a stem rather than a different song. */
 const STEM_WORDS = new Set([
@@ -80,7 +80,8 @@ export class StemMatcher {
 
 	/** Is `title` a stem of one of the songs? Picks the longest song name that fits. */
 	match(rawTitle: string, excludeId?: string): StemMatch | null {
-		const title = stripExt(rawTitle);
+		// A tempo/key tag isn't a part name: "flies 156bpm C#m" is flies itself, "chowa drums 140bpm" is "drums".
+		const title = splitTempoKey(stripExt(rawTitle).replace(/(?<=\S)_\d{1,2}$/, "")).base;
 		const t = tokens(title);
 		if (t.length < 2) return null;
 

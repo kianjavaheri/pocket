@@ -39,6 +39,7 @@ export interface TrackRow {
 	current_version_id: string | null;
 	cover_key: string | null;
 	notes: string | null;
+	notes_style?: string | null;
 	status: TrackStatus;
 	status_auto: number;
 	parent_id: string | null;
@@ -123,6 +124,7 @@ export async function loadTracks(ctx: Ctx, userId: string, trackId?: string): Pr
 				tagIds: tagsByTrack.get(t.id) ?? [],
 				coverUrl: await cover(ctx, t.cover_key),
 				notes: t.notes ?? "",
+				notesStyle: t.notes_style === "list" ? "list" : "text",
 				parentId: t.parent_id ?? null,
 				// A suggestion pointing at a song that's gone (or now a stem) is stale.
 				suggestedParentId: t.suggestion_ok ? t.suggested_parent_id : null,

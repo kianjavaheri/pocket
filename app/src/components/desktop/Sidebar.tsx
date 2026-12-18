@@ -5,7 +5,7 @@ import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 
 import { openTagActions } from '@/components/actions';
-import { CollectionCover, createCollection, openCollectionActions } from '@/components/collections';
+import { CollectionCover, createCollection, openCollectionActions, playCollection } from '@/components/collections';
 import { Avatar } from '@/components/Cover';
 import { IconButton, Text } from '@/components/primitives';
 import { createTag } from '@/components/TagManager';
@@ -73,8 +73,12 @@ export function Sidebar({ style, onNavigate, hideToggle }: { style?: object; onN
 
   return (
     <View style={[styles.sidebar, style]}>
-      <View style={[styles.header, { height: TAB_BAR_HEIGHT, paddingTop: isDesktop ? 4 : 0 }]} {...dragRegion}>
-        {isMacDesktop ? <View style={{ width: 70 }} {...dragRegion} /> : <Text style={styles.brand}>Pocket</Text>}
+      <View style={[styles.header, { height: TAB_BAR_HEIGHT, paddingTop: isDesktop && !isMacDesktop ? 4 : 0 }]} {...dragRegion}>
+        {/* Mac: traffic lights, the name, then the sidebar button, all on one line (tauri.conf.json places the lights). */}
+        {isMacDesktop ? <View style={{ width: 66 }} {...dragRegion} /> : null}
+        <Text numberOfLines={1} style={styles.brand} {...dragRegion}>
+          Pocket
+        </Text>
         {hideToggle ? null : (
           <IconButton label={`Hide sidebar (${modKey}\\)`} onPress={toggleSidebar}>
             <PanelLeft size={15} color={colors.textDim} strokeWidth={1.8} />
@@ -98,7 +102,7 @@ export function Sidebar({ style, onNavigate, hideToggle }: { style?: object; onN
         <LibraryButton count={songs.length} onPress={nav('/')} />
         <NavRow path="/todo" icon={ic(ListTodo)} label="To-do" count={todoCount} onPress={nav('/todo')} />
         <NavRow path="/recent" icon={ic(History)} label="Recently played" onPress={nav('/recent')} />
-        {review ? <NavRow path="/review" icon={ic(Layers)} label="Might be stems" count={review} countColor="#F2B880" onPress={nav('/review')} /> : null}
+        {review ? <NavRow path="/review" icon={ic(Layers)} label="Unsorted" count={review} countColor="#F2B880" onPress={nav('/review')} /> : null}
 
         <SectionHead title="Status" />
         {TRACK_STATUSES.map((s) => (
@@ -108,7 +112,6 @@ export function Sidebar({ style, onNavigate, hideToggle }: { style?: object; onN
             icon={<Dot color={STATUS_COLORS[s.id]} />}
             label={s.label}
             count={statusCounts.get(s.id) ?? 0}
-            dim={!statusCounts.get(s.id)}
             onPress={nav(`/status/${s.id}`)}
           />
         ))}
@@ -184,7 +187,6 @@ function NavRow({
   label,
   count,
   countColor,
-  dim,
   onPress,
   onMenu,
 }: {
@@ -193,7 +195,6 @@ function NavRow({
   label: string;
   count?: number;
   countColor?: string;
-  dim?: boolean;
   onPress: (newTab?: boolean) => void;
   onMenu?: () => void;
 }) {
@@ -204,7 +205,7 @@ function NavRow({
       {...dom({ ...clickProps(onPress, onMenu), ...hoverProps, 'aria-current': active ? 'page' : undefined })}
       style={[styles.navRow, active ? { backgroundColor: colors.surfaceHigh } : hover ? { backgroundColor: colors.hover } : null]}>
       <View style={styles.navIcon}>{icon}</View>
-      <Text numberOfLines={1} style={{ flex: 1, fontSize: 13, color: dim && !active ? colors.textDim : colors.text }}>
+      <Text numberOfLines={1} style={{ flex: 1, fontSize: 13, color: colors.text }}>
         {label}
       </Text>
       {count ? <Text style={[styles.count, countColor ? { color: countColor } : null]}>{count}</Text> : null}
@@ -217,7 +218,12 @@ function CollectionRow({ collection: c, onPress }: { collection: Collection; onP
   const [hover, hoverProps] = useHover();
   return (
     <View
-      {...dom({ ...clickProps(onPress, () => openCollectionActions(c)), ...hoverProps })}
+      {...dom({
+        ...clickProps(onPress, () => openCollectionActions(c)),
+        // Double-click plays it, like a playlist (the first click already opened it).
+        onClick: (e: MouseEvent) => (e.detail === 2 ? playCollection(c) : e.detail === 1 && onPress(e.metaKey || e.ctrlKey)),
+        ...hoverProps,
+      })}
       style={[styles.navRow, { height: 36 }, active ? { backgroundColor: colors.surfaceHigh } : hover ? { backgroundColor: colors.hover } : null]}>
       <View style={[styles.navIcon, { width: 24 }]}>
         <CollectionCover collection={c} size={24} />
@@ -237,7 +243,7 @@ function SectionHead({ title, add }: { title: string; add?: { label: string; onP
       <View style={{ flex: 1 }} />
       {add ? (
         <IconButton label={add.label} size={22} onPress={add.onPress}>
-          <Plus size={12} color={colors.textFaint} strokeWidth={2.2} />
+          <Plus size={12} color={colors.textDim} strokeWidth={2.2} />
         </IconButton>
       ) : null}
     </View>
@@ -250,14 +256,14 @@ function Hint({ label, sub, onPress }: { label: string; sub?: string; onPress: (
   return (
     <View {...dom({ onClick: onPress, ...hoverProps, role: 'button' })} style={[styles.navRow, sub ? { height: 44 } : null, hover && { backgroundColor: colors.hover }]}>
       <View style={styles.navIcon}>
-        <Plus size={13} color={colors.textFaint} strokeWidth={2} />
+        <Plus size={13} color={colors.textDim} strokeWidth={2} />
       </View>
       <View style={{ flex: 1, minWidth: 0 }}>
-        <Text numberOfLines={1} style={{ fontSize: 12.5, color: colors.textDim }}>
+        <Text numberOfLines={1} style={{ fontSize: 13, color: colors.text }}>
           {label}
         </Text>
         {sub ? (
-          <Text numberOfLines={1} style={{ fontSize: 11, color: colors.textFaint, marginTop: 1 }}>
+          <Text numberOfLines={1} style={{ fontSize: 11, color: colors.textDim, marginTop: 1 }}>
             {sub}
           </Text>
         ) : null}
@@ -312,7 +318,7 @@ function FooterRow({ icon, label, right, dim, active, onPress }: { icon: ReactNo
 const styles = StyleSheet.create({
   sidebar: { backgroundColor: colors.panel, borderRightWidth: StyleSheet.hairlineWidth, borderRightColor: colors.border },
   header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, gap: 2 },
-  brand: { fontFamily: fonts.bold, fontSize: 15, letterSpacing: -0.4, color: colors.text, paddingLeft: 6 },
+  brand: { fontFamily: fonts.medium, fontSize: 11.5, letterSpacing: 0, color: colors.text, paddingLeft: 6, paddingRight: 4, flexShrink: 1, cursor: 'default' as 'auto' },
   library: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -332,7 +338,7 @@ const styles = StyleSheet.create({
   navIcon: { width: 20, alignItems: 'center', justifyContent: 'center' },
   count: { fontSize: 11.5, color: colors.textFaint, fontVariant: ['tabular-nums'] },
   sectionHead: { flexDirection: 'row', alignItems: 'center', paddingLeft: 8, paddingRight: 2, height: 28, marginTop: 14 },
-  sectionTitle: { fontFamily: fonts.semibold, fontSize: 11, color: colors.textFaint },
+  sectionTitle: { fontFamily: fonts.regular, fontSize: 12.5, color: colors.text },
   footer: { padding: 8, gap: 1, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
   footerRow: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 32, paddingHorizontal: 8, borderRadius: 7, cursor: 'default' as 'auto' },
 });

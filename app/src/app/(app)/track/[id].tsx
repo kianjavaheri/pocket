@@ -2,17 +2,19 @@ import type { Note, NoteKind, Track, TrackVersion } from '@shared/types';
 import { router, useLocalSearchParams } from 'expo-router';
 import { CalendarDays, Check, ChevronDown, CloudDownload, Layers, Link2, ListTodo, MessageCircle, MessageSquarePlus, MoreHorizontal, Pause, Pencil, Play, Plus, Share, SkipBack, SkipForward, Tag as TagIcon, Trash2, Upload } from 'lucide-react-native';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Platform, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, Platform, ScrollView, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { openStemActions, openTagPicker, openTrackActions, shareLink, uploadNewVersion } from '@/components/actions';
+import { openStemActions, openTagPicker, openTrackActions, renameTrack, saveTrackTitle, shareLink, uploadNewVersion } from '@/components/actions';
 import { Chip } from '@/components/Chip';
 import { DownloadButton } from '@/components/DownloadControl';
 import { GeneralNotes } from '@/components/GeneralNotes';
 import { Avatar, Cover } from '@/components/Cover';
 import { DialogHost, Toast } from '@/components/Sheet';
+import { ShuffleButton } from '@/components/ShuffleButton';
 import { dom } from '@/components/desktop/dom';
+import { followTrackInActiveTab } from '@/components/desktop/tabs';
 import { Button, Field, IconButton, Text, Touchable } from '@/components/primitives';
 import { openTrack, playStems } from '@/components/stems';
 import { ABPill, InfoButton, LoopButton, StatusPill, TempoKey } from '@/components/trackBits';
@@ -33,7 +35,17 @@ const fmtSize = (b: number) => `${(b / 1024 / 1024).toFixed(1)} MB`;
 export default function TrackScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const t = useTrack(id);
+  const followPlayback = usePlayer((s) => s.followPlayback);
   useFollowPlayback(web ? null : id, (next) => router.setParams({ id: next }));
+  // Desktop: when "Follow playing song" is on, any track change updates this tab in place.
+  useEffect(() => {
+    if (!web || !followPlayback) return;
+    return usePlayer.subscribe((s, prev) => {
+      const now = s.queue[s.index]?.trackId;
+      const before = prev.queue[prev.index]?.trackId;
+      if (now && now !== before && now !== id) followTrackInActiveTab(now);
+    });
+  }, [followPlayback, id]);
   if (!t.track) {
     return (
       <View style={[styles.screen, { alignItems: 'center', justifyContent: 'center' }]}>
@@ -328,9 +340,12 @@ function MobileTrack(
 
       <View style={{ marginTop: 22, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
         <View style={{ flex: 1, gap: 8 }}>
-          <Text style={{ fontFamily: fonts.bold, fontSize: 22, letterSpacing: -0.6, color: colors.text }} numberOfLines={2}>
-            {track.title}
-          </Text>
+          <Touchable onPress={() => void renameTrack(track)} accessibilityLabel="Rename track" style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <Text style={{ fontFamily: fonts.bold, fontSize: 22, letterSpacing: -0.6, color: colors.text, flexShrink: 1 }} numberOfLines={2}>
+              {track.title}
+            </Text>
+            <Pencil size={14} color={colors.textFaint} strokeWidth={1.8} />
+          </Touchable>
           <View style={styles.subline}>
             {track.parentId ? <StemOf track={track} /> : <StatusPill track={track} />}
             {track.versionCount > 1 ? (
@@ -361,6 +376,7 @@ function MobileTrack(
           <View style={styles.times}>
             <Text style={styles.time}>{formatDuration(position * 1000)}</Text>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 18 }}>
+              <ShuffleButton size={32} iconSize={16} />
               <LoopButton trackId={track.id} position={position} duration={duration} bpm={playingVersion?.bpm} size={16} />
               <InfoButton version={playingVersion} size={16} />
             </View>
@@ -403,9 +419,9 @@ function MobileTrack(
           )}
         </View>
 
-        <Section title="Notes">
+        <View style={{ marginTop: 28 }}>
           <GeneralNotes track={track} />
-        </Section>
+        </View>
 
         {notes.length ? (
           <Section title="Timestamped notes" action={{ label: 'Add', onPress: addNote }}>
@@ -467,9 +483,7 @@ function DesktopTrack(d: TrackData) {
         <View style={styles.hero}>
           <Cover title={track.title} url={track.coverUrl} size={width > 640 ? 152 : 96} radius={10} />
           <View style={{ flex: 1, minWidth: 0, gap: 8, justifyContent: 'flex-end' }}>
-            <Text numberOfLines={2} style={{ fontFamily: fonts.bold, fontSize: width > 640 ? 32 : 24, letterSpacing: -1, color: colors.text }}>
-              {track.title}
-            </Text>
+            <DesktopTitle track={track} wide={width > 640} />
             <View style={styles.metaRow}>
               {track.parentId ? <StemOf track={track} /> : <StatusPill track={track} compact />}
               <View style={styles.metaItem}>
@@ -526,7 +540,7 @@ function DesktopTrack(d: TrackData) {
         ) : null}
 
         <View style={styles.wavePanel}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 18, minHeight: 20 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12, minHeight: 20 }}>
             {track.versionCount > 1 ? (
               <>
                 <Text style={styles.colTitle}>Version {playingVersion?.versionNumber}</Text>
@@ -544,23 +558,24 @@ function DesktopTrack(d: TrackData) {
           <Waveform height={88} peaks={playingVersion?.peaks ?? null} progress={progress} onSeek={d.seek} marks={d.marks} loop={d.loopFrac} onLoopChange={d.onLoopChange} />
         </View>
 
-        <View style={{ marginTop: 28 }}>
-          <GeneralNotes track={track} />
-        </View>
-
-        <View style={{ flexDirection: twoCol ? 'row' : 'column', gap: twoCol ? 36 : 28, marginTop: 28 }}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.colTitle}>Timestamped notes</Text>
-            <View style={{ marginTop: 10 }}>
-              <Field
-                value={draft}
-                onChangeText={setDraft}
-                onSubmitEditing={submitNote}
-                submitBehavior="submit"
-                placeholder={`Add a note at ${spanText(spot.atMs, spot.endMs)}…`}
-                returnKeyType="done"
-              />
+        {/* Notes up top (the big free-form box beside the short timestamped ones), files below. */}
+        <View style={[styles.grid, { flexDirection: twoCol ? 'row' : 'column' }]}>
+          <View style={styles.cell}>
+            <GeneralNotes track={track} />
+          </View>
+          <View style={styles.cell}>
+            <View style={styles.cellHead}>
+              <Text style={styles.colTitle}>Timestamped notes</Text>
             </View>
+            <Field
+              value={draft}
+              onChangeText={setDraft}
+              onSubmitEditing={submitNote}
+              submitBehavior="submit"
+              placeholder={`Quick note at ${spanText(spot.atMs, spot.endMs)}…`}
+              returnKeyType="done"
+              style={{ height: 30, fontSize: 12.5 }}
+            />
             {notes.map((n) =>
               d.editing === n.id ? (
                 <NoteEditor key={n.id} note={n} onDone={(body) => { d.setEditing(null); if (body !== null) void d.editNote(n, body); }} />
@@ -591,21 +606,23 @@ function DesktopTrack(d: TrackData) {
               ),
             )}
           </View>
+        </View>
 
-          <View style={{ flex: 1 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+        <View style={[styles.grid, { flexDirection: twoCol ? 'row' : 'column', marginTop: 36 }]}>
+          <View style={styles.cell}>
+            <View style={styles.cellHead}>
               <Text style={styles.colTitle}>Versions</Text>
               <View style={{ flex: 1 }} />
               <Touchable onPress={() => void uploadNewVersion(track)}>
                 <Text style={{ fontSize: 12, color: colors.textDim }}>Upload new</Text>
               </Touchable>
             </View>
-            <View style={{ marginTop: 6 }}>
-              {versions.map((v) => (
-                <VersionRow key={v.id} v={v} track={track} playingId={item?.version.id} onPress={() => d.playVersion(v)} onMenu={() => d.versionMenu(v)} />
-              ))}
-            </View>
+            {versions.map((v) => (
+              <VersionRow key={v.id} v={v} track={track} playingId={item?.version.id} onPress={() => d.playVersion(v)} onMenu={() => d.versionMenu(v)} />
+            ))}
             {versions.length === 1 ? <Text style={styles.hint}>Export again with the same name to add a version.</Text> : null}
+          </View>
+          <View style={styles.cell}>
             <StemsSection song={track} />
           </View>
         </View>
@@ -763,16 +780,107 @@ function StemsSection({ song }: { song: Track }) {
   const playAll = { label: 'Play all', onPress: () => playStems(stems, 0) };
   if (!web) return <Section title={title} action={playAll}>{rows}</Section>;
   return (
-    <View style={{ marginTop: 28 }}>
-      <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+    <View>
+      <View style={styles.cellHead}>
         <Text style={styles.colTitle}>{title}</Text>
         <View style={{ flex: 1 }} />
         <Touchable onPress={playAll.onPress}>
           <Text style={{ fontSize: 12, color: colors.textDim }}>{playAll.label}</Text>
         </Touchable>
       </View>
-      <View style={{ marginTop: 6 }}>{rows}</View>
+      {rows}
     </View>
+  );
+}
+
+/** Inline track container rename on desktop: click to edit, Enter/blur saves, Escape cancels. */
+function DesktopTitle({ track, wide }: { track: Track; wide: boolean }) {
+  const [editing, setEditing] = useState(false);
+  const [hover, setHover] = useState(false);
+  const size = wide ? 32 : 24;
+
+  if (editing) {
+    return (
+      <DesktopTitleEditor
+        initial={track.title}
+        size={size}
+        onDone={(next) => {
+          setEditing(false);
+          if (next !== null) void saveTrackTitle(track, next);
+        }}
+      />
+    );
+  }
+
+  return (
+    <View
+      {...dom({
+        onClick: () => setEditing(true),
+        onMouseEnter: () => setHover(true),
+        onMouseLeave: () => setHover(false),
+        role: 'button',
+        'aria-label': `Rename ${track.title}`,
+        title: 'Click to rename song',
+      })}
+      style={[
+        {
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 10,
+          alignSelf: 'flex-start',
+          maxWidth: '100%',
+          borderRadius: 6,
+          paddingHorizontal: 6,
+          marginHorizontal: -6,
+          cursor: 'text',
+        } as object,
+        hover && { backgroundColor: colors.hover },
+      ]}>
+      <Text numberOfLines={2} style={{ fontFamily: fonts.bold, fontSize: size, letterSpacing: -1, color: colors.text, flexShrink: 1 }}>
+        {track.title}
+      </Text>
+      <Pencil size={15} color={colors.textDim} strokeWidth={1.8} style={{ opacity: hover ? 0.9 : 0, transitionProperty: 'opacity', transitionDuration: '120ms' } as object} />
+    </View>
+  );
+}
+
+function DesktopTitleEditor({ initial, size, onDone }: { initial: string; size: number; onDone: (next: string | null) => void }) {
+  const [text, setText] = useState(initial);
+  const done = useRef(false);
+  const finish = (save: boolean) => {
+    if (done.current) return;
+    done.current = true;
+    onDone(save ? text : null);
+  };
+  return (
+    <TextInput
+      autoFocus
+      selectTextOnFocus
+      value={text}
+      onChangeText={setText}
+      onBlur={() => finish(true)}
+      onSubmitEditing={() => finish(true)}
+      onKeyPress={(e) => {
+        if ((e.nativeEvent as unknown as KeyboardEvent).key === 'Escape') finish(false);
+      }}
+      maxLength={200}
+      style={[
+        {
+          fontFamily: fonts.bold,
+          fontSize: size,
+          letterSpacing: -1,
+          color: colors.text,
+          paddingVertical: 0,
+          paddingHorizontal: 6,
+          marginHorizontal: -6,
+          borderRadius: 6,
+          backgroundColor: colors.surface,
+          borderWidth: StyleSheet.hairlineWidth,
+          borderColor: '#3A3A40',
+        },
+        { outlineStyle: 'none' } as object,
+      ]}
+    />
   );
 }
 
@@ -886,7 +994,10 @@ const styles = StyleSheet.create({
   metaText: { fontFamily: fonts.regular, fontSize: 13, color: colors.textDim },
   metaDot: { width: 3, height: 3, borderRadius: 1.5, backgroundColor: colors.textFaint },
   dPlay: { width: 34, height: 34, borderRadius: 17, backgroundColor: colors.text, alignItems: 'center', justifyContent: 'center', marginRight: 4 },
-  wavePanel: { marginTop: 28, padding: 18, paddingBottom: 20, borderRadius: 12, backgroundColor: colors.panel, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
+  wavePanel: { marginTop: 32 },
+  grid: { gap: 36, marginTop: 32 },
+  cell: { flex: 1, minWidth: 0 },
+  cellHead: { flexDirection: 'row', alignItems: 'center', minHeight: 24, marginBottom: 8 },
   dNote: { flexDirection: 'row', gap: 10, paddingVertical: 7, marginTop: 2 },
   stemOf: { flexDirection: 'row', alignItems: 'center', gap: 5, height: web ? 22 : 26, paddingHorizontal: web ? 8 : 10, borderRadius: 13, backgroundColor: colors.surface, maxWidth: '100%' },
   hint: { fontSize: 11.5, lineHeight: 17, color: colors.textFaint, marginTop: 10 },

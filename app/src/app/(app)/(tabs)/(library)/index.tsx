@@ -1,21 +1,22 @@
 import { shortKey, type Track } from '@shared/types';
 import { router } from 'expo-router';
-import { ArrowUpDown, ListTodo, Search, Shuffle } from 'lucide-react-native';
-import { useDeferredValue, useEffect, useState } from 'react';
+import { ArrowUpDown, CircleCheck, ListTodo, Search } from 'lucide-react-native';
+import { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { FlatList, RefreshControl, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import Animated, { FadeIn } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { openTagActions } from '@/components/actions';
+import { openTagActions, openTrackActions } from '@/components/actions';
 import { useBottomChrome } from '@/components/bottomChrome';
 import { IconButton, Text, Touchable } from '@/components/primitives';
+import { SELECT_BAR_H, SelectActions, SelectHeader, useSelection } from '@/components/SelectMode';
+import { ShuffleButton } from '@/components/ShuffleButton';
 import { TrackRow } from '@/components/TrackRow';
 import { openTrackSheet } from '@/components/TrackSheet';
 import { StemReviewBanner } from '@/components/StemReview';
 import { UploadTray } from '@/components/UploadTray';
 import { API_URL } from '@/lib/api';
-import { lastPlayed } from '@/lib/history';
-import { type BpmRange, type Filter, FILTER_LABEL, smartShuffle, type Sort, SORT_LABEL, useVisibleTracks } from '@/lib/libraryView';
+import { type BpmRange, type Filter, FILTER_LABEL, type Sort, SORT_LABEL, useVisibleTracks } from '@/lib/libraryView';
 import { bpmLabel, openBpmFilter, openKeyFilter } from '@/components/tempoKeyFilter';
 import { openTagManager } from '@/components/TagManager';
 import { useDownloads } from '@/stores/downloads';
@@ -43,6 +44,8 @@ export default function Library() {
   const bottom = useBottomChrome();
 
   const visible = useVisibleTracks({ query: deferredQuery, tagFilter, filter, sort, bpm, musicalKey });
+  const visibleIds = useMemo(() => visible.map((t) => t.id), [visible]);
+  const sel = useSelection(visibleIds);
 
   const closeSearch = () => {
     setQuery('');
@@ -54,7 +57,9 @@ export default function Library() {
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <View style={{ paddingTop: insets.top + 6 }}>
-        {searching ? (
+        {sel.selecting ? (
+          <SelectHeader count={sel.picked.length} allPicked={sel.allPicked} onToggleAll={sel.toggleAll} onDone={sel.stop} />
+        ) : searching ? (
           <Animated.View entering={FadeIn.duration(160)} style={styles.searchRow}>
             <View style={styles.searchBox}>
               <Search size={16} color={colors.textFaint} strokeWidth={2} />
@@ -81,9 +86,7 @@ export default function Library() {
             <Text style={styles.title}>Library</Text>
             <View style={{ flexDirection: 'row', gap: 4 }}>
               {visible.length > 1 ? (
-                <IconButton label="Shuffle" size={44} onPress={() => void usePlayer.getState().playTracks(smartShuffle(visible, lastPlayed).map((t) => t.id))}>
-                  <Shuffle size={20} color={colors.text} strokeWidth={1.8} />
-                </IconButton>
+                <ShuffleButton size={44} iconSize={20} offColor={colors.text} />
               ) : null}
               <IconButton
                 label="Sort"
@@ -96,6 +99,11 @@ export default function Library() {
                 }>
                 <ArrowUpDown size={20} color={colors.text} strokeWidth={1.8} />
               </IconButton>
+              {visible.length ? (
+                <IconButton label="Select songs" size={44} onPress={() => sel.start()}>
+                  <CircleCheck size={20} color={colors.text} strokeWidth={1.8} />
+                </IconButton>
+              ) : null}
               <IconButton label="Search" size={44} onPress={() => setSearching(true)}>
                 <Search size={20} color={colors.text} strokeWidth={1.8} />
               </IconButton>
@@ -143,7 +151,15 @@ export default function Library() {
       <FlatList
         data={visible}
         keyExtractor={(t) => t.id}
-        renderItem={({ item, index }) => <TrackRow track={item} onPress={() => onTrackPress(visible, index)} />}
+        renderItem={({ item, index }) => (
+          <TrackRow
+            track={item}
+            picked={sel.selecting ? sel.picked.includes(item.id) : undefined}
+            onPress={() => (sel.selecting ? sel.toggle(item.id) : onTrackPress(visible, index))}
+            onMenu={() => openTrackActions(item, { extra: [selectAction(() => sel.start(item.id))] })}
+          />
+        )}
+        extraData={sel.picked}
         ListHeaderComponent={
           <>
             <UploadTray />
@@ -152,14 +168,17 @@ export default function Library() {
         }
         ListEmptyComponent={loaded ? <EmptyState filtered={!!(query || tagFilter || filter !== 'all' || bpm || musicalKey)} error={error} /> : undefined}
         contentInsetAdjustmentBehavior="never"
-        contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: bottom }}
+        contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: bottom + (sel.selecting ? SELECT_BAR_H + 10 : 0) }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => useLibrary.getState().refresh()} tintColor={colors.textDim} />}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
       />
+      {sel.selecting ? <SelectActions ids={sel.picked} onDone={sel.stop} /> : null}
     </View>
   );
 }
+
+const selectAction = (onPress: () => void) => ({ label: 'Select', icon: <CircleCheck size={20} color={colors.text} strokeWidth={1.6} />, onPress });
 
 function onTrackPress(list: Track[], index: number) {
   const t = list[index]!;

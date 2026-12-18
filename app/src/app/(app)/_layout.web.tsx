@@ -8,8 +8,8 @@ import { dragRegion, installScrollbarStyle } from '@/components/desktop/dom';
 import { PlayerBar } from '@/components/desktop/PlayerBar';
 import { importFiles, searchLibrary, Sidebar } from '@/components/desktop/Sidebar';
 import { SidebarResizer } from '@/components/desktop/SidebarResizer';
-import { TabBar } from '@/components/desktop/TabBar';
-import { cycleTab, newEmptyTab, pruneTabs, restoreTabs, showActiveTab, syncTabsToPath, tabBack, toggleSidebar, useTabs } from '@/components/desktop/tabs';
+import { groupShortcut, TabBar } from '@/components/desktop/TabBar';
+import { closeTab, cycleTab, newEmptyTab, pruneTabs, restoreTabs, showActiveTab, syncTabsToPath, tabBack, tabForward, toggleSidebar, useTabs } from '@/components/desktop/tabs';
 import { IconButton, Text, Touchable } from '@/components/primitives';
 import { restoreAppIcon } from '@/lib/appIcon';
 import { installZoomShortcuts, isDesktop, isMacDesktop } from '@/lib/desktop';
@@ -46,7 +46,7 @@ export default function DesktopShell() {
     return (
       <View style={styles.root}>
         <View style={styles.body}>
-          <View style={styles.main}>
+          <View nativeID="main-area" style={styles.main}>
             <View style={[styles.narrowChrome, { paddingLeft: isMacDesktop ? 78 : 8 }]} {...dragRegion}>
               <IconButton label="Show sidebar" onPress={() => setDrawer(true)}>
                 <PanelLeft size={15} color={colors.textDim} strokeWidth={1.8} />
@@ -91,7 +91,7 @@ export default function DesktopShell() {
           <Sidebar style={{ flex: 1, width: sidebarWidth }} />
         </Animated.View>
         {sidebarOpen ? <SidebarResizer onResizing={setResizing} /> : null}
-        <View style={styles.main}>
+        <View nativeID="main-area" style={styles.main}>
           <TabBar sidebarOpen={sidebarOpen} />
           <View style={{ flex: 1 }}>{ready ? <Slot /> : null}</View>
         </View>
@@ -147,6 +147,12 @@ function useTabSync(path: string) {
   return ready;
 }
 
+/** ⌘W: close the open dialog, else the active tab (the last one goes back to the library). */
+function closeActiveTab() {
+  if (useUi.getState().dialog) return useUi.getState().close();
+  closeTab(useTabs.getState().active);
+}
+
 function useShortcuts() {
   useEffect(() => installZoomShortcuts(), []);
   useEffect(() => restoreAppIcon(), []);
@@ -166,9 +172,24 @@ function useShortcuts() {
       } else if (mod && key === 't') {
         e.preventDefault();
         newEmptyTab();
+      } else if (mod && key === 'g' && !e.shiftKey) {
+        e.preventDefault();
+        groupShortcut();
+      } else if (e.key === 'Escape' && useTabs.getState().selected.length) {
+        useTabs.setState({ selected: [] });
+      } else if (mod && key === 'w' && !e.shiftKey) {
+        // Windows (the Mac app's menu sends pocket:close-tab instead; a browser keeps ⌘W for itself).
+        e.preventDefault();
+        closeActiveTab();
       } else if (mod && !e.shiftKey && e.key === '[' && !typing) {
         e.preventDefault();
         tabBack();
+      } else if (mod && !e.shiftKey && e.key === ']' && !typing) {
+        e.preventDefault();
+        tabForward();
+      } else if (!typing && (e.key === 'Backspace' || e.key === 'Delete')) {
+        // Never let WebView's built-in Backspace handler navigate or dismiss a tab outside text fields.
+        e.preventDefault();
       } else if (mod && e.shiftKey && (e.key === ']' || e.key === '}')) {
         e.preventDefault();
         cycleTab(1);
@@ -195,18 +216,23 @@ function useShortcuts() {
         usePlayer.getState().previous();
       }
     };
-    // Mouse "back" button steps back within the tab.
+    // Mouse "back" / "forward" buttons step within the tab.
     const onMouse = (e: MouseEvent) => {
       if (e.button === 3) {
         e.preventDefault();
         tabBack();
+      } else if (e.button === 4) {
+        e.preventDefault();
+        tabForward();
       }
     };
     window.addEventListener('keydown', onKey);
     window.addEventListener('mouseup', onMouse);
+    window.addEventListener('pocket:close-tab', closeActiveTab);
     return () => {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('mouseup', onMouse);
+      window.removeEventListener('pocket:close-tab', closeActiveTab);
     };
   }, []);
 }

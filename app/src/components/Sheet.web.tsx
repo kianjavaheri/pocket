@@ -1,11 +1,12 @@
-import { Check } from 'lucide-react-native';
+import { Check, X } from 'lucide-react-native';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 
 import { type Dialog, ui, useUi } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
-import { Button, Field, Text } from './primitives';
+import { dom } from './desktop/dom';
+import { Button, Field, IconButton, Text } from './primitives';
 
 /*
  * Desktop/web dialogs: actions and custom content open as a menu at the pointer (like a native
@@ -39,7 +40,16 @@ export function DialogHost(_: { scope?: string; inline?: boolean }) {
   }, [dialog, close]);
 
   if (!dialog) return null;
-  const centered = dialog.kind === 'prompt' || dialog.kind === 'confirm';
+  const centered = dialog.kind === 'prompt' || dialog.kind === 'confirm' || (dialog.kind === 'custom' && !!dialog.centered);
+  if (dialog.kind === 'custom' && dialog.panel) {
+    return (
+      <View style={styles.layer}>
+        <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.lightScrim, fadeIn]} />
+        <Pressable style={StyleSheet.absoluteFill} onPress={close} accessibilityLabel="Close" />
+        <Panel key={dialog.title} dialog={dialog} onClose={close} />
+      </View>
+    );
+  }
 
   return (
     <View style={styles.layer}>
@@ -47,15 +57,82 @@ export function DialogHost(_: { scope?: string; inline?: boolean }) {
       <Pressable style={StyleSheet.absoluteFill} onPress={close} accessibilityLabel="Close" />
       {centered ? (
         <View pointerEvents="box-none" style={styles.center}>
-          <Animated.View style={[styles.card, popIn]}>
+          <Animated.View style={[styles.card, dialog.kind === 'custom' && dialog.width ? { maxWidth: dialog.width } : null, popIn]}>
             {dialog.kind === 'prompt' ? <PromptBody key={dialog.title + (dialog.initial ?? '')} dialog={dialog} onCancel={close} /> : null}
             {dialog.kind === 'confirm' ? <ConfirmBody dialog={dialog} onCancel={close} /> : null}
+            {dialog.kind === 'custom' ? (
+              <View style={{ gap: 12 }}>
+                {dialog.title ? <Text style={styles.dialogTitle}>{dialog.title}</Text> : null}
+                {dialog.render()}
+              </View>
+            ) : null}
           </Animated.View>
         </View>
       ) : (
         <Menu key={JSON.stringify([dialog.kind, dialog.title])} dialog={dialog} />
       )}
     </View>
+  );
+}
+
+/** The page area beside the sidebar (what a panel centres on), falling back to the window. */
+function mainArea(width: number, height: number) {
+  const el = typeof document !== 'undefined' ? document.getElementById('main-area') : null;
+  const r = el?.getBoundingClientRect();
+  return r && r.width > 0 ? { x: r.left, y: r.top, w: r.width, h: r.height } : { x: 0, y: 0, w: width, h: height };
+}
+
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+/** No text selection across the app while dragging a panel. */
+const setBodySelect = (v: string) => document.body.style.setProperty('user-select', v);
+
+/**
+ * A window over the page: about 40% of it by area, centred on the page area, the page still
+ * visible around it. Drag it by the title bar.
+ */
+function Panel({ dialog, onClose }: { dialog: Extract<Dialog, { kind: 'custom' }>; onClose: () => void }) {
+  const { width, height } = useWindowDimensions();
+  const [start] = useState(() => {
+    const a = mainArea(width, height);
+    const w = clamp(Math.round(a.w * 0.63), Math.min(400, width - 16), 760);
+    const h = clamp(Math.round(a.h * 0.63), Math.min(380, height - 16), height - 16);
+    return { w, h, left: a.x + (a.w - w) / 2, top: a.y + (a.h - h) / 2 };
+  });
+  const [pos, setPos] = useState({ left: start.left, top: start.top });
+  const [drag, setDrag] = useState<{ x: number; y: number; left: number; top: number } | null>(null);
+
+  const end = () => {
+    setDrag(null);
+    setBodySelect('');
+  };
+  const bar = dom({
+    onPointerDown: (e: PointerEvent) => {
+      if (e.button !== 0 || (e.target as HTMLElement).closest?.('[role="button"]')) return;
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      setDrag({ x: e.clientX, y: e.clientY, left: pos.left, top: pos.top });
+      setBodySelect('none');
+    },
+    onPointerMove: (e: PointerEvent) => {
+      if (!drag || !(e.buttons & 1)) return;
+      // Keep the title bar on screen so it can always be grabbed again.
+      setPos({ left: clamp(drag.left + e.clientX - drag.x, 60 - start.w, window.innerWidth - 60), top: clamp(drag.top + e.clientY - drag.y, 0, window.innerHeight - 44) });
+    },
+    onPointerUp: end,
+    onPointerCancel: end,
+  });
+
+  return (
+    <Animated.View style={[styles.panel, popIn, { left: pos.left, top: pos.top, width: start.w, height: start.h }]}>
+      <View {...bar} style={[styles.panelBar, drag && ({ cursor: 'grabbing' } as object)]}>
+        <Text numberOfLines={1} style={[styles.dialogTitle, { flex: 1, fontSize: 14 }]}>
+          {dialog.title}
+        </Text>
+        <IconButton label="Close" size={26} onPress={onClose}>
+          <X size={14} color={colors.textDim} />
+        </IconButton>
+      </View>
+      <View style={{ flex: 1, minHeight: 0, paddingHorizontal: 16, paddingBottom: 16 }}>{dialog.render()}</View>
+    </Animated.View>
   );
 }
 
@@ -191,6 +268,17 @@ export function Toast(_: { scope?: string }) {
 const styles = StyleSheet.create({
   layer: { position: 'fixed' as 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 1000 },
   scrim: { backgroundColor: 'rgba(0,0,0,0.5)' },
+  lightScrim: { backgroundColor: 'rgba(0,0,0,0.22)' },
+  panel: {
+    position: 'absolute',
+    backgroundColor: '#18181B',
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: '#34343A',
+    boxShadow: '0 24px 70px rgba(0,0,0,0.6)',
+    overflow: 'hidden',
+  },
+  panelBar: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 46, paddingLeft: 16, paddingRight: 10, cursor: 'grab' as 'auto' },
   center: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', padding: 24 },
   card: {
     width: '100%',

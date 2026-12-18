@@ -1,5 +1,5 @@
 // Collections: a producer's beat pack, an artist's playlist. Create, add to, rename, share, delete.
-import type { Collection, Track } from '@shared/types';
+import { type Collection, STATUS_COLORS, type Track, TRACK_STATUSES, type TrackStatus } from '@shared/types';
 import { router } from 'expo-router';
 import { Check, Circle, Link2, ListPlus, Pencil, Plus, Search, Trash2 } from 'lucide-react-native';
 import { useMemo, useState } from 'react';
@@ -7,11 +7,13 @@ import { Platform, ScrollView, View } from 'react-native';
 
 import { api, ApiError } from '@/lib/api';
 import { trackById, useLibrary } from '@/stores/library';
+import { usePlayer } from '@/stores/player';
 import { type SheetAction, ui, useUi } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
 import { Cover } from './Cover';
 import { Field, Text, Touchable } from './primitives';
 import { openShareSheet } from './ShareSheet';
+import { statusLabel, tempoKeyText } from './trackBits';
 
 const web = Platform.OS === 'web';
 const ic = { size: 20, color: colors.text, strokeWidth: 1.6 };
@@ -65,6 +67,7 @@ export async function addToCollection(c: Collection, trackIds: string[]) {
 }
 
 export const removeFromCollection = (c: Collection, trackId: string) => save(c, { trackIds: c.trackIds.filter((id) => id !== trackId) });
+export const removeTracksFromCollection = (c: Collection, trackIds: string[]) => save(c, { trackIds: c.trackIds.filter((id) => !trackIds.includes(id)) });
 
 export const moveInCollection = (c: Collection, trackId: string, dir: -1 | 1) => {
   const ids = [...c.trackIds];
@@ -153,47 +156,120 @@ export function CollectionCover({ collection, size }: { collection: Collection; 
   return <Cover title={lead?.title ?? collection.name} url={lead?.coverUrl} size={size} radius={radius} />;
 }
 
-/** Pick several songs at once to add to a collection. */
+/** Play a collection from the top (or anywhere, with shuffle on). */
+export function playCollection(c: Collection) {
+  const ids = c.trackIds.filter((id) => trackById(id)?.currentVersion);
+  if (ids.length) void usePlayer.getState().playTracks(ids);
+  else ui.toast(`${c.name} is empty.`);
+}
+
+/** Pick several songs at once to add to a collection. Desktop: a window over the page you can drag around. */
 export function openAddSongs(c: Collection) {
-  ui.custom({ title: `Add to ${c.name}`, width: 360, render: () => <AddSongs collectionId={c.id} /> });
+  ui.custom({ title: `Add to ${c.name}`, panel: true, render: () => <AddSongs collectionId={c.id} /> });
 }
 
 function AddSongs({ collectionId }: { collectionId: string }) {
   const tracks = useLibrary((s) => s.tracks);
+  const tags = useLibrary((s) => s.tags);
   const c = useCollection(collectionId);
   const [q, setQ] = useState('');
+  const [status, setStatus] = useState<TrackStatus | null>(null);
+  const [tag, setTag] = useState<string | null>(null);
   const [picked, setPicked] = useState<string[]>([]);
   const list = useMemo(() => {
     const query = q.trim().toLowerCase();
-    return tracks.filter((t) => !query || t.title.toLowerCase().includes(query)).slice(0, 300);
-  }, [tracks, q]);
+    return tracks.filter((t) => (!query || t.title.toLowerCase().includes(query)) && (!status || t.status === status) && (!tag || t.tagIds.includes(tag)));
+  }, [tracks, q, status, tag]);
+  const statuses = useMemo(() => TRACK_STATUSES.filter((s) => tracks.some((t) => t.status === s.id)), [tracks]);
   if (!c) return null;
   const toggle = (id: string) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+  const open = list.filter((t) => !c.trackIds.includes(t.id));
+  const allPicked = open.length > 0 && open.every((t) => picked.includes(t.id));
+  const pickAll = () =>
+    setPicked((p) => (allPicked ? p.filter((id) => !open.some((t) => t.id === id)) : [...new Set([...p, ...open.map((t) => t.id)])]));
   const size = web ? 13 : 15;
+  const filters = (
+    <>
+      {statuses.map((s) => (
+        <FilterChip key={s.id} label={s.label} dot={STATUS_COLORS[s.id]} on={status === s.id} onPress={() => setStatus(status === s.id ? null : s.id)} />
+      ))}
+      {tags.length ? <View style={{ width: 1, height: 16, backgroundColor: colors.border, marginHorizontal: 2, alignSelf: 'center' }} /> : null}
+      {tags.map((t) => (
+        <FilterChip key={t.id} label={t.name} dot={t.color} on={tag === t.id} onPress={() => setTag(tag === t.id ? null : t.id)} />
+      ))}
+    </>
+  );
   return (
-    <View style={{ gap: 8, paddingTop: 2 }}>
+    <View style={{ gap: 10, paddingTop: 2, flex: web ? 1 : undefined, minHeight: 0 }}>
       <View style={{ justifyContent: 'center' }}>
         <Field value={q} onChangeText={setQ} placeholder="Search songs" autoFocus={web} style={{ paddingLeft: 30 }} />
         <View pointerEvents="none" style={{ position: 'absolute', left: 10 }}>
           <Search size={13} color={colors.textFaint} strokeWidth={2} />
         </View>
       </View>
-      <ScrollView style={{ maxHeight: web ? 340 : 400 }} keyboardShouldPersistTaps="handled">
-        {list.map((t) => {
+      {statuses.length || tags.length ? (
+        web ? (
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>{filters}</View>
+        ) : (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }} style={{ flexGrow: 0 }} keyboardShouldPersistTaps="handled">
+            {filters}
+          </ScrollView>
+        )
+      ) : null}
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+        <Text variant="caption" style={{ fontSize: web ? 11.5 : 13 }}>
+          {songCount(list.length)}
+          {picked.length ? ` · ${picked.length} picked` : ''}
+        </Text>
+        {open.length ? (
+          <Touchable onPress={pickAll} hitSlop={8}>
+            <Text style={{ fontFamily: fonts.medium, fontSize: web ? 11.5 : 13, color: colors.textDim }}>{allPicked ? 'Unpick all' : `Pick all ${open.length}`}</Text>
+          </Touchable>
+        ) : null}
+      </View>
+      <ScrollView
+        style={web ? { flex: 1, minHeight: 120, marginRight: -6 } : { maxHeight: 400 }}
+        // Room for the scrollbar so it doesn't sit on the checkmarks.
+        contentContainerStyle={web ? { paddingRight: 16 } : undefined}
+        keyboardShouldPersistTaps="handled">
+        {list.slice(0, 500).map((t) => {
           const already = c.trackIds.includes(t.id);
-          const on = already || picked.includes(t.id);
+          const isPicked = !already && picked.includes(t.id);
+          const meta = [statusLabel(t.status), tempoKeyText(t.currentVersion)].filter(Boolean).join(' · ');
+          const markSize = web ? 16 : 20;
           return (
             <Touchable
               key={t.id}
               disabled={already}
               onPress={() => toggle(t.id)}
-              accessibilityState={{ checked: on, disabled: already }}
+              accessibilityState={{ checked: already || isPicked, disabled: already }}
               style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: web ? 5 : 7, opacity: already ? 0.45 : 1 }}>
-              <Cover title={t.title} url={t.coverUrl} size={web ? 26 : 34} radius={5} />
-              <Text numberOfLines={1} style={{ flex: 1, fontFamily: fonts.medium, fontSize: size, color: colors.text }}>
-                {t.title}
-              </Text>
-              {on ? <Check size={web ? 15 : 19} color={colors.accent} strokeWidth={2.4} /> : <Circle size={web ? 15 : 19} color={colors.textFaint} strokeWidth={1.6} />}
+              <Cover title={t.title} url={t.coverUrl} size={web ? 30 : 34} radius={5} />
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text numberOfLines={1} style={{ fontFamily: fonts.medium, fontSize: size, color: colors.text }}>
+                  {t.title}
+                </Text>
+                <Text numberOfLines={1} style={{ fontSize: web ? 11 : 12, color: colors.textFaint, marginTop: 1 }}>
+                  {already ? `Already in ${c.name}` : meta}
+                </Text>
+              </View>
+              {already ? (
+                <Check size={web ? 15 : 19} color={colors.textDim} strokeWidth={2.2} />
+              ) : isPicked ? (
+                <View
+                  style={{
+                    width: markSize,
+                    height: markSize,
+                    borderRadius: markSize / 2,
+                    backgroundColor: colors.accent,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}>
+                  <Check size={web ? 11 : 13} color={colors.accentText} strokeWidth={3} />
+                </View>
+              ) : (
+                <Circle size={markSize} color={colors.textFaint} strokeWidth={1.6} />
+              )}
             </Touchable>
           );
         })}
@@ -205,11 +281,32 @@ function AddSongs({ collectionId }: { collectionId: string }) {
           ui.dismiss();
           void addToCollection(c, picked);
         }}
-        style={{ height: web ? 32 : 44, borderRadius: web ? 8 : 22, alignItems: 'center', justifyContent: 'center', backgroundColor: picked.length ? colors.accent : colors.surface }}>
-        <Text style={{ fontFamily: fonts.semibold, fontSize: size, color: picked.length ? colors.accentText : colors.textFaint }}>
+        style={{ height: web ? 34 : 44, borderRadius: web ? 8 : 22, alignItems: 'center', justifyContent: 'center', backgroundColor: picked.length ? colors.accent : colors.surfaceHigh }}>
+        <Text style={{ fontFamily: fonts.semibold, fontSize: size, color: picked.length ? colors.accentText : colors.textDim }}>
           {picked.length ? `Add ${songCount(picked.length)}` : 'Choose songs'}
         </Text>
       </Touchable>
     </View>
+  );
+}
+
+function FilterChip({ label, dot, on, onPress }: { label: string; dot: string; on: boolean; onPress: () => void }) {
+  return (
+    <Touchable
+      onPress={onPress}
+      haptics
+      accessibilityState={{ selected: on }}
+      style={{
+        height: web ? 24 : 30,
+        paddingHorizontal: web ? 9 : 12,
+        borderRadius: web ? 12 : 15,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        backgroundColor: on ? colors.accent : colors.surfaceHigh,
+      }}>
+      <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: dot }} />
+      <Text style={{ fontFamily: fonts.medium, fontSize: web ? 11.5 : 13, color: on ? colors.accentText : colors.text }}>{label}</Text>
+    </Touchable>
   );
 }
