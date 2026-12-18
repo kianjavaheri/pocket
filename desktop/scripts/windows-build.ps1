@@ -2,6 +2,7 @@
 #   cd desktop; npm run update:windows
 $ErrorActionPreference = 'Stop'
 
+# npm.cmd/npx.cmd, not npm/npx: the .ps1 shims break when called from a script with arguments.
 # rustup adds this folder to PATH, but terminals opened before the install don't see it.
 $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 
@@ -27,14 +28,14 @@ foreach ($dir in 'app', 'desktop') {
   if (-not (Test-Path $stamp) -or (Get-Item $lock).LastWriteTime -gt (Get-Item $stamp).LastWriteTime) {
     Write-Host "> Installing packages in $dir" -ForegroundColor Cyan
     Push-Location (Join-Path $root $dir)
-    Run "npm ci ($dir)" npm ci
+    Run "npm ci ($dir)" npm.cmd ci
     Pop-Location
   }
 }
 
 Write-Host "> Building installer" -ForegroundColor Cyan
 Set-Location (Join-Path $root 'desktop')
-Run 'tauri build' npx tauri build --bundles nsis
+Run 'tauri build' npx.cmd tauri build --bundles nsis
 
 $installer = Get-ChildItem 'src-tauri\target\release\bundle\nsis\*-setup.exe' |
   Sort-Object LastWriteTime -Descending | Select-Object -First 1
