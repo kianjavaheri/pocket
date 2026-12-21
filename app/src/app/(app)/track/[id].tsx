@@ -3,7 +3,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { CalendarDays, Check, ChevronDown, CloudDownload, Layers, Link2, ListTodo, MessageCircle, MessageSquarePlus, MoreHorizontal, Pause, Pencil, Play, Plus, Share, SkipBack, SkipForward, Tag as TagIcon, Trash2, Upload } from 'lucide-react-native';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, ScrollView, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
-import { GestureDetector, ScrollView as GHScrollView } from 'react-native-gesture-handler';
+import { GestureDetector, type LongPressGesture, ScrollView as GHScrollView } from 'react-native-gesture-handler';
 import Animated from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -302,7 +302,7 @@ function MobileTrack(
     sheet?: SheetDrive;
   },
 ) {
-  const { track, item, playing, buffering, position, duration, progress, versions, notes, playingVersion, onClose, active = true, sheet } = d;
+  const { track, item, playing, buffering, duration, versions, notes, playingVersion, onClose, active = true, sheet } = d;
   const dismiss = useSheetDismiss(sheet);
   /** In the sheet the top has no rubber band (a pull there moves the sheet); the bottom keeps it. */
   const [bounces, setBounces] = useState(false);
@@ -395,23 +395,7 @@ function MobileTrack(
         onGestureUpdate_CAN_CAUSE_INFINITE_RERENDER={dismiss.enabled ? dismiss.onScrollGesture : undefined}>
         {header}
 
-        <View style={{ marginTop: 22 }}>
-          {/* A finger on the waveform scrubs or drags the loop; it never pulls the sheet. */}
-          <GestureDetector gesture={dismiss.hold}>
-            <View>
-              <Waveform height={56} peaks={playingVersion?.peaks ?? null} progress={progress} onSeek={d.seek} marks={d.marks} loop={d.loopFrac} onLoopChange={d.onLoopChange} holdGesture={dismiss.hold} />
-            </View>
-          </GestureDetector>
-          <View style={styles.times}>
-            <Text style={styles.time}>{formatDuration(position * 1000)}</Text>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 18 }}>
-              <ShuffleButton size={32} iconSize={16} />
-              <LoopButton trackId={track.id} position={position} duration={duration} bpm={playingVersion?.bpm} size={16} />
-              <InfoButton version={playingVersion} size={16} />
-            </View>
-            <Text style={styles.time}>{formatDuration(duration * 1000)}</Text>
-          </View>
-        </View>
+        <MobileSeek d={d} hold={dismiss.hold} />
 
         <View style={styles.mControls}>
           <IconButton label="Add note at playhead" onPress={addNote} size={44}>
@@ -479,6 +463,41 @@ function MobileTrack(
   );
 }
 
+/** Waveform (or line) with the times under it. Scrub state lives here so a drag doesn't redraw the whole page. */
+function MobileSeek({ d, hold }: { d: TrackData; hold: LongPressGesture }) {
+  const { track, position, duration, playingVersion } = d;
+  const [scrub, setScrub] = useState<number | null>(null);
+  return (
+    <View style={{ marginTop: 22 }}>
+      {/* A finger on the waveform scrubs or drags the loop; it never pulls the sheet. */}
+      <GestureDetector gesture={hold}>
+        <View>
+          <Waveform
+            height={56}
+            peaks={playingVersion?.peaks ?? null}
+            progress={d.progress}
+            onSeek={d.seek}
+            onScrub={setScrub}
+            marks={d.marks}
+            loop={d.loopFrac}
+            onLoopChange={d.onLoopChange}
+            holdGesture={hold}
+          />
+        </View>
+      </GestureDetector>
+      <View style={styles.times}>
+        <Text style={[styles.time, scrub != null && { color: colors.text }]}>{formatDuration((scrub != null ? scrub * duration : position) * 1000)}</Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 18 }}>
+          <ShuffleButton size={32} iconSize={16} />
+          <LoopButton trackId={track.id} position={position} duration={duration} bpm={playingVersion?.bpm} size={16} />
+          <InfoButton version={playingVersion} size={16} />
+        </View>
+        <Text style={styles.time}>{formatDuration(duration * 1000)}</Text>
+      </View>
+    </View>
+  );
+}
+
 /** The phone track screen. In the sheet, a swipe down anywhere on the content (not the dialogs above it) closes it. */
 function SheetScreen({ pan, overlay, children }: { pan: SheetPan | null; overlay: ReactNode; children: ReactNode }) {
   return (
@@ -498,8 +517,42 @@ type SheetPan = ReturnType<typeof useSheetDismiss>['pan'];
 
 // ---------------------------------------------------------------- desktop workspace
 
+function DesktopSeek({ d }: { d: TrackData }) {
+  const { track, position, duration, playingVersion } = d;
+  const [scrub, setScrub] = useState<number | null>(null);
+  return (
+    <View style={styles.wavePanel}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12, minHeight: 20 }}>
+        {track.versionCount > 1 ? (
+          <>
+            <Text style={styles.colTitle}>Version {playingVersion?.versionNumber}</Text>
+            <ABPill partner={d.abPartner} onPress={() => d.abPartner && d.playVersion(d.abPartner)} />
+          </>
+        ) : null}
+        <View style={{ flex: 1 }} />
+        <LoopButton trackId={track.id} position={position} duration={duration} bpm={playingVersion?.bpm} />
+        <View style={{ width: 8 }} />
+        <InfoButton version={playingVersion} />
+        <Text style={[styles.time, { color: colors.textDim, marginLeft: 8 }]}>
+          {formatDuration((scrub != null ? scrub * duration : position) * 1000)} / {formatDuration(duration * 1000)}
+        </Text>
+      </View>
+      <Waveform
+        height={88}
+        peaks={playingVersion?.peaks ?? null}
+        progress={d.progress}
+        onSeek={d.seek}
+        onScrub={setScrub}
+        marks={d.marks}
+        loop={d.loopFrac}
+        onLoopChange={d.onLoopChange}
+      />
+    </View>
+  );
+}
+
 function DesktopTrack(d: TrackData) {
-  const { track, item, playing, buffering, position, duration, progress, versions, notes, playingVersion } = d;
+  const { track, item, playing, buffering, duration, versions, notes, playingVersion } = d;
   const owner = useAuth((s) => s.user?.displayName ?? '');
   const tags = useLibrary((s) => s.tags);
   const [width, setWidth] = useState(900);
@@ -581,24 +634,7 @@ function DesktopTrack(d: TrackData) {
           </View>
         ) : null}
 
-        <View style={styles.wavePanel}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12, minHeight: 20 }}>
-            {track.versionCount > 1 ? (
-              <>
-                <Text style={styles.colTitle}>Version {playingVersion?.versionNumber}</Text>
-                <ABPill partner={d.abPartner} onPress={() => d.abPartner && d.playVersion(d.abPartner)} />
-              </>
-            ) : null}
-            <View style={{ flex: 1 }} />
-            <LoopButton trackId={track.id} position={position} duration={duration} bpm={playingVersion?.bpm} />
-            <View style={{ width: 8 }} />
-            <InfoButton version={playingVersion} />
-            <Text style={[styles.time, { color: colors.textDim, marginLeft: 8 }]}>
-              {formatDuration(position * 1000)} / {formatDuration(duration * 1000)}
-            </Text>
-          </View>
-          <Waveform height={88} peaks={playingVersion?.peaks ?? null} progress={progress} onSeek={d.seek} marks={d.marks} loop={d.loopFrac} onLoopChange={d.onLoopChange} />
-        </View>
+        <DesktopSeek d={d} />
 
         {/* Notes up top (the big free-form box beside the short timestamped ones), files below. */}
         <View style={[styles.grid, { flexDirection: twoCol ? 'row' : 'column' }]}>

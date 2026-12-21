@@ -6,6 +6,7 @@ import { AppIconPicker } from '@/components/AppIconPicker';
 import { useBottomChrome } from '@/components/bottomChrome';
 import { Avatar } from '@/components/Cover';
 import { showActiveTab } from '@/components/desktop/tabs';
+import { useSeekStyle } from '@/components/seekStyle';
 import { useTabBarStyle } from '@/components/tabBarStyle';
 import { Button, Divider, IconButton, Text, Touchable } from '@/components/primitives';
 import { api, API_URL } from '@/lib/api';
@@ -44,6 +45,7 @@ export default function Profile() {
   const dl = useDownloads();
   const watcher = useWatcher();
   const tabBar = useTabBarStyle();
+  const seek = useSeekStyle();
   const cloudBytes = tracks.reduce((s, t) => s + (t.currentVersion?.sizeBytes ?? 0), 0);
 
   const rename = async () => {
@@ -145,20 +147,27 @@ export default function Profile() {
         </Group>
       )}
 
-      {Platform.OS === 'ios' ? (
-        <Group title="Appearance">
-          <AppIconPicker />
-          <Divider />
-          <Row
-            label="System tab bar (UIKit)"
-            right={<Switch value={tabBar.style === 'native'} onValueChange={(on) => tabBar.set(on ? 'native' : 'glass')} trackColor={{ true: '#34C759' }} style={{ alignSelf: 'center' }} />}
-          />
-        </Group>
-      ) : isDesktop ? (
-        <Group title="Appearance">
-          <AppIconPicker />
-        </Group>
-      ) : null}
+      <Group title="Appearance">
+        {Platform.OS === 'ios' || isDesktop ? (
+          <>
+            <AppIconPicker />
+            <Divider />
+          </>
+        ) : null}
+        <Row
+          label="Show waveform on songs"
+          right={<Switch value={seek.style === 'waveform'} onValueChange={(on) => seek.set(on ? 'waveform' : 'line')} trackColor={{ true: '#34C759' }} {...(web ? ({ activeThumbColor: '#FFFFFF' } as object) : null)} style={{ alignSelf: 'center' }} />}
+        />
+        {Platform.OS === 'ios' ? (
+          <>
+            <Divider />
+            <Row
+              label="System tab bar (UIKit)"
+              right={<Switch value={tabBar.style === 'native'} onValueChange={(on) => tabBar.set(on ? 'native' : 'glass')} trackColor={{ true: '#34C759' }} style={{ alignSelf: 'center' }} />}
+            />
+          </>
+        ) : null}
+      </Group>
 
       <Group title="About">
         <Row label="Server" value={API_URL.replace(/^https?:\/\//, '')} />

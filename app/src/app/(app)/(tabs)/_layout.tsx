@@ -6,7 +6,7 @@ import { View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { configureSystemTabBar } from '../../../../modules/pocket-tab-bar';
-import { bottomOffset, CHROME_GAP, CHROME_SIDE, TAB_BAR_H } from '@/components/bottomChrome';
+import { bottomOffset, CHROME_GAP, ChromeInset, CHROME_SIDE, TAB_BAR_H } from '@/components/bottomChrome';
 import { GlassTabBar, NowPlaying } from '@/components/GlassTabBar';
 import { haptic } from '@/components/primitives';
 import { useTabBarStyle } from '@/components/tabBarStyle';
@@ -17,7 +17,8 @@ import { colors } from '@/theme';
 
 export default function TabsLayout() {
   const style = useTabBarStyle((s) => s.style);
-  return style === 'native' ? <NativeTabBarLayout /> : <GlassTabsLayout />;
+  const insets = useSafeAreaInsets();
+  return <ChromeInset value={insets.bottom}>{style === 'native' ? <NativeTabBarLayout /> : <GlassTabsLayout />}</ChromeInset>;
 }
 
 /**

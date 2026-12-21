@@ -82,6 +82,8 @@ const POLL_MS = 200;
 let token = 0;
 /** Something is loaded in the engine and ready for play/seek. */
 let loaded = false;
+/** Counts seeks, so a position read before one is ignored. */
+let seeks = 0;
 /** The queue played to the end: play starts it over. */
 let ended = false;
 let poll: ReturnType<typeof setInterval> | null = null;
@@ -150,8 +152,10 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
   const tick = () => {
     const my = token;
+    const at = seeks;
     void engine.status().then((s) => {
-      if (my !== token || !loaded) return;
+      // A reading taken before a seek would flick the playhead back for a moment.
+      if (my !== token || !loaded || at !== seeks) return;
       set({ position: s.position, playing: s.playing });
       if (!s.playing) stopPolling();
     });
@@ -360,6 +364,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       const s = Math.max(0, Math.min(seconds, get().duration || seconds));
       const l = loopFor(current());
       ended = false;
+      seeks++;
       set({ position: l && s >= l.end ? l.start : s });
       if (loaded) engine.seek(s);
     },

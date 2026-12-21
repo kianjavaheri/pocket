@@ -4,10 +4,14 @@ import { GestureDetector, type LongPressGesture, usePanGesture } from 'react-nat
 import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
 
 import { colors } from '@/theme';
+import { useSeekStyle } from './seekStyle';
 
 const BAR = 3;
 const GAP = 2;
 const HANDLE_HIT = 28;
+/** Height of the plain line version (mostly touch area; the line itself is 4pt). */
+const LINE_H = 32;
+const clamp01 = (f: number) => Math.min(1, Math.max(0, f));
 const native = Platform.OS !== 'web';
 
 export interface WaveMark {
@@ -22,13 +26,15 @@ export interface WaveMark {
 /**
  * Tap or drag anywhere to seek. Renders the stored 200-point summary resampled to fit the
  * width; falls back to a flat line when the waveform hasn't been computed yet.
+ * People who turned the waveform off (Profile → Appearance) get a line with a ball instead.
  * With `loop`, the region is highlighted and two drag handles pop out; without it, nothing extra.
  */
 export function Waveform({
   peaks,
   progress,
   onSeek,
-  height = 72,
+  onScrub,
+  height: waveHeight = 72,
   marks = [],
   loop,
   onLoopChange,
@@ -37,6 +43,8 @@ export function Waveform({
   peaks: number[] | null;
   progress: number; // 0..1
   onSeek?: (fraction: number) => void;
+  /** Where the finger is while scrubbing (for a live time readout); null once it's let go. */
+  onScrub?: (fraction: number | null) => void;
   height?: number;
   /** Notes: dots, or short bars for ranges. */
   marks?: WaveMark[];
@@ -46,13 +54,21 @@ export function Waveform({
   /** iPhone: a gesture on a parent that must keep running alongside this one (the sheet's "finger on the waveform" guard). */
   holdGesture?: LongPressGesture;
 }) {
+  const line = useSeekStyle((s) => s.style === 'line');
+  const height = line ? LINE_H : waveHeight;
   const [width, setWidth] = useState(0);
   const [drag, setDrag] = useState<number | null>(null);
   const x0 = useRef(0);
+  const preview = (f: number | null) => {
+    setDrag(f);
+    onScrub?.(f);
+  };
   /** iPhone: what the current touch is doing, decided where it lands. */
-  const touch = useRef<{ mode: 'seek' | 'start' | 'end'; grab: number; width: number; loop: { start: number; end: number } | null }>({
+  const touch = useRef<{ mode: 'seek' | 'start' | 'end'; grab: number; x: number; moved: boolean; width: number; loop: { start: number; end: number } | null }>({
     mode: 'seek',
     grab: 0,
+    x: 0,
+    moved: false,
     width: 1,
     loop: null,
   });
@@ -71,6 +87,8 @@ export function Waveform({
       const w = Math.max(1, width);
       const t = touch.current;
       t.width = w;
+      t.x = e.x;
+      t.moved = false;
       t.loop = loop ?? null;
       t.mode = 'seek';
       if (loop && onLoopChange) {
@@ -83,26 +101,32 @@ export function Waveform({
           return;
         }
       }
-      setDrag(Math.min(1, Math.max(0, e.x / w)));
+      preview(clamp01(e.x / w));
+    },
+    onActivate: () => {
+      touch.current.moved = true;
     },
     onUpdate: (e) => {
       const t = touch.current;
-      if (t.mode === 'seek') setDrag(Math.min(1, Math.max(0, e.x / t.width)));
+      t.x = e.x;
+      if (t.mode === 'seek') preview(clamp01(e.x / t.width));
       else moveHandle(e.x, false);
     },
     onFinalize: (e) => {
       const t = touch.current;
       if (t.mode === 'seek') {
-        if (!e.canceled) onSeek?.(Math.min(1, Math.max(0, e.x / t.width)));
-        setDrag(null);
-      } else moveHandle(e.x, true);
+        // A plain tap never "activates" a drag, so it arrives here as canceled: it still means "go there".
+        // Only a drag the system interrupted is dropped.
+        if (!e.canceled || !t.moved) onSeek?.(clamp01(t.x / t.width));
+        preview(null);
+      } else if (t.moved) moveHandle(t.x, true);
     },
   });
 
   function moveHandle(x: number, final: boolean) {
     const t = touch.current;
     if (!t.loop) return;
-    const f = Math.min(1, Math.max(0, (x - t.grab) / t.width));
+    const f = clamp01((x - t.grab) / t.width);
     const gap = 8 / t.width;
     if (t.mode === 'start') onLoopChange?.(Math.min(f, t.loop.end - gap), t.loop.end, final);
     else onLoopChange?.(t.loop.start, Math.max(f, t.loop.start + gap), final);
@@ -121,7 +145,7 @@ export function Waveform({
   }, [peaks, width]);
 
   const shown = drag ?? progress;
-  const frac = (e: GestureResponderEvent) => Math.min(1, Math.max(0, (e.nativeEvent.pageX - x0.current) / Math.max(1, width)));
+  const frac = (e: GestureResponderEvent) => clamp01((e.nativeEvent.pageX - x0.current) / Math.max(1, width));
 
   const view = (
     <View
@@ -131,17 +155,18 @@ export function Waveform({
       onMoveShouldSetResponder={() => !native && !!onSeek}
       onResponderGrant={(e) => {
         x0.current = e.nativeEvent.pageX - e.nativeEvent.locationX;
-        setDrag(frac(e));
+        preview(frac(e));
       }}
-      onResponderMove={(e) => setDrag(frac(e))}
+      onResponderMove={(e) => preview(frac(e))}
       onResponderRelease={(e) => {
         onSeek?.(frac(e));
-        setDrag(null);
+        preview(null);
       }}
-      onResponderTerminate={() => setDrag(null)}>
+      onResponderTerminate={() => preview(null)}>
       {/* Children ignore touches so locationX is always relative to this container. */}
+      {line ? <SeekLine at={shown} width={width} active={drag != null} /> : null}
       <View pointerEvents="none" style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: GAP }}>
-        {bars.map((v, i) => {
+        {(line ? [] : bars).map((v, i) => {
           const f = (i + 0.5) / bars.length;
           const outside = loop && (f < loop.start || f > loop.end);
           return (
@@ -164,13 +189,13 @@ export function Waveform({
             <View
               key={`m${i}`}
               pointerEvents="none"
-              style={{ position: 'absolute', left: m.at * width, width: Math.max(6, (m.end - m.at) * width), top: -10, height: 4, borderRadius: 2, backgroundColor: m.color, opacity: m.dim ? 0.35 : 0.9 }}
+              style={{ position: 'absolute', left: m.at * width, width: Math.max(6, (m.end - m.at) * width), top: line ? 1 : -10, height: 4, borderRadius: 2, backgroundColor: m.color, opacity: m.dim ? 0.35 : 0.9 }}
             />
           ) : (
             <View
               key={`m${i}`}
               pointerEvents="none"
-              style={{ position: 'absolute', left: m.at * width - 3, top: -11, width: 6, height: 6, borderRadius: 3, backgroundColor: m.color, opacity: m.dim ? 0.35 : 1 }}
+              style={{ position: 'absolute', left: m.at * width - 3, top: line ? 0 : -11, width: 6, height: 6, borderRadius: 3, backgroundColor: m.color, opacity: m.dim ? 0.35 : 1 }}
             />
           ),
         )}
@@ -187,6 +212,21 @@ export function Waveform({
     </View>
   );
   return native ? <GestureDetector gesture={pan}>{view}</GestureDetector> : view;
+}
+
+/** The plain version: a thin line with a ball at the playhead, which grows under a finger. */
+function SeekLine({ at, width, active }: { at: number; width: number; active: boolean }) {
+  const x = clamp01(at) * width;
+  const ball = active ? 18 : 12;
+  return (
+    <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 }}>
+      <View style={{ position: 'absolute', left: 0, right: 0, top: LINE_H / 2 - 2, height: 4, borderRadius: 2, backgroundColor: '#3A3936' }} />
+      <View style={{ position: 'absolute', left: 0, width: x, top: LINE_H / 2 - 2, height: 4, borderRadius: 2, backgroundColor: colors.accent }} />
+      {width > 0 ? (
+        <View style={{ position: 'absolute', left: x - ball / 2, top: (LINE_H - ball) / 2, width: ball, height: ball, borderRadius: ball / 2, backgroundColor: colors.accent }} />
+      ) : null}
+    </View>
+  );
 }
 
 /** One edge of the loop. Wide invisible hit area around a slim line with a grab tab. */

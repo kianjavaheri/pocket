@@ -1,3 +1,4 @@
+import { createContext, use } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { usePlayer } from '@/stores/player';
@@ -11,9 +12,16 @@ export const CHROME_SIDE = 18;
 export const CHROME_GAP = 10;
 export const bottomOffset = (inset: number) => Math.max(inset - 12, 12);
 
+/**
+ * The phone's own bottom inset, read above the tabs. Inside the system tab bar's screens iOS adds the
+ * bar's height to the inset, which would count the bar twice.
+ */
+export const ChromeInset = createContext<number | null>(null);
+
 /** Bottom padding a scrolling screen needs so its last row clears the floating chrome. */
 export function useBottomChrome() {
   const insets = useSafeAreaInsets();
+  const inset = use(ChromeInset) ?? insets.bottom;
   const hasPlayer = usePlayer((s) => s.queue.length > 0);
-  return bottomOffset(insets.bottom) + TAB_BAR_H + (hasPlayer ? NOW_PLAYING_H + CHROME_GAP : 0) + 16;
+  return bottomOffset(inset) + TAB_BAR_H + (hasPlayer ? NOW_PLAYING_H + CHROME_GAP : 0) + 16;
 }
