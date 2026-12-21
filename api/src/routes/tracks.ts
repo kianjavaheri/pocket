@@ -12,6 +12,9 @@ const PART_SIZE = 16 * 1024 * 1024;
 const MAX_AUDIO_BYTES = 4 * 1024 * 1024 * 1024; // 4 GiB
 const MAX_COVER_BYTES = 10 * 1024 * 1024;
 
+/** Artist, album, genre: short free text. "" clears it, like null. */
+const details = z.string().trim().max(200).nullable().optional();
+
 const ctxOf = (c: Context<AppEnv>) => ({ env: c.env, origin: originOf(c.req.raw) });
 
 async function ownedTrack(c: Context<AppEnv>, id: string): Promise<TrackRow> {
@@ -361,6 +364,11 @@ tracks.patch("/:id", async (c) => {
 			tagIds: z.array(z.string()).max(50).optional(),
 			notes: z.string().max(20000).optional(),
 			notesStyle: z.enum(["text", "list"]).optional(),
+			/** Song details; an empty string or null clears one. */
+			artist: details,
+			album: details,
+			genre: details,
+			year: z.number().int().min(1000).max(9999).nullable().optional(),
 			/** A status, or "auto" to hand it back to Pocket. */
 			status: z.enum(["idea", "wip", "mixing", "refining", "done", "auto"]).optional(),
 			/** File under a song as a stem, or null: "this is its own song" (also dismisses a suggestion). */
@@ -397,6 +405,11 @@ tracks.patch("/:id", async (c) => {
 	}
 	if (input.notes !== undefined) stmts.push(DB.prepare("UPDATE tracks SET notes = ? WHERE id = ?").bind(input.notes, t.id));
 	if (input.notesStyle) stmts.push(DB.prepare("UPDATE tracks SET notes_style = ? WHERE id = ?").bind(input.notesStyle, t.id));
+	for (const field of ["artist", "album", "genre", "year"] as const) {
+		const value = input[field];
+		if (value === undefined) continue;
+		stmts.push(DB.prepare(`UPDATE tracks SET ${field} = ? WHERE id = ?`).bind(value === "" ? null : value, t.id));
+	}
 	if (input.title !== undefined) {
 		stmts.push(DB.prepare("UPDATE tracks SET title = ?, title_key = ? WHERE id = ?").bind(input.title, titleKey(input.title), t.id));
 	}

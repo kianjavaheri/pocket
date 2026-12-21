@@ -3,6 +3,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { CalendarDays, Check, ChevronDown, CloudDownload, Layers, Link2, ListTodo, MessageCircle, MessageSquarePlus, MoreHorizontal, Pause, Pencil, Play, Plus, Share, SkipBack, SkipForward, Tag as TagIcon, Trash2, Upload } from 'lucide-react-native';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, ScrollView, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
+import { GestureDetector, ScrollView as GHScrollView } from 'react-native-gesture-handler';
 import Animated from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -12,7 +13,9 @@ import { DownloadButton } from '@/components/DownloadControl';
 import { GeneralNotes } from '@/components/GeneralNotes';
 import { Avatar, Cover } from '@/components/Cover';
 import { DialogHost, Toast } from '@/components/Sheet';
+import { type SheetDrive, useSheetDismiss } from '@/components/sheetDismiss';
 import { ShuffleButton } from '@/components/ShuffleButton';
+import { openSongInfo } from '@/components/SongInfo';
 import { dom } from '@/components/desktop/dom';
 import { followTrackInActiveTab } from '@/components/desktop/tabs';
 import { Button, Field, IconButton, Text, Touchable } from '@/components/primitives';
@@ -57,20 +60,10 @@ export default function TrackScreen() {
 }
 
 /** Interactive iOS Track sheet content, mounted inside TrackSheetOverlay for finger-driven swipe-up. */
-export function MobileTrackView({
-  id,
-  onClose,
-  active = true,
-  headerWrapper,
-}: {
-  id: string;
-  onClose: () => void;
-  active?: boolean;
-  headerWrapper?: (header: ReactNode) => ReactNode;
-}) {
+export function MobileTrackView({ id, onClose, active = true, sheet }: { id: string; onClose: () => void; active?: boolean; sheet?: SheetDrive }) {
   const t = useTrack(id, onClose);
   if (!t.track) return null;
-  return <MobileTrack {...t} track={t.track} onClose={onClose} active={active} headerWrapper={headerWrapper} />;
+  return <MobileTrack {...t} track={t.track} onClose={onClose} active={active} sheet={sheet} />;
 }
 
 // ---------------------------------------------------------------- data
@@ -305,10 +298,14 @@ function MobileTrack(
   d: TrackData & {
     onClose?: () => void;
     active?: boolean;
-    headerWrapper?: (header: ReactNode) => ReactNode;
+    /** Set when shown in the swipe-up sheet: swiping down anywhere closes it. */
+    sheet?: SheetDrive;
   },
 ) {
-  const { track, item, playing, buffering, position, duration, progress, versions, notes, playingVersion, onClose, active = true, headerWrapper } = d;
+  const { track, item, playing, buffering, position, duration, progress, versions, notes, playingVersion, onClose, active = true, sheet } = d;
+  const dismiss = useSheetDismiss(sheet);
+  /** In the sheet the top has no rubber band (a pull there moves the sheet); the bottom keeps it. */
+  const [bounces, setBounces] = useState(false);
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const tags = useLibrary((s) => s.tags);
@@ -325,6 +322,7 @@ function MobileTrack(
 
   const header = (
     <>
+      {sheet ? <View style={styles.grabber} /> : null}
       <View style={styles.mTop}>
         <IconButton label="Close" onPress={close}>
           <ChevronDown size={26} color={colors.text} strokeWidth={1.7} />
@@ -346,6 +344,11 @@ function MobileTrack(
             </Text>
             <Pencil size={14} color={colors.textFaint} strokeWidth={1.8} />
           </Touchable>
+          {track.artist ? (
+            <Text numberOfLines={1} style={{ fontSize: 15, color: colors.textDim, marginTop: -4 }}>
+              {track.artist}
+            </Text>
+          ) : null}
           <View style={styles.subline}>
             {track.parentId ? <StemOf track={track} /> : <StatusPill track={track} />}
             {track.versionCount > 1 ? (
@@ -367,12 +370,38 @@ function MobileTrack(
   );
 
   return (
-    <View style={styles.screen}>
-      <ScrollView contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 8, paddingBottom: insets.bottom + 32 }}>
-        {headerWrapper ? headerWrapper(header) : header}
+    <SheetScreen
+      pan={dismiss.enabled ? dismiss.pan : null}
+      overlay={
+        // Only claim dialog/toast scope while this sheet is actually open.
+        active ? (
+          <>
+            <DialogHost scope="track" inline />
+            <Toast scope="track" />
+          </>
+        ) : null
+      }>
+      <GHScrollView
+        contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 8, paddingBottom: insets.bottom + 32 }}
+        bounces={!dismiss.enabled || bounces}
+        scrollEnabled={!dismiss.locked}
+        scrollEventThrottle={16}
+        onScroll={(e) => {
+          const y = e.nativeEvent.contentOffset.y;
+          dismiss.onScrollY(y);
+          if (y > 40 !== bounces) setBounces(y > 40);
+        }}
+        simultaneousWith={dismiss.enabled ? dismiss.pan : undefined}
+        onGestureUpdate_CAN_CAUSE_INFINITE_RERENDER={dismiss.enabled ? dismiss.onScrollGesture : undefined}>
+        {header}
 
         <View style={{ marginTop: 22 }}>
-          <Waveform height={56} peaks={playingVersion?.peaks ?? null} progress={progress} onSeek={d.seek} marks={d.marks} loop={d.loopFrac} onLoopChange={d.onLoopChange} />
+          {/* A finger on the waveform scrubs or drags the loop; it never pulls the sheet. */}
+          <GestureDetector gesture={dismiss.hold}>
+            <View>
+              <Waveform height={56} peaks={playingVersion?.peaks ?? null} progress={progress} onSeek={d.seek} marks={d.marks} loop={d.loopFrac} onLoopChange={d.onLoopChange} holdGesture={dismiss.hold} />
+            </View>
+          </GestureDetector>
           <View style={styles.times}>
             <Text style={styles.time}>{formatDuration(position * 1000)}</Text>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 18 }}>
@@ -445,17 +474,27 @@ function MobileTrack(
         </Section>
 
         <StemsSection song={track} />
-      </ScrollView>
-      {/* Only claim dialog/toast scope while this sheet is actually open. */}
-      {active ? (
-        <>
-          <DialogHost scope="track" inline />
-          <Toast scope="track" />
-        </>
-      ) : null}
+      </GHScrollView>
+    </SheetScreen>
+  );
+}
+
+/** The phone track screen. In the sheet, a swipe down anywhere on the content (not the dialogs above it) closes it. */
+function SheetScreen({ pan, overlay, children }: { pan: SheetPan | null; overlay: ReactNode; children: ReactNode }) {
+  return (
+    <View style={styles.screen}>
+      {pan ? (
+        <GestureDetector gesture={pan}>
+          <View style={{ flex: 1 }}>{children}</View>
+        </GestureDetector>
+      ) : (
+        children
+      )}
+      {overlay}
     </View>
   );
 }
+type SheetPan = ReturnType<typeof useSheetDismiss>['pan'];
 
 // ---------------------------------------------------------------- desktop workspace
 
@@ -481,14 +520,17 @@ function DesktopTrack(d: TrackData) {
     <ScrollView style={styles.screen} contentContainerStyle={{ padding: 36, paddingTop: 20 }} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
       <Animated.View style={[{ maxWidth: 1080, width: '100%', alignSelf: 'center' }, enter]}>
         <View style={styles.hero}>
-          <Cover title={track.title} url={track.coverUrl} size={width > 640 ? 152 : 96} radius={10} />
+          <Touchable onPress={() => openSongInfo(track)} accessibilityLabel="Edit song info" {...(web ? ({ title: 'Edit song info' } as object) : null)}>
+            <Cover title={track.title} url={track.coverUrl} size={width > 640 ? 152 : 96} radius={10} />
+          </Touchable>
           <View style={{ flex: 1, minWidth: 0, gap: 8, justifyContent: 'flex-end' }}>
             <DesktopTitle track={track} wide={width > 640} />
             <View style={styles.metaRow}>
               {track.parentId ? <StemOf track={track} /> : <StatusPill track={track} compact />}
+              {/* The artist from Song info, else whoever uploaded it. */}
               <View style={styles.metaItem}>
-                <Avatar name={owner} size={18} bg={colors.surfaceHigh} />
-                <Text style={styles.metaStrong}>{owner}</Text>
+                <Avatar name={track.artist || owner} size={18} bg={colors.surfaceHigh} />
+                <Text style={styles.metaStrong}>{track.artist || owner}</Text>
               </View>
               <View style={styles.metaDot} />
               <View style={styles.metaItem}>
@@ -974,6 +1016,7 @@ function Section({ title, action, children }: { title: string; action?: { label:
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
   mTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginHorizontal: -8 },
+  grabber: { alignSelf: 'center', width: 36, height: 4, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.22)', marginTop: -2, marginBottom: 2 },
   times: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 6 },
   time: { fontSize: 11.5, color: colors.textDim, fontVariant: ['tabular-nums'] },
   mControls: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 14, marginHorizontal: -4 },

@@ -1,16 +1,21 @@
 // Actions on many songs at once (select mode in the library and collections, desktop and phone).
 import { autoStatus, STATUS_COLORS, type Track, TRACK_STATUSES, type TrackStatus } from '@shared/types';
-import { Check, Minus, Plus, Sparkles } from 'lucide-react-native';
+import { Check, CircleDot, FileDown, GitMerge, ImageIcon, Layers, ListPlus, Merge, Minus, Play, Plus, Sparkles, Tag as TagIcon, Trash2 } from 'lucide-react-native';
 import { useMemo } from 'react';
 import { Platform, ScrollView, View } from 'react-native';
 
 import { api, ApiError } from '@/lib/api';
+import { canSaveMany } from '@/lib/saveFile';
 import { useDownloads } from '@/stores/downloads';
 import { findTrack, useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
-import { ui } from '@/stores/ui';
+import { type SheetAction, ui } from '@/stores/ui';
 import { colors, tints } from '@/theme';
+import { saveFiles } from './actions';
+import { openAddToCollection } from './collections';
 import { Text, Touchable } from './primitives';
+import { openSongInfo, openBulkSongInfo } from './SongInfo';
+import { openCombinePicker, openManyToSong } from './stems';
 
 const web = Platform.OS === 'web';
 const report = (e: unknown) => ui.toast(e instanceof ApiError ? e.message : 'Something went wrong.');
@@ -151,3 +156,43 @@ export function bulkDownload(ids: string[]) {
 
 /** With shuffle on this starts anywhere in the picked songs, like Play on a list. */
 export const bulkPlay = (ids: string[]) => void usePlayer.getState().playTracks(ids);
+
+/**
+ * Right-click on picked songs: everything that makes sense for many at once. `extra` adds the page's
+ * own (e.g. Remove from this collection); `done` leaves select mode after a delete.
+ */
+export function openBulkMenu(ids: string[], { extra = [], done }: { extra?: SheetAction[]; done?: () => void } = {}) {
+  const tracks = tracksOf(ids);
+  if (!tracks.length) return;
+  const n = tracks.length;
+  const ic = { size: 20, color: colors.text, strokeWidth: 1.6 };
+  const lib = useLibrary.getState();
+  // Songs with stems of their own can't become stems or versions of something else.
+  const movable = tracks.filter((t) => !t.parentId && !lib.stems.some((s) => s.parentId === t.id));
+  const actions: SheetAction[] = [
+    { label: `Play ${songs(n)}`, icon: <Play {...ic} />, onPress: () => bulkPlay(ids) },
+    { label: 'Add to collection…', icon: <ListPlus {...ic} />, onPress: () => openAddToCollection(ids), separatorBefore: true },
+    { label: 'Tags…', icon: <TagIcon {...ic} />, onPress: () => openBulkTags(ids) },
+    { label: 'Status…', icon: <CircleDot {...ic} />, onPress: () => openBulkStatus(ids) },
+    { label: 'Song info & cover…', icon: <ImageIcon {...ic} />, onPress: () => (n === 1 ? openSongInfo(tracks[0]!) : openBulkSongInfo(ids)) },
+    ...(canSaveMany ? [{ label: `Save ${n === 1 ? 'file' : `${n} files`}…`, icon: <FileDown {...ic} />, onPress: () => void saveFiles(tracks) }] : []),
+  ];
+  if (movable.length === n && n > 1) {
+    actions.push({ label: 'Combine into one song…', icon: <Merge {...ic} />, onPress: () => openCombinePicker(tracks), separatorBefore: true });
+  }
+  if (movable.length === n) {
+    actions.push(
+      { label: 'Versions of another song…', icon: <GitMerge {...ic} />, onPress: () => openManyToSong(tracks, 'version'), separatorBefore: n === 1 },
+      { label: 'Stems of another song…', icon: <Layers {...ic} />, onPress: () => openManyToSong(tracks, 'stem') },
+    );
+  }
+  if (extra.length) actions.push(...extra.map((a, i) => (i === 0 ? { ...a, separatorBefore: true } : a)));
+  actions.push({
+    label: `Delete ${songs(n)}`,
+    icon: <Trash2 {...ic} color={colors.danger} />,
+    destructive: true,
+    separatorBefore: true,
+    onPress: () => void bulkDelete(ids).then((gone) => gone && done?.()),
+  });
+  ui.actions({ title: songs(n), actions });
+}

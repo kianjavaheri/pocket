@@ -40,6 +40,10 @@ export interface TrackRow {
 	cover_key: string | null;
 	notes: string | null;
 	notes_style?: string | null;
+	artist?: string | null;
+	album?: string | null;
+	genre?: string | null;
+	year?: number | null;
 	status: TrackStatus;
 	status_auto: number;
 	parent_id: string | null;
@@ -125,6 +129,10 @@ export async function loadTracks(ctx: Ctx, userId: string, trackId?: string): Pr
 				coverUrl: await cover(ctx, t.cover_key),
 				notes: t.notes ?? "",
 				notesStyle: t.notes_style === "list" ? "list" : "text",
+				artist: t.artist ?? null,
+				album: t.album ?? null,
+				genre: t.genre ?? null,
+				year: t.year ?? null,
 				parentId: t.parent_id ?? null,
 				// A suggestion pointing at a song that's gone (or now a stem) is stale.
 				suggestedParentId: t.suggestion_ok ? t.suggested_parent_id : null,

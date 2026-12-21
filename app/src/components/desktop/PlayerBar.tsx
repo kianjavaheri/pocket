@@ -69,9 +69,12 @@ export function PlayerBar({ compact }: { compact?: boolean }) {
               <Text numberOfLines={1} style={{ fontFamily: fonts.semibold, fontSize: 13, color: colors.text }}>
                 {track.title}
               </Text>
-              <Text numberOfLines={1} style={{ fontSize: 11.5, color: colors.textDim, marginTop: 1 }}>
-                {track.versionCount > 1 ? `Version ${versionNumber} of ${track.versionCount}` : 'Pocket'}
-              </Text>
+              {/* Only what the owner set (artist) and which version: nothing filler. */}
+              {track.artist || track.versionCount > 1 ? (
+                <Text numberOfLines={1} style={{ fontSize: 11.5, color: colors.textDim, marginTop: 1 }}>
+                  {[track.artist, track.versionCount > 1 ? `Version ${versionNumber} of ${track.versionCount}` : null].filter(Boolean).join(' · ')}
+                </Text>
+              ) : null}
             </View>
           </Touchable>
         ) : null}

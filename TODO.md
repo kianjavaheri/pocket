@@ -1,0 +1,18 @@
+# Pocket: later
+
+Ideas we've agreed to build, but not yet.
+
+## Audio tools
+- **Audio from video.** Import a video (screen recording, phone clip, downloaded video) and keep just its audio as a new song (MP3 or WAV).
+- **Trim.** Cut silence or extra material off the start and end of a version. Save it as a new version so the original stays.
+- **Chop.** Split a version at the playhead, or export just a selection (the loop region is a natural starting point).
+
+## Feedback still to come
+- A friend is going to list what bothered them in other music apps they've used. Add those here when they arrive.
+
+## Parked earlier
+- Activity tab (who listened, what changed).
+- Smart filters (saved searches).
+- CarPlay browsing. Apple has to grant the `com.apple.developer.carplay-audio` entitlement first. Now Playing already shows in the car.
+- Sign in with Apple on the web (needs an Apple Services ID).
+- Rate-limit sign-in attempts.

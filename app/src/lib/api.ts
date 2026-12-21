@@ -23,6 +23,19 @@ import type {
 // WinterCG fetch on native (supports binary bodies + streaming); plain browser fetch on web.
 import { fetch } from 'expo/fetch';
 
+/** Fields PATCH /api/tracks/:id changes. Song details take "" (or null) to clear. */
+export interface TrackPatch {
+  title?: string;
+  tagIds?: string[];
+  notes?: string;
+  notesStyle?: NotesStyle;
+  status?: TrackStatus | 'auto';
+  artist?: string | null;
+  album?: string | null;
+  genre?: string | null;
+  year?: number | null;
+}
+
 export const API_URL = (process.env.EXPO_PUBLIC_API_URL ?? 'https://pocket.kianjavaheri911.workers.dev').replace(/\/$/, '');
 
 export class ApiError extends Error {
@@ -106,8 +119,7 @@ export const api = {
   library: () => request<Library>('GET', '/api/library'),
 
   track: (id: string) => request<Track>('GET', `/api/tracks/${id}`),
-  updateTrack: (id: string, patch: { title?: string; tagIds?: string[]; notes?: string; notesStyle?: NotesStyle; status?: TrackStatus | 'auto' }) =>
-    request<Track>('PATCH', `/api/tracks/${id}`, patch),
+  updateTrack: (id: string, patch: TrackPatch) => request<Track>('PATCH', `/api/tracks/${id}`, patch),
   deleteTrack: (id: string) => request<void>('DELETE', `/api/tracks/${id}`),
   versions: (id: string) => request<TrackVersion[]>('GET', `/api/tracks/${id}/versions`),
   setCurrentVersion: (id: string, versionId: string) => request<Track>('POST', `/api/tracks/${id}/current`, { versionId }),

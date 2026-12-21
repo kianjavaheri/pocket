@@ -1,5 +1,6 @@
 import type { Track, TrackVersion } from '@shared/types';
 import { useEffect, useRef } from 'react';
+import { Platform } from 'react-native';
 import { create } from 'zustand';
 
 import { api, type VersionPatch } from '@/lib/api';
@@ -9,7 +10,6 @@ import type { EngineLoop, EngineSource } from '@/lib/engine.types';
 import { markPlayed } from '@/lib/history';
 import { patchFrom } from '@/lib/measure';
 import { kv } from '@/lib/storage';
-import { useAuth } from './auth';
 import { useDownloads } from './downloads';
 import { findTrack, trackById, useLibrary } from './library';
 import { ui } from './ui';
@@ -97,9 +97,10 @@ const sourceOf = (v: TrackVersion): EngineSource => ({ id: v.id, url: v.url, fil
 function metadataFor(item: QueueItem | undefined) {
   const t = item ? trackById(item.trackId) : undefined;
   return {
-    title: t?.title ?? 'Pocket',
-    artist: useAuth.getState().user?.displayName ?? '',
-    album: item && item.version.versionNumber > 1 ? `v${item.version.versionNumber}` : 'Pocket',
+    // Only what the owner typed in (Song info): no account name or app name filling the gaps.
+    title: t?.title ?? '',
+    artist: t?.artist ?? '',
+    album: t?.album ?? '',
     artworkUrl: t?.coverUrl ?? undefined,
   };
 }
@@ -385,18 +386,22 @@ export const usePlayer = create<PlayerState>((set, get) => {
       loopTimer = null;
       if (!loaded) return;
       const mine = loopFor(current());
-      // Dragging a handle: settle on the final spot instead of re-arming the engine on every move.
       if (keepPlayhead) {
+        // Dragging a handle. On iPhone a loop change re-arms the player (a brief restart), so it waits
+        // for the finger to lift; the browser retargets the live loop for free, so it follows along.
+        if (Platform.OS !== 'web') return;
         loopTimer = setTimeout(() => {
           loopTimer = null;
           engine.setLoop(loopFor(current()));
         }, 90);
         return;
       }
+      // Both engines already jump to the loop start when the playhead is past the new end.
       engine.setLoop(mine);
       if (mine) {
         const p = get().position;
-        if (p < mine.start || p >= mine.end) get().seek(mine.start);
+        if (p >= mine.end) set({ position: mine.start });
+        else if (p < mine.start) get().seek(mine.start);
       }
     },
     toggleMute() {
@@ -536,4 +541,15 @@ void kv.get<{ volume: number; muted: boolean }>(VOLUME_KEY).then((v) => {
   if (!v) return;
   usePlayer.setState({ volume: v.volume, muted: v.muted });
   engine.setVolume(v.muted ? 0 : v.volume);
+});
+
+// Song info edited while it plays (title, artist, cover…): the lock screen and car display follow.
+useLibrary.subscribe((s, prev) => {
+  const p = usePlayer.getState();
+  const item = p.queue[p.index];
+  if (!item || !loaded) return;
+  const now = findTrack(s, item.trackId);
+  const before = findTrack(prev, item.trackId);
+  if (!now || (now.title === before?.title && now.artist === before?.artist && now.album === before?.album && now.coverUrl === before?.coverUrl)) return;
+  engine.setNowPlaying(metadataFor(item), p.upNext != null, p.queue.length > 1);
 });

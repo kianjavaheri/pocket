@@ -43,6 +43,15 @@ export async function mergeTracks(DB: D1Database, bucket: R2Bucket, target: Row,
 			DB.prepare("UPDATE shares SET target_id = ?1 WHERE kind = 'track' AND target_id = ?2").bind(target.id, s.id),
 			DB.prepare("UPDATE tracks SET parent_id = ?1 WHERE parent_id = ?2").bind(target.id, s.id),
 			DB.prepare("UPDATE tracks SET suggested_parent_id = ?1 WHERE suggested_parent_id = ?2").bind(target.id, s.id),
+			// Song details the target doesn't have yet come along (artist, album…); the target's own win.
+			DB.prepare(
+				`UPDATE tracks SET
+				   artist = COALESCE(artist, (SELECT artist FROM tracks WHERE id = ?2)),
+				   album = COALESCE(album, (SELECT album FROM tracks WHERE id = ?2)),
+				   genre = COALESCE(genre, (SELECT genre FROM tracks WHERE id = ?2)),
+				   year = COALESCE(year, (SELECT year FROM tracks WHERE id = ?2))
+				 WHERE id = ?1`,
+			).bind(target.id, s.id),
 			DB.prepare("DELETE FROM tracks WHERE id = ?").bind(s.id),
 		);
 	}

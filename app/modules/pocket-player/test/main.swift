@@ -127,6 +127,35 @@ func editLoopTest(_ url: URL, tol: Float) {
   allOk = compare("\(url.lastPathComponent) set/clear loop while playing", h.out[0], want, tol: tol) && allOk
 }
 
+/// What a loop-handle drag does on release: move the loop after it has already wrapped, then pull the
+/// end in behind the playhead (jumps to the loop start), then edit it while paused.
+func dragLoopTest(_ url: URL, tol: Float) {
+  let src = fullDecode(url)
+  let rate = try! AVAudioFile(forReading: url).processingFormat.sampleRate
+  let h = Harness(rate: rate)
+  let fr = { (s: Double) in Int((s * rate).rounded()) }
+  try! h.player.load(url, at: 1.0, loop: (1.0, 1.5))
+  try! h.player.play()
+  h.render(0.9) // 1.0 → 1.5, then 1.0 → 1.4
+  h.player.setLoop((1.2, 1.8)) // playhead inside the new loop: carry on to 1.8, wrap to 1.2
+  h.render(0.6) // 1.4 → 1.8, 1.2 → 1.4
+  h.player.setLoop((1.0, 1.3)) // end now behind the playhead: back to the start
+  h.render(0.4) // 1.0 → 1.3, 1.0 → 1.1
+  h.player.pause()
+  h.player.setLoop((2.0, 2.4)) // paused before the new loop: plays up to it, then loops
+  try! h.player.play()
+  h.render(0.3)
+  var want = Array(src[0][fr(1.0)..<fr(1.5)]) + Array(src[0][fr(1.0)..<fr(1.4)])
+  want += Array(src[0][fr(1.4)..<fr(1.8)]) + Array(src[0][fr(1.2)..<fr(1.4)])
+  want += Array(src[0][fr(1.0)..<fr(1.3)]) + Array(src[0][fr(1.0)..<fr(1.1)])
+  want += Array(src[0][fr(1.1)..<fr(1.4)])
+  let n = min(h.out[0].count, want.count)
+  allOk = compare("\(url.lastPathComponent) loop edits after a wrap / behind the playhead / paused", Array(h.out[0].prefix(n)), Array(want.prefix(n)), tol: tol) && allOk
+  let posOk = abs(h.player.position - 1.4) < 0.02
+  print("\(posOk ? "PASS" : "FAIL") position after edits \(String(format: "%.3f", h.player.position)) (want 1.400)")
+  allOk = posOk && allOk
+}
+
 func endTest(_ url: URL) {
   let rate = try! AVAudioFile(forReading: url).processingFormat.sampleRate
   let h = Harness(rate: rate)
@@ -151,6 +180,7 @@ for (url, tol) in [(wav, Float(0)), (mp3, Float(1e-5)), (m4a, Float(1e-5))] {
   loopTest(url, tol: tol)
   seekTest(url, tol: tol, preroll: url == m4a ? 0.02 : 0)
   editLoopTest(url, tol: tol)
+  dragLoopTest(url, tol: tol)
   endTest(url)
 }
 print(allOk ? "ALL PASS" : "SOME FAILED")

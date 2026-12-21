@@ -328,7 +328,11 @@ export function NowPlaying() {
               <Text numberOfLines={1} style={{ fontFamily: fonts.semibold, fontSize: 14.5, color: colors.text }}>
                 {track.title}
               </Text>
-              {track.versionCount > 1 ? <Text style={{ fontSize: 11.5, color: colors.textDim, marginTop: 1 }}>Version {versionNumber}</Text> : null}
+              {track.artist || track.versionCount > 1 ? (
+                <Text numberOfLines={1} style={{ fontSize: 11.5, color: colors.textDim, marginTop: 1 }}>
+                  {[track.artist, track.versionCount > 1 ? `Version ${versionNumber}` : null].filter(Boolean).join(' · ')}
+                </Text>
+              ) : null}
             </View>
             {buffering && !playing ? <ActivityIndicator size="small" color={colors.textDim} /> : null}
             <Pressable

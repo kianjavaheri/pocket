@@ -99,7 +99,14 @@ export function Sidebar({ style, onNavigate, hideToggle }: { style?: object; onN
       </View>
 
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 8, paddingBottom: 12 }}>
-        <LibraryButton count={songs.length} onPress={nav('/')} />
+        {/* Library never replaces the page you're on: it opens in its own tab, or switches to the one that has it. */}
+        <LibraryButton
+          count={songs.length}
+          onPress={() => {
+            openInNewTab('/');
+            onNavigate?.();
+          }}
+        />
         <NavRow path="/todo" icon={ic(ListTodo)} label="To-do" count={todoCount} onPress={nav('/todo')} />
         <NavRow path="/recent" icon={ic(History)} label="Recently played" onPress={nav('/recent')} />
         {review ? <NavRow path="/review" icon={ic(Layers)} label="Unsorted" count={review} countColor="#F2B880" onPress={nav('/review')} /> : null}
@@ -334,7 +341,8 @@ const styles = StyleSheet.create({
     cursor: 'default' as 'auto',
   },
   libraryIcon: { width: 26, height: 26, borderRadius: 7, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
-  navRow: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 30, paddingHorizontal: 8, borderRadius: 7, cursor: 'default' as 'auto' },
+  // A little air between rows so neighbouring hover highlights don't merge into one block.
+  navRow: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 30, marginBottom: 2, paddingHorizontal: 8, borderRadius: 7, cursor: 'default' as 'auto' },
   navIcon: { width: 20, alignItems: 'center', justifyContent: 'center' },
   count: { fontSize: 11.5, color: colors.textFaint, fontVariant: ['tabular-nums'] },
   sectionHead: { flexDirection: 'row', alignItems: 'center', paddingLeft: 8, paddingRight: 2, height: 28, marginTop: 14 },

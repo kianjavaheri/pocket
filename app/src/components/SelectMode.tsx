@@ -1,10 +1,10 @@
 // iPhone select mode: tick songs in a list, then act on all of them from a bar above the player.
-import { Check, CloudDownload, ListPlus, Tag, Trash2 } from 'lucide-react-native';
+import { Check, CloudDownload, ListPlus, MoreHorizontal, Tag } from 'lucide-react-native';
 import { type ReactNode, useMemo, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import Animated, { FadeIn, FadeInDown, FadeOutDown } from 'react-native-reanimated';
 
-import { bulkDelete, bulkDownload, openBulkStatus, openBulkTags } from '@/components/bulk';
+import { bulkDownload, openBulkMenu, openBulkStatus, openBulkTags } from '@/components/bulk';
 import { openAddToCollection } from '@/components/collections';
 import { useDownloads } from '@/stores/downloads';
 import { colors, fonts } from '@/theme';
@@ -71,7 +71,16 @@ export function SelectActions({ ids, extra = [], onDone }: { ids: string[]; extr
     { label: 'Status', icon: <View style={styles.statusIcon} />, onPress: () => openBulkStatus(ids) },
     ...extra,
     ...(offline ? [{ label: 'Download', icon: <CloudDownload {...ic} />, onPress: () => bulkDownload(ids) }] : []),
-    { label: 'Delete', danger: true, icon: <Trash2 {...ic} color={colors.danger} />, onPress: () => void bulkDelete(ids).then((gone) => gone && onDone()) },
+    // Song info, combining, versions/stems of another song, delete…
+    {
+      label: 'More',
+      icon: <MoreHorizontal {...ic} />,
+      onPress: () =>
+        openBulkMenu(ids, {
+          extra: extra.map((a) => ({ label: a.label, icon: a.icon, onPress: a.onPress, destructive: a.danger })),
+          done: onDone,
+        }),
+    },
   ];
   const off = !ids.length;
   return (

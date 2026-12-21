@@ -4,6 +4,7 @@ import { HTTPException } from "hono/http-exception";
 import { createRouter, originOf } from "./context.ts";
 import { hubFor } from "./live.ts";
 import { serveObject, verifyMediaSig } from "./lib/media.ts";
+import { type SongTags, taggedDownload } from "./lib/tags.ts";
 import { auth, me, requireAuth, userForToken } from "./routes/auth.ts";
 import { notes, packs, tags } from "./routes/collections.ts";
 import { publicShares, resolveShare, shares, unlockShare } from "./routes/shares.ts";
@@ -36,15 +37,47 @@ app.get("/api/media/*", async (c) => {
 	if (!(await verifyMediaSig(c.env.MEDIA_SECRET, key, c.req.query("exp"), c.req.query("sig")))) {
 		return c.json({ error: "forbidden", message: "Link expired or invalid." }, 403);
 	}
-	const res = await serveObject(c.env.BUCKET, key, c.req.raw);
-	// Share-page downloads: save under the original file name instead of playing inline.
+	// Downloads: save under the original file name instead of playing inline, with the song's
+	// details (title, artist, cover…) written into the file. Streaming (ranged) requests get the file as stored.
 	const dl = c.req.query("dl");
+	const tagged = dl && !c.req.header("range") ? await downloadWithTags(c.env, key) : null;
+	const res = tagged ?? (await serveObject(c.env.BUCKET, key, c.req.raw));
 	if (dl && res.ok) {
 		const name = dl.replace(/["\\\r\n]/g, "").slice(0, 200) || "audio";
 		res.headers.set("content-disposition", `attachment; filename="${name.replace(/[^\x20-\x7e]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(name)}`);
 	}
 	return res;
 });
+
+/** Audio keys look like u/<user>/a/<track>/<version>.<ext>; the version says which song it belongs to now. */
+async function downloadWithTags(env: Env, key: string): Promise<Response | null> {
+	const versionId = key.match(/^u\/[^/]+\/a\/[^/]+\/([^/.]+)\.[a-z0-9]+$/i)?.[1];
+	if (!versionId) return null;
+	const t = await env.DB.prepare(
+		"SELECT t.title, t.artist, t.album, t.genre, t.year, t.cover_key, v.mime FROM track_versions v JOIN tracks t ON t.id = v.track_id WHERE v.id = ? AND v.r2_key = ?",
+	)
+		.bind(versionId, key)
+		.first<{ title: string; artist: string | null; album: string | null; genre: string | null; year: number | null; cover_key: string | null; mime: string }>();
+	if (!t) return null;
+	let cover: SongTags["cover"] = null;
+	const ext = t.cover_key?.split(".").pop()?.toLowerCase();
+	// Car stereos and most players only read JPEG and PNG artwork.
+	if (t.cover_key && (ext === "jpg" || ext === "jpeg" || ext === "png")) {
+		const img = await env.BUCKET.get(t.cover_key);
+		if (img) cover = { mime: ext === "png" ? "image/png" : "image/jpeg", data: new Uint8Array(await img.arrayBuffer()) };
+	}
+	const headers = new Headers({
+		"content-type": t.mime || "application/octet-stream",
+		"cache-control": "private, no-store",
+		"access-control-allow-origin": "*",
+		"access-control-expose-headers": "content-length, content-disposition",
+	});
+	try {
+		return await taggedDownload(env.BUCKET, key, { title: t.title, artist: t.artist, album: t.album, genre: t.genre, year: t.year, cover }, headers);
+	} catch {
+		return null;
+	}
+}
 
 // Share pages. Password-protected links remember the visitor with a per-link cookie.
 const shareCookie = (token: string) => `ps_${token}`;

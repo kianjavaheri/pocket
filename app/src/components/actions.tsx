@@ -17,12 +17,14 @@ import {
   Trash2,
   Upload,
   Check,
+  FileDown,
   Plus,
 } from 'lucide-react-native';
 import { Platform, ScrollView, View } from 'react-native';
 
 import { api, ApiError } from '@/lib/api';
-import { pickAudio, pickImage } from '@/lib/pick';
+import { pickAudio } from '@/lib/pick';
+import { saveSongFiles } from '@/lib/saveFile';
 import { useDownloads } from '@/stores/downloads';
 import { findTrack, trackById, useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
@@ -31,6 +33,7 @@ import { useUploads } from '@/stores/uploads';
 import { colors, tints } from '@/theme';
 import { Text, Touchable } from './primitives';
 import { openShareSheet } from './ShareSheet';
+import { openSongInfo } from './SongInfo';
 import { openAddToCollection } from './collections';
 import { makeOwnSong, openMoveToSong, openTrack } from './stems';
 import { closeTrackSheetIfOpen } from './TrackSheet';
@@ -73,7 +76,8 @@ export function openTrackActions(track: Track, opts: { withPlay?: boolean; extra
     { label: 'Upload new version', icon: <Upload {...ic} />, onPress: () => uploadNewVersion(track) },
     { label: 'Share…', icon: <Link2 {...ic} />, onPress: () => shareLink(track.id, track.title) },
     { label: 'Rename', icon: <Pencil {...ic} />, onPress: () => renameTrack(track), separatorBefore: true },
-    { label: track.coverUrl ? 'Change cover' : 'Add cover', icon: <ImageIcon {...ic} />, onPress: () => changeCover(track) },
+    { label: 'Song info & cover…', icon: <ImageIcon {...ic} />, onPress: () => openSongInfo(track) },
+    { label: web ? 'Save file…' : 'Share file…', icon: <FileDown {...ic} />, onPress: () => void saveFiles([track]) },
     ...(!track.parentId && !useLibrary.getState().stems.some((x) => x.parentId === track.id)
       ? [
           { label: 'File as a stem of…', icon: <Layers {...ic} />, onPress: () => openMoveToSong(track) },
@@ -97,6 +101,16 @@ export function openStemActions(stem: Track, song: Track | undefined) {
   });
 }
 
+/** Save (desktop) or share (iPhone) songs' files, with their song info written in. */
+export async function saveFiles(tracks: Track[]) {
+  try {
+    const n = await saveSongFiles(tracks);
+    if (n && web) ui.toast(n === 1 ? 'Saved' : `Saved ${n} files`);
+  } catch (e) {
+    report(e);
+  }
+}
+
 export async function uploadNewVersion(track: Track) {
   const sources = await pickAudio(false);
   if (!sources.length) return;
@@ -118,33 +132,6 @@ export async function saveTrackTitle(track: Track, next: string) {
 export async function renameTrack(track: Track) {
   const title = await ui.prompt({ title: 'Rename track', initial: track.title, confirmLabel: 'Save' });
   if (title) await saveTrackTitle(track, title);
-}
-
-async function changeCover(track: Track) {
-  if (track.coverUrl) {
-    ui.actions({
-      title: 'Cover',
-      actions: [
-        { label: 'Choose image', icon: <ImageIcon {...ic} />, onPress: () => void uploadCover(track) },
-        {
-          label: 'Use monogram',
-          icon: <Trash2 {...icDanger} />,
-          destructive: true,
-          onPress: () => void api.removeCover(track.id).then(useLibrary.getState().upsertTrack, report),
-        },
-      ],
-    });
-  } else await uploadCover(track);
-}
-
-async function uploadCover(track: Track) {
-  const img = await pickImage();
-  if (!img) return;
-  try {
-    useLibrary.getState().upsertTrack(await api.uploadCover(track.id, img.body, img.type));
-  } catch (e) {
-    report(e);
-  }
 }
 
 async function deleteTrack(track: Track) {

@@ -1,16 +1,12 @@
-import { createContext, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
-import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
 import Animated, { interpolate, type SharedValue, useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { scheduleOnRN } from 'react-native-worklets';
 
 import { MobileTrackView } from '@/app/(app)/track/[id]';
 import { useCurrentTrack, useFollowPlayback } from '@/stores/player';
 import { colors } from '@/theme';
-import { haptic } from './primitives';
-
-const SHEET_SPRING = { damping: 28, stiffness: 300, mass: 0.85 };
+import { SHEET_SPRING } from './sheetDismiss';
 
 export interface TrackSheetApi {
   sheetY: SharedValue<number>;
@@ -116,41 +112,7 @@ export function TrackSheetProvider({ children }: { children: ReactNode }) {
     };
   }, [open, close]);
 
-  // Only true while a real dismiss drag is in progress. Taps on the header (Close, More) also
-  // run onFinalize, and must not snap the sheet back open after Close has started closing it.
-  const dragging = useSharedValue(false);
-  const dismissPan = usePanGesture({
-    activeOffsetY: 10,
-    failOffsetX: [-18, 18],
-    onActivate: () => {
-      'worklet';
-      dragging.set(true);
-    },
-    onUpdate: (e) => {
-      'worklet';
-      const y = e.translationY > 0 ? e.translationY : e.translationY * 0.15;
-      sheetY.set(y);
-    },
-    onDeactivate: (e) => {
-      'worklet';
-      const h = screenH.get();
-      const shouldClose = e.translationY > h * 0.22 || e.velocityY > 650;
-      dragging.set(false);
-      sheetY.set(withSpring(shouldClose ? h : 0, { ...SHEET_SPRING, velocity: e.velocityY }));
-      if (shouldClose) {
-        scheduleOnRN(haptic);
-        scheduleOnRN(finishInteractive, false);
-      }
-    },
-    onFinalize: () => {
-      'worklet';
-      // A drag that started but never got a proper end: settle back open.
-      if (dragging.get()) {
-        dragging.set(false);
-        sheetY.set(withSpring(0, SHEET_SPRING));
-      }
-    },
-  });
+  const sheet = useMemo(() => ({ sheetY, screenH, onClosed: () => finishInteractive(false) }), [sheetY, screenH, finishInteractive]);
 
   const backdropStyle = useAnimatedStyle(() => ({
     opacity: interpolate(sheetY.get(), [screenH.get(), 0], [0, 0.72], 'clamp'),
@@ -172,19 +134,7 @@ export function TrackSheetProvider({ children }: { children: ReactNode }) {
           <Animated.View pointerEvents="none" style={[styles.backdrop, backdropStyle]} />
           <Animated.View style={[styles.sheet, sheetStyle]}>
             <View style={{ flex: 1, paddingTop: Math.max(insets.top - 6, 10) }}>
-              <MobileTrackView
-                id={trackId}
-                onClose={close}
-                active={isOpen}
-                headerWrapper={(header) => (
-                  <GestureDetector gesture={dismissPan}>
-                    <View>
-                      <View style={styles.grabber} />
-                      {header}
-                    </View>
-                  </GestureDetector>
-                )}
-              />
+              <MobileTrackView id={trackId} onClose={close} active={isOpen} sheet={sheet} />
             </View>
           </Animated.View>
         </View>
@@ -208,14 +158,5 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     borderTopWidth: StyleSheet.hairlineWidth,
     borderColor: 'rgba(255,255,255,0.08)',
-  },
-  grabber: {
-    alignSelf: 'center',
-    width: 36,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: 'rgba(255,255,255,0.22)',
-    marginTop: 6,
-    marginBottom: 2,
   },
 });

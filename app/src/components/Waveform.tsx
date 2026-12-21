@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { type GestureResponderEvent, type LayoutChangeEvent, Platform, View } from 'react-native';
+import { GestureDetector, type LongPressGesture, usePanGesture } from 'react-native-gesture-handler';
 import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
 
 import { colors } from '@/theme';
@@ -7,6 +8,7 @@ import { colors } from '@/theme';
 const BAR = 3;
 const GAP = 2;
 const HANDLE_HIT = 28;
+const native = Platform.OS !== 'web';
 
 export interface WaveMark {
   /** 0..1 */
@@ -30,6 +32,7 @@ export function Waveform({
   marks = [],
   loop,
   onLoopChange,
+  holdGesture,
 }: {
   peaks: number[] | null;
   progress: number; // 0..1
@@ -40,10 +43,70 @@ export function Waveform({
   /** Loop region as fractions. */
   loop?: { start: number; end: number } | null;
   onLoopChange?: (start: number, end: number, final: boolean) => void;
+  /** iPhone: a gesture on a parent that must keep running alongside this one (the sheet's "finger on the waveform" guard). */
+  holdGesture?: LongPressGesture;
 }) {
   const [width, setWidth] = useState(0);
   const [drag, setDrag] = useState<number | null>(null);
   const x0 = useRef(0);
+  /** iPhone: what the current touch is doing, decided where it lands. */
+  const touch = useRef<{ mode: 'seek' | 'start' | 'end'; grab: number; width: number; loop: { start: number; end: number } | null }>({
+    mode: 'seek',
+    grab: 0,
+    width: 1,
+    loop: null,
+  });
+
+  // On iPhone the waveform takes the touch natively the moment the finger moves, so the page scroll
+  // (or the sheet) can't steal a scrub or a loop-handle drag halfway through. The old JS responders
+  // were cancelled whenever the finger drifted a little vertically.
+  const pan = usePanGesture({
+    enabled: native && !!onSeek,
+    minDistance: 0,
+    runOnJS: true,
+    shouldCancelWhenOutside: false,
+    hitSlop: { top: 8, bottom: 8 },
+    simultaneousWith: holdGesture,
+    onBegin: (e) => {
+      const w = Math.max(1, width);
+      const t = touch.current;
+      t.width = w;
+      t.loop = loop ?? null;
+      t.mode = 'seek';
+      if (loop && onLoopChange) {
+        const ds = Math.abs(e.x - loop.start * w);
+        const de = Math.abs(e.x - loop.end * w);
+        const near = Math.min(ds, de);
+        if (near <= HANDLE_HIT / 2) {
+          t.mode = de < ds || (de === ds && e.x > loop.end * w) ? 'end' : 'start';
+          t.grab = e.x - (t.mode === 'start' ? loop.start : loop.end) * w;
+          return;
+        }
+      }
+      setDrag(Math.min(1, Math.max(0, e.x / w)));
+    },
+    onUpdate: (e) => {
+      const t = touch.current;
+      if (t.mode === 'seek') setDrag(Math.min(1, Math.max(0, e.x / t.width)));
+      else moveHandle(e.x, false);
+    },
+    onFinalize: (e) => {
+      const t = touch.current;
+      if (t.mode === 'seek') {
+        if (!e.canceled) onSeek?.(Math.min(1, Math.max(0, e.x / t.width)));
+        setDrag(null);
+      } else moveHandle(e.x, true);
+    },
+  });
+
+  function moveHandle(x: number, final: boolean) {
+    const t = touch.current;
+    if (!t.loop) return;
+    const f = Math.min(1, Math.max(0, (x - t.grab) / t.width));
+    const gap = 8 / t.width;
+    if (t.mode === 'start') onLoopChange?.(Math.min(f, t.loop.end - gap), t.loop.end, final);
+    else onLoopChange?.(t.loop.start, Math.max(f, t.loop.start + gap), final);
+  }
 
   const bars = useMemo(() => {
     const n = Math.max(1, Math.floor(width / (BAR + GAP)));
@@ -60,12 +123,12 @@ export function Waveform({
   const shown = drag ?? progress;
   const frac = (e: GestureResponderEvent) => Math.min(1, Math.max(0, (e.nativeEvent.pageX - x0.current) / Math.max(1, width)));
 
-  return (
+  const view = (
     <View
       onLayout={(e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width)}
       style={{ height }}
-      onStartShouldSetResponder={() => !!onSeek}
-      onMoveShouldSetResponder={() => !!onSeek}
+      onStartShouldSetResponder={() => !native && !!onSeek}
+      onMoveShouldSetResponder={() => !native && !!onSeek}
       onResponderGrant={(e) => {
         x0.current = e.nativeEvent.pageX - e.nativeEvent.locationX;
         setDrag(frac(e));
@@ -123,6 +186,7 @@ export function Waveform({
       ) : null}
     </View>
   );
+  return native ? <GestureDetector gesture={pan}>{view}</GestureDetector> : view;
 }
 
 /** One edge of the loop. Wide invisible hit area around a slim line with a grab tab. */
@@ -154,6 +218,7 @@ function LoopHandle({
     <Animated.View
       entering={Platform.OS === 'web' ? undefined : FadeIn.duration(160)}
       exiting={Platform.OS === 'web' ? undefined : FadeOut.duration(120)}
+      pointerEvents={native ? 'none' : 'auto'}
       onStartShouldSetResponder={() => true}
       onMoveShouldSetResponder={() => true}
       onResponderTerminationRequest={() => false}

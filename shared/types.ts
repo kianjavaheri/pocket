@@ -137,6 +137,11 @@ export interface Track {
 	notes: string;
 	/** "list": the notes are bullet points, one per "- " line. */
 	notesStyle: NotesStyle;
+	/** Song details the owner typed in (null until they do). Shown on lock screens / car displays and written into downloaded files. */
+	artist: string | null;
+	album: string | null;
+	genre: string | null;
+	year: number | null;
 	/** Set on stems: the song this is a part of. Stems stay out of the main track list. */
 	parentId: string | null;
 	/** Pocket thinks this may be a stem of that song and is waiting for the owner to say. */

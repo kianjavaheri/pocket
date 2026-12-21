@@ -8,7 +8,7 @@ import Animated from 'react-native-reanimated';
 import { create } from 'zustand';
 
 import { openTrackActions } from '@/components/actions';
-import { bulkDelete, bulkPlay, openBulkStatus, openBulkTags } from '@/components/bulk';
+import { bulkDelete, bulkPlay, openBulkMenu, openBulkStatus, openBulkTags } from '@/components/bulk';
 import { openAddToCollection } from '@/components/collections';
 import { Cover } from '@/components/Cover';
 import { Field, IconButton, Text } from '@/components/primitives';
@@ -132,6 +132,22 @@ export function TrackTable({ title, icon, subtitle, tracks, manual, rowActions, 
     } else setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
     setAnchor(id);
   };
+  /** Shift-click outside select mode: start selecting, with everything from the clicked row to this one. */
+  const pickRange = (id: string) => {
+    const ids = visible.map((t) => t.id);
+    const from = selected ? ids.indexOf(selected) : -1;
+    if (from < 0) return setSelected(id);
+    const [a, b] = [from, ids.indexOf(id)].sort((x, y) => x - y);
+    setSelecting(true);
+    setPicked(ids.slice(a, b + 1));
+    setAnchor(selected);
+  };
+  /** Right-click on a picked song (with others picked): the actions for all of them. */
+  const bulkMenu = () =>
+    openBulkMenu(pickedIds, {
+      extra: (bulkActions?.(pickedIds, stopSelecting) ?? []).map((a) => ({ label: a.label, icon: a.icon, onPress: a.onPress, destructive: a.danger })),
+      done: stopSelecting,
+    });
   const allPicked = !!visible.length && pickedIds.length === visible.length;
   const pickAll = () => setPicked(allPicked ? [] : visible.map((t) => t.id));
 
@@ -182,6 +198,7 @@ export function TrackTable({ title, icon, subtitle, tracks, manual, rowActions, 
               { label: 'Tags', icon: <Tag size={12} color={colors.text} strokeWidth={2} />, onPress: () => openBulkTags(pickedIds) },
               { label: 'Status', icon: <View style={styles.statusIcon} />, onPress: () => openBulkStatus(pickedIds) },
               ...(bulkActions?.(pickedIds, stopSelecting) ?? []),
+              { label: 'More', icon: <MoreHorizontal size={14} color={colors.text} strokeWidth={2} />, onPress: bulkMenu },
               {
                 label: 'Delete',
                 danger: true,
@@ -294,6 +311,8 @@ export function TrackTable({ title, icon, subtitle, tracks, manual, rowActions, 
             selected={selecting ? pickedIds.includes(item.id) : selected === item.id}
             selecting={selecting}
             onSelect={selecting ? toggle : setSelected}
+            onRange={selecting ? undefined : pickRange}
+            onBulkMenu={selecting && pickedIds.length > 1 && pickedIds.includes(item.id) ? bulkMenu : undefined}
           />
         )}
         ListEmptyComponent={
@@ -325,6 +344,8 @@ const Row = memo(function Row({
   selected,
   selecting,
   onSelect,
+  onRange,
+  onBulkMenu,
 }: {
   track: Track;
   index: number;
@@ -335,6 +356,9 @@ const Row = memo(function Row({
   selected: boolean;
   selecting: boolean;
   onSelect: (id: string, range: boolean) => void;
+  onRange?: (id: string) => void;
+  /** Set when this row is one of several picked songs: right-click acts on all of them. */
+  onBulkMenu?: () => void;
 }) {
   const isCurrent = usePlayer((s) => s.queue[s.index]?.trackId === track.id);
   const playing = usePlayer((s) => s.playing && s.queue[s.index]?.trackId === track.id);
@@ -369,7 +393,10 @@ const Row = memo(function Row({
         onSelect(track.id, e.shiftKey);
       } else if (e.detail === 2) play();
       else if (e.detail === 1) {
-        if (e.metaKey || e.ctrlKey) openTrackInNewTab(track.id);
+        if (e.shiftKey && onRange) {
+          window.getSelection()?.removeAllRanges();
+          onRange(track.id);
+        } else if (e.metaKey || e.ctrlKey) openTrackInNewTab(track.id);
         else onSelect(track.id, false);
       }
     },
@@ -379,7 +406,8 @@ const Row = memo(function Row({
     onAuxClick: (e: MouseEvent) => e.button === 1 && openTrackInNewTab(track.id),
     onContextMenu: (e: MouseEvent) => {
       e.preventDefault();
-      menu();
+      if (onBulkMenu) onBulkMenu();
+      else menu();
     },
     onMouseEnter: () => setHover(true),
     onMouseLeave: () => setHover(false),

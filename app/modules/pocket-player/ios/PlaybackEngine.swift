@@ -27,6 +27,9 @@ final class PlaybackEngine {
   private var leadIn: AVAudioFramePosition = 0
   private var looping = false
   private var pausedAt: AVAudioFramePosition = 0
+  /// Last position read while playing. After the audio route changes the engine stops and the node
+  /// forgets its render time; this is where it was.
+  private var lastKnown: AVAudioFramePosition = 0
   private var generation = 0
 
   private(set) var isPlaying = false
@@ -123,7 +126,7 @@ final class PlaybackEngine {
   func recover() {
     guard file != nil else { return }
     let was = isPlaying
-    let at = currentFrame
+    let at = entry(currentFrame)
     isPlaying = false
     pausedAt = at
     schedule(from: at)
@@ -150,13 +153,17 @@ final class PlaybackEngine {
   }
 
   private var currentFrame: AVAudioFramePosition {
-    guard isPlaying, let t = node.lastRenderTime, let p = node.playerTime(forNodeTime: t) else { return pausedAt }
+    guard isPlaying else { return pausedAt }
+    guard let t = node.lastRenderTime, let p = node.playerTime(forNodeTime: t) else { return lastKnown }
     let s = max(0, p.sampleTime)
+    let f: AVAudioFramePosition
     if looping, let loop {
-      if s < leadIn { return anchor + s }
-      return loop.start + (s - leadIn) % (loop.end - loop.start)
+      f = s < leadIn ? anchor + s : loop.start + (s - leadIn) % (loop.end - loop.start)
+    } else {
+      f = min(length, anchor + s)
     }
-    return min(length, anchor + s)
+    lastKnown = f
+    return f
   }
 
   private func buffer(for range: Range) -> AVAudioPCMBuffer? {
@@ -174,11 +181,15 @@ final class PlaybackEngine {
 
   private func schedule(from start: AVAudioFramePosition) {
     guard let file else { return }
+    // Read the loop region BEFORE stopping the node: decoding a long loop takes a moment, and doing it
+    // after stop() meant that moment of silence every time a loop was set or a handle let go.
+    let loopBuffer = loop.flatMap { start < $0.end ? buffer(for: $0) : nil }
     generation += 1
     let gen = generation
     node.stop()
     anchor = start
-    if let loop, start < loop.end, let buf = buffer(for: loop) {
+    lastKnown = start
+    if let loop, let buf = loopBuffer {
       looping = true
       leadIn = loop.end - start
       node.scheduleSegment(file, startingFrame: start, frameCount: AVAudioFrameCount(leadIn), at: nil)

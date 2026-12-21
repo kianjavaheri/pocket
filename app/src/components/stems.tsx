@@ -28,16 +28,21 @@ export function openTrack(id: string) {
 /** Play a song's stems in order, starting at `index`. */
 export const playStems = (stems: Track[], index: number) => void usePlayer.getState().playTracks(stems.map((t) => t.id), index);
 
+/** File a track under a song (or back out on its own) and update the library; throws on failure. */
+async function applyParent(track: Track, parentId: string | null) {
+  const t = await api.setTrackParent(track.id, parentId);
+  if (t) useLibrary.getState().upsertTrack(t);
+  else {
+    // Folded into a stem with the same name: clear player if it was playing this id.
+    const p = usePlayer.getState();
+    if (p.queue[p.index]?.trackId === track.id) p.stop();
+    useLibrary.getState().removeTrack(track.id);
+  }
+}
+
 async function setParent(track: Track, parentId: string | null, done: string) {
   try {
-    const t = await api.setTrackParent(track.id, parentId);
-    if (t) useLibrary.getState().upsertTrack(t);
-    else {
-      // Folded into a stem with the same name: clear player if it was playing this id.
-      const p = usePlayer.getState();
-      if (p.queue[p.index]?.trackId === track.id) p.stop();
-      useLibrary.getState().removeTrack(track.id);
-    }
+    await applyParent(track, parentId);
     void useLibrary.getState().refresh();
     ui.toast(done);
   } catch (e) {
@@ -45,44 +50,113 @@ async function setParent(track: Track, parentId: string | null, done: string) {
   }
 }
 
+/** Several songs filed as stems of one song. */
+export async function fileManyUnder(tracks: Track[], song: Track) {
+  const list = tracks.filter((t) => t.id !== song.id);
+  let n = 0;
+  try {
+    for (const t of list) {
+      await applyParent(t, song.id);
+      n++;
+    }
+    ui.toast(`Filed ${n === 1 ? '1 song' : `${n} songs`} under ${song.title}`);
+  } catch (e) {
+    report(e);
+  } finally {
+    void useLibrary.getState().refresh();
+  }
+}
+
 export const makeOwnSong = (stem: Track) => setParent(stem, null, 'Moved to your library');
 export const fileUnder = (track: Track, song: Track) => setParent(track, song.id, `Filed under ${song.title}`);
 
+/** Fold one track into a song; the library, player, tabs and open pages follow. Throws on failure. */
+async function foldInto(track: Track, song: Track, title?: string): Promise<Track> {
+  const merged = await api.mergeAsVersion(track.id, song.id, title);
+  const lib = useLibrary.getState();
+  // Upsert the merged song and re-point the player BEFORE removing the old track id so the player bar never blanks out.
+  lib.upsertTrack(merged);
+  usePlayer.getState().replaceTrack(track.id, merged);
+  if (web) replaceTrackInTabs(track.id, song.id);
+  lib.removeTrack(track.id);
+  // Wherever it was open, show the song instead.
+  const path = useUi.getState().path;
+  if (path === `/track/${track.id}`) router.replace(`/track/${song.id}`);
+  else if (closeTrackSheetIfOpen(track.id)) openTrackSheet(song.id);
+  return merged;
+}
+
 /** "It's another version of that song": its versions move into the song and it disappears. */
 export async function mergeAsVersion(track: Track, song: Track, title?: string) {
+  await mergeManyAsVersions([track], song, title);
+}
+
+/** Several tracks become versions of one song (named `title` if given). One at a time: each renumbers the song. */
+export async function mergeManyAsVersions(tracks: Track[], song: Track, title?: string) {
+  const list = tracks.filter((t) => t.id !== song.id);
+  const clean = title?.trim();
+  const rename = clean && clean !== song.title ? clean : undefined;
+  let merged: Track | null = null;
   try {
-    const clean = title?.trim();
-    const merged = await api.mergeAsVersion(track.id, song.id, clean && clean !== song.title ? clean : undefined);
-    const lib = useLibrary.getState();
-    // Upsert the merged song and re-point the player BEFORE removing the old track id so the player bar never blanks out.
-    lib.upsertTrack(merged);
-    usePlayer.getState().replaceTrack(track.id, merged);
-    if (web) replaceTrackInTabs(track.id, song.id);
-    lib.removeTrack(track.id);
-    // Wherever it was open, show the song instead.
-    const path = useUi.getState().path;
-    if (path === `/track/${track.id}`) router.replace(`/track/${song.id}`);
-    else if (closeTrackSheetIfOpen(track.id)) openTrackSheet(song.id);
-    void lib.refresh();
-    ui.toast(`Added as a version of ${merged.title}`);
+    for (const [i, t] of list.entries()) merged = await foldInto(t, song, i === list.length - 1 ? rename : undefined);
+    if (merged) ui.toast(list.length === 1 ? `Added as a version of ${merged.title}` : `${list.length} songs added as versions of ${merged.title}`);
   } catch (e) {
     report(e);
+  } finally {
+    void useLibrary.getState().refresh();
   }
+}
+
+/**
+ * Several picked songs become one song with all their versions. The one whose name is picked keeps
+ * its page; with a custom name, the oldest one does.
+ */
+export function openCombinePicker(tracks: Track[]) {
+  if (tracks.length < 2) return;
+  const titles = [...new Map(tracks.map((t) => [t.title.trim().toLowerCase(), t])).values()];
+  openNamePicker({
+    options: titles.slice(0, 6).map((t) => ({ title: t.title, hint: t.versionCount > 1 ? `${t.versionCount} versions` : '' })),
+    confirmLabel: 'Combine',
+    onConfirm: (name) => {
+      const named = tracks.find((t) => t.title.trim().toLowerCase() === name.trim().toLowerCase());
+      const target = named ?? [...tracks].sort((a, b) => a.createdAt - b.createdAt)[0]!;
+      void mergeManyAsVersions(tracks, target, name);
+    },
+  });
 }
 
 /** Ask which title the combined song container should have (existing, added, or custom), then merge. */
 export function openMergeNamePicker(track: Track, song: Track) {
+  openManyAsVersionsPicker([track], song);
+}
+
+/** Name the song that picked tracks are joining: its own name, one of theirs, or a custom one. */
+export function openManyAsVersionsPicker(tracks: Track[], song: Track) {
+  const added = [...new Map(tracks.filter((t) => t.title.trim().toLowerCase() !== song.title.trim().toLowerCase()).map((t) => [t.title.trim().toLowerCase(), t])).values()];
+  openNamePicker({
+    options: [{ title: song.title, hint: 'Existing song' }, ...added.slice(0, 5).map((t) => ({ title: t.title, hint: 'Added song' }))],
+    confirmLabel: 'Merge versions',
+    onConfirm: (name) => void mergeManyAsVersions(tracks, song, name),
+  });
+}
+
+interface NameOptionSpec {
+  title: string;
+  hint: string;
+}
+
+function openNamePicker({ options, confirmLabel, onConfirm }: { options: NameOptionSpec[]; confirmLabel: string; onConfirm: (title: string) => void }) {
   ui.custom({
     title: 'Name this song',
     centered: true,
     width: 400,
     render: () => (
-      <MergeNamePicker
-        track={track}
-        song={song}
+      <NamePicker
+        options={options}
+        confirmLabel={confirmLabel}
         onConfirm={(chosenTitle) => {
           ui.dismiss();
-          void mergeAsVersion(track, song, chosenTitle);
+          onConfirm(chosenTitle);
         }}
         onCancel={() => ui.dismiss()}
       />
@@ -90,23 +164,22 @@ export function openMergeNamePicker(track: Track, song: Track) {
   });
 }
 
-function MergeNamePicker({
-  track,
-  song,
+function NamePicker({
+  options,
+  confirmLabel,
   onConfirm,
   onCancel,
 }: {
-  track: Track;
-  song: Track;
+  options: NameOptionSpec[];
+  confirmLabel: string;
   onConfirm: (title: string) => void;
   onCancel: () => void;
 }) {
-  const sameName = track.title.trim().toLowerCase() === song.title.trim().toLowerCase();
-  const [choice, setChoice] = useState<'song' | 'track' | 'custom'>('song');
+  const [choice, setChoice] = useState<number | 'custom'>(0);
   const [custom, setCustom] = useState('');
   const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
 
-  const chosen = choice === 'song' ? song.title : choice === 'track' ? track.title : custom.trim();
+  const chosen = choice === 'custom' ? custom.trim() : (options[choice]?.title ?? '');
   const submit = () => {
     if (!chosen) return;
     onConfirm(chosen);
@@ -118,8 +191,9 @@ function MergeNamePicker({
         Choose the song’s name. Each version keeps its own file name inside.
       </Text>
       <View style={{ gap: 6, marginTop: 2 }}>
-        <NameOption label={song.title} hint="Existing song" active={choice === 'song'} onPress={() => setChoice('song')} />
-        {sameName ? null : <NameOption label={track.title} hint="Added song" active={choice === 'track'} onPress={() => setChoice('track')} />}
+        {options.map((o, i) => (
+          <NameOption key={`${i}:${o.title}`} label={o.title} hint={o.hint} active={choice === i} onPress={() => setChoice(i)} />
+        ))}
         <Touchable
           onPress={() => {
             setChoice('custom');
@@ -149,7 +223,7 @@ function MergeNamePicker({
       </View>
       <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8, marginTop: 6 }}>
         <Button size={web ? 'sm' : 'md'} title="Cancel" variant="secondary" onPress={onCancel} />
-        <Button size={web ? 'sm' : 'md'} title="Merge versions" onPress={submit} disabled={!chosen} />
+        <Button size={web ? 'sm' : 'md'} title={confirmLabel} onPress={submit} disabled={!chosen} />
       </View>
     </View>
   );
@@ -187,6 +261,24 @@ export function confirmSuggestion(track: Track) {
   if (song) void fileUnder(track, song);
 }
 export const dismissSuggestion = (track: Track) => setParent(track, null, 'Kept as its own song');
+
+/** Pick the song several tracks belong to: as its stems, or as more versions of it. */
+export function openManyToSong(tracks: Track[], as: 'stem' | 'version') {
+  const n = tracks.length;
+  ui.custom({
+    title: as === 'version' ? `${n} songs: versions of…` : `${n} songs: stems of…`,
+    width: 340,
+    render: () => (
+      <SongPicker
+        exclude={tracks.map((t) => t.id)}
+        onPick={(song) => {
+          if (as === 'version') openManyAsVersionsPicker(tracks, song);
+          else void fileManyUnder(tracks, song);
+        }}
+      />
+    ),
+  });
+}
 
 /** Pick the song a track (or stem) belongs to: as a stem, or as another version of it. */
 export function openMoveToSong(track: Track, currentSongId?: string | null, as: 'stem' | 'version' = 'stem') {
