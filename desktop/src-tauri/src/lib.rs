@@ -235,8 +235,8 @@ mod windows_titlebar {
   pub fn apply(window: &tauri::WebviewWindow) {
     let Ok(hwnd) = window.hwnd() else { return };
     for (attribute, rgb) in [
-      (DWMWA_CAPTION_COLOR, 0x0A0A0B), // colors.bg
-      (DWMWA_BORDER_COLOR, 0x222226),  // colors.border
+      (DWMWA_CAPTION_COLOR, 0x040405), // colors.panel (desktop shades in app/src/theme.ts)
+      (DWMWA_BORDER_COLOR, 0x232327),  // colors.border
       (DWMWA_TEXT_COLOR, 0x8E8C88),    // colors.textDim
     ] {
       let value = colorref(rgb);

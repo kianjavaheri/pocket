@@ -84,7 +84,7 @@ export const useTabs = create<TabsState>(() => ({
 
 /** Pages that live inside a workspace tab (settings doesn't). */
 export const isTabPath = (path: string) =>
-  path === '/' || /^\/(track|status|tag|collections)(\/|$)/.test(path) || path === '/recent' || path === '/review' || path === '/todo';
+  path === '/' || /^\/(track|status|tag|collections)(\/|$)/.test(path) || path === '/recent' || path === '/review' || path === '/todo' || path === '/deleted';
 
 export const trackIdOf = (path: string) => path.match(/^\/track\/([^/]+)/)?.[1] ?? null;
 

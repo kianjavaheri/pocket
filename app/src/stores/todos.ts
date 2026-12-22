@@ -4,6 +4,7 @@ import { create } from 'zustand';
 import { api, ApiError } from '@/lib/api';
 import { useLive } from '@/lib/live';
 import { isLocalId, local } from '@/lib/localLibrary';
+import { outbox } from '@/lib/outbox';
 import { kv } from '@/lib/storage';
 import { useAuth } from './auth';
 import { ui } from './ui';
@@ -30,7 +31,7 @@ export const useTodos = create<TodosState>((set, get) => ({
     const mine = () => useAuth.getState().user?.id === userId;
     if (!get().loaded) {
       const cached = await kv.get<Note[]>(cacheKey(userId));
-      if (cached && mine() && !get().loaded) set({ items: withLocal(cached), loaded: true });
+      if (cached && mine() && !get().loaded) set({ items: withLocal(outbox.todos(cached)), loaded: true });
     }
     try {
       const cloud = await api.todos();
@@ -39,7 +40,7 @@ export const useTodos = create<TodosState>((set, get) => ({
       void kv.set(cacheKey(userId), cloud);
     } catch {
       // Offline: keep what we have. With nothing from before, `loaded` stays false, so it doesn't claim "All clear".
-      if (mine()) set({ items: withLocal(get().items) });
+      if (mine()) set({ items: withLocal(outbox.shownTodos(get().items)) });
     }
   },
   async setDone(note, done) {

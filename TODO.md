@@ -20,9 +20,6 @@ Ideas we've agreed to build, but not yet.
 ## Suggested 2026-12-21 (not agreed yet)
 
 Gaps worth closing first:
-- **Recently deleted.** Deleting a song or version is permanent. Keep it for 30 days with a way back.
-- **Uploads that carry on with the phone locked.** They only run while the app is open.
-- **Offline edits.** Timestamped notes, tags and status changes need a connection. Save them on the phone and send them later.
 - **Device-only songs, the rest of it.** The iPhone share sheet and the desktop export folder still always upload; device-only songs can't go in collections; there's no way to take a cloud song back to one device.
 - **Change or reset a password.** Neither exists.
 - **Export folder on an external or network drive.** Pocket can lose access to it after a restart until the folder is chosen again.

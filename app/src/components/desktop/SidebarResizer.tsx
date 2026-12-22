@@ -3,7 +3,7 @@ import { View } from 'react-native';
 
 import { colors } from '@/theme';
 import { dom } from './dom';
-import { SIDEBAR_DEFAULT, setSidebarWidth, useTabs } from './tabs';
+import { SIDEBAR_DEFAULT, setSidebarWidth } from './tabs';
 
 /** Hold the resize cursor app-wide while dragging (the pointer can outrun the strip). */
 const setBodyCursor = (c: string) => document.body.style.setProperty('cursor', c);
@@ -12,8 +12,7 @@ const setBodyCursor = (c: string) => document.body.style.setProperty('cursor', c
  * Invisible strip over the sidebar's right edge: hover shows the column-resize cursor and a
  * highlight, drag resizes, double-click resets.
  */
-export function SidebarResizer({ onResizing }: { onResizing: (active: boolean) => void }) {
-  const width = useTabs((s) => s.sidebarWidth);
+export function SidebarResizer({ width, onResizing }: { width: number; onResizing: (active: boolean) => void }) {
   const [drag, setDrag] = useState<{ x: number; w: number } | null>(null);
   const [hover, setHover] = useState(false);
 

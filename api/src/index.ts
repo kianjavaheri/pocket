@@ -9,6 +9,7 @@ import { auth, me, requireAuth, userForToken } from "./routes/auth.ts";
 import { notes, packs, tags } from "./routes/collections.ts";
 import { publicShares, resolveShare, shares, unlockShare } from "./routes/shares.ts";
 import { library, tracks, uploads } from "./routes/tracks.ts";
+import { trash } from "./routes/trash.ts";
 import { renderSharePage } from "./sharePage.ts";
 
 const app = createRouter();
@@ -110,7 +111,7 @@ app.get("/api/live", async (c) => {
 });
 
 // Authenticated
-for (const path of ["/api/me", "/api/library", "/api/tracks", "/api/uploads", "/api/tags", "/api/packs", "/api/notes", "/api/shares"]) {
+for (const path of ["/api/me", "/api/library", "/api/tracks", "/api/uploads", "/api/tags", "/api/packs", "/api/notes", "/api/shares", "/api/trash"]) {
 	app.use(path, requireAuth);
 	app.use(`${path}/*`, requireAuth);
 }
@@ -135,6 +136,7 @@ app.route("/api/tags", tags);
 app.route("/api/packs", packs);
 app.route("/api/notes", notes);
 app.route("/api/shares", shares);
+app.route("/api/trash", trash);
 
 app.notFound((c) => c.json({ error: "not_found", message: "No such endpoint." }, 404));
 

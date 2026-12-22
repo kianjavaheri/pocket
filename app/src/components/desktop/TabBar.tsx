@@ -1,5 +1,5 @@
 import { STATUS_COLORS, TRACK_STATUSES, type TrackStatus } from '@shared/types';
-import { ChevronLeft, ChevronRight, History, Layers, Library, ListTodo, MoreHorizontal, PanelLeft, Plus, X } from 'lucide-react-native';
+import { ChevronLeft, ChevronRight, History, Layers, Library, ListTodo, MoreHorizontal, PanelLeft, Plus, Trash2, X } from 'lucide-react-native';
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, TextInput, View } from 'react-native';
 
@@ -996,6 +996,7 @@ function useTabLabel(path: string): { icon: ReactNode; title: string } {
   if (path === '/todo') return { icon: tabIc(ListTodo), title: 'To-do' };
   if (path === '/recent') return { icon: tabIc(History), title: 'Recently played' };
   if (path === '/review') return { icon: tabIc(Layers), title: 'Unsorted' };
+  if (path === '/deleted') return { icon: tabIc(Trash2), title: 'Recently deleted' };
   if (path === '/collections') return { icon: tabIc(Layers), title: 'Collections' };
   return { icon: tabIc(Library), title: 'Library' };
 }

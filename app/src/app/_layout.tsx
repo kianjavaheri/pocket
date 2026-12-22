@@ -24,6 +24,7 @@ import { useAuth } from '@/stores/auth';
 import { useDownloads } from '@/stores/downloads';
 import { useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
+import { useTrash } from '@/stores/trash';
 import { useUi } from '@/stores/ui';
 import { useUploads } from '@/stores/uploads';
 import { colors } from '@/theme';
@@ -48,7 +49,7 @@ export default function RootLayout() {
   // Load (cached, then fresh) library whenever the signed-in user changes.
   useEffect(() => {
     if (status === 'signedIn' && userId) {
-      void useLibrary.getState().load(userId);
+      void useLibrary.getState().load(userId).then(() => useUploads.getState().resume());
       startLive();
       if (isDesktop) void startWatcher(userId);
       runPendingAction();
@@ -60,6 +61,7 @@ export default function RootLayout() {
       useUploads.getState().reset();
       usePlayer.getState().stop();
       useLibrary.getState().reset();
+      useTrash.getState().reset();
     }
   }, [status, userId]);
 
@@ -79,6 +81,7 @@ export default function RootLayout() {
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active' && useAuth.getState().status === 'signedIn') {
         void useLibrary.getState().refresh();
+        void useUploads.getState().resume();
         runPendingAction();
       }
     });

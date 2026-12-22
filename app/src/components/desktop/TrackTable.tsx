@@ -117,7 +117,13 @@ export function TrackTable({ title, icon, subtitle, tracks, manual, rowActions, 
   }, [stems]);
   const hasTempoKey = tracks.some((t) => t.currentVersion?.bpm || t.currentVersion?.key);
   const filtered = !!(query || bpm || musicalKey);
-  const cols = { added: width >= 700, tempo: width >= 600, status: width >= 480 };
+  const cols = { added: width >= 820, tempo: width >= 680, status: width >= 500 };
+  const small = width < 500;
+  const gutter = small ? 16 : 28;
+  // What's left for the name decides how many tags show before "+2".
+  const nameWidth = width - gutter * 2 - 90 - (cols.status ? 92 : 0) - (cols.tempo ? 120 : 0) - (cols.added ? 84 : 0);
+  // What's left for the name and its tags, in steps so that resizing doesn't redraw every row for each pixel.
+  const titleRoom = Math.floor((nameWidth - 96) / 16) * 16;
 
   // With shuffle on, this starts on a random song (and Next keeps picking at random).
   const playAll = () => {
@@ -192,7 +198,7 @@ export function TrackTable({ title, icon, subtitle, tracks, manual, rowActions, 
 
   return (
     <View style={{ flex: 1 }} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
-      <View style={styles.head}>
+      <View style={[styles.head, { paddingHorizontal: gutter }]}>
         <Animated.View style={[styles.titleRow, enter]}>
           {icon}
           <View style={{ flex: 1, minWidth: 0 }}>
@@ -209,6 +215,7 @@ export function TrackTable({ title, icon, subtitle, tracks, manual, rowActions, 
             count={pickedIds.length}
             allPicked={allPicked}
             compact={width < 760}
+            small={small}
             onPickAll={pickAll}
             onDone={stopSelecting}
             actions={[
@@ -284,6 +291,7 @@ export function TrackTable({ title, icon, subtitle, tracks, manual, rowActions, 
             <View style={[{ flexGrow: searching ? 0 : 1, flexBasis: 0 }, grow]} />
             <QuietButton
               label="Select"
+              iconOnly={small}
               title="Pick songs to change several at once"
               icon={<CircleCheck size={12} color={colors.textDim} strokeWidth={2} />}
               onPress={startSelecting}
@@ -291,6 +299,7 @@ export function TrackTable({ title, icon, subtitle, tracks, manual, rowActions, 
             />
             <QuietButton
               label="Sort by"
+              iconOnly={small}
               title={`Sorted by ${SORT_ALL[sort].toLowerCase()}`}
               icon={<ArrowUpDown size={12} color={colors.textDim} strokeWidth={2} />}
               onPress={() =>
@@ -326,6 +335,8 @@ export function TrackTable({ title, icon, subtitle, tracks, manual, rowActions, 
             list={visible}
             cols={cols}
             stemCount={stemCounts.get(item.id) ?? 0}
+            titleRoom={titleRoom}
+            tight={nameWidth < 300}
             extra={rowActions?.(item, index)}
             selected={selecting ? pickedIds.includes(item.id) : selected === item.id}
             selecting={selecting}
@@ -346,7 +357,7 @@ export function TrackTable({ title, icon, subtitle, tracks, manual, rowActions, 
           ) : undefined
         }
         ListFooterComponent={<>{footer}</>}
-        contentContainerStyle={{ paddingHorizontal: 28, paddingBottom: 28 }}
+        contentContainerStyle={{ paddingHorizontal: gutter, paddingBottom: 28 }}
         style={{ flex: 1 }}
       />
     </View>
@@ -359,6 +370,8 @@ const Row = memo(function Row({
   list,
   cols,
   stemCount,
+  titleRoom,
+  tight,
   extra,
   selected,
   selecting,
@@ -371,6 +384,10 @@ const Row = memo(function Row({
   list: Track[];
   cols: { added: boolean; tempo: boolean; status: boolean };
   stemCount: number;
+  /** How many tags to show before the rest become a number. */
+  titleRoom: number;
+  /** Little space for the name: smaller marks beside it. */
+  tight: boolean;
   extra?: SheetAction[];
   selected: boolean;
   selecting: boolean;
@@ -453,7 +470,7 @@ const Row = memo(function Row({
           <Text style={[styles.num, isCurrent && { color: colors.accent }]}>{index + 1}</Text>
         )}
       </View>
-      <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 10, paddingLeft: 10 }}>
+      <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 10, paddingLeft: 10, paddingRight: 12 }}>
         <Cover title={track.title} url={track.coverUrl} size={32} radius={5} />
         <View style={{ flex: 1, minWidth: 0 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -464,9 +481,10 @@ const Row = memo(function Row({
             {stemCount ? (
               <View style={styles.chip}>
                 <Layers size={10} color={colors.textDim} strokeWidth={2} />
-                <Text style={styles.chipText}>{stemCountLabel(stemCount)}</Text>
+                <Text style={styles.chipText}>{tight ? stemCount : stemCountLabel(stemCount)}</Text>
               </View>
             ) : null}
+            {track.tagIds.length ? <RowTags ids={track.tagIds} room={titleRoom - Math.min(track.title.length * 7.5, titleRoom * 0.55) - (stemCount ? (tight ? 40 : 70) : 0)} max={tight ? 72 : 120} /> : null}
           </View>
           {parent ? (
             <Text numberOfLines={1} style={{ fontSize: 11, color: colors.textFaint, marginTop: 1 }}>
@@ -502,8 +520,36 @@ const Row = memo(function Row({
   );
 });
 
+/** A song's tags beside its name, as many as fit in `room` pixels (always at least one). Long ones are cut short, and the rest become "+2" (hover lists them all). */
+function RowTags({ ids, room, max }: { ids: string[]; room: number; max: number }) {
+  const all = useLibrary((s) => s.tags);
+  const tags = ids.map((id) => all.find((t) => t.id === id)).filter((t) => !!t);
+  if (!tags.length) return null;
+  // Widths are estimated from the letters: measuring every row would cost a second layout pass.
+  let shown = 0;
+  let used = 0;
+  for (const t of tags) {
+    used += Math.min(max, 28 + t.name.length * 6.5) + 6;
+    if (shown && used + (shown + 1 < tags.length ? 20 : 0) > room) break;
+    shown++;
+  }
+  return (
+    <View {...({ title: tags.map((t) => t.name).join(', ') } as object)} style={styles.tags}>
+      {tags.slice(0, shown).map((t) => (
+        <View key={t.id} style={[styles.chip, styles.tag, { maxWidth: max }]}>
+          <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: t.color, flexShrink: 0 }} />
+          <Text numberOfLines={1} style={[styles.chipText, { flexShrink: 1, color: '#B9B7B1' }]}>
+            {t.name}
+          </Text>
+        </View>
+      ))}
+      {tags.length > shown ? <Text style={[styles.chipText, { flexShrink: 0 }]}>+{tags.length - shown}</Text> : null}
+    </View>
+  );
+}
+
 /** Text button without a fill (until hovered), so it doesn't compete with real buttons. */
-function QuietButton({ label, title, icon, disabled, onPress }: { label: string; title?: string; icon?: ReactNode; disabled?: boolean; onPress: () => void }) {
+function QuietButton({ label, title, icon, iconOnly, disabled, onPress }: { label: string; title?: string; icon?: ReactNode; iconOnly?: boolean; disabled?: boolean; onPress: () => void }) {
   const [hover, setHover] = useState(false);
   return (
     <View
@@ -512,12 +558,13 @@ function QuietButton({ label, title, icon, disabled, onPress }: { label: string;
         onMouseEnter: () => setHover(true),
         onMouseLeave: () => setHover(false),
         role: 'button',
+        'aria-label': label,
         'aria-disabled': disabled,
         title,
       })}
       style={[styles.quiet, hover && !disabled && { backgroundColor: colors.surfaceHigh }, disabled && { opacity: 0.4 }]}>
       {icon}
-      <Text style={{ fontFamily: fonts.medium, fontSize: 12, color: hover ? colors.text : colors.textDim }}>{label}</Text>
+      {iconOnly ? null : <Text style={{ fontFamily: fonts.medium, fontSize: 12, color: hover ? colors.text : colors.textDim }}>{label}</Text>}
     </View>
   );
 }
@@ -527,6 +574,7 @@ function BulkBar({
   count,
   allPicked,
   compact,
+  small,
   actions,
   onPickAll,
   onDone,
@@ -534,6 +582,8 @@ function BulkBar({
   count: number;
   allPicked: boolean;
   compact: boolean;
+  /** Room for the essentials only; everything else is in the More menu. */
+  small: boolean;
   actions: BulkAction[];
   onPickAll: () => void;
   onDone: () => void;
@@ -544,9 +594,9 @@ function BulkBar({
         <X size={14} color={colors.text} strokeWidth={2} />
       </IconButton>
       <Text style={styles.bulkCount}>{count ? `${count} selected` : 'Pick songs'}</Text>
-      <QuietButton label={allPicked ? 'Select none' : 'Select all'} title={`${modKey}A`} onPress={onPickAll} />
+      <QuietButton label={allPicked ? (small ? 'None' : 'Select none') : small ? 'All' : 'Select all'} title={`${modKey}A`} onPress={onPickAll} />
       <View style={{ flex: 1 }} />
-      {actions.map((a) => (
+      {(small ? actions.filter((a) => ['Tags', 'Status', 'More', 'Delete'].includes(a.label)) : actions).map((a) => (
         <BulkButton key={a.label} action={a} compact={compact} disabled={!count} />
       ))}
     </View>
@@ -661,5 +711,8 @@ const styles = StyleSheet.create({
   num: { fontSize: 12, color: colors.textFaint, fontVariant: ['tabular-nums'], marginRight: 4 },
   cell: { fontSize: 12, color: colors.textDim },
   chip: { flexDirection: 'row', alignItems: 'center', gap: 4, height: 18, paddingHorizontal: 6, borderRadius: 5, backgroundColor: colors.surface },
+  // Full size: the name beside them is what gets cut short.
+  tags: { flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 0 },
+  tag: { gap: 5, paddingHorizontal: 8, borderRadius: 9, backgroundColor: 'rgba(255,255,255,0.08)' },
   chipText: { fontFamily: fonts.medium, fontSize: 10.5, color: colors.textDim },
 });

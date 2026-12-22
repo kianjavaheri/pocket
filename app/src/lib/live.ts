@@ -3,6 +3,7 @@ import { create } from 'zustand';
 
 import { useLibrary } from '@/stores/library';
 import { API_URL, CLIENT_ID, getAuthToken } from './api';
+import { outbox } from './outbox';
 
 /**
  * Live sync. Each signed-in client keeps a WebSocket to the user's hub on the API; when any other
@@ -25,6 +26,9 @@ function resync() {
     useLive.setState((s) => ({ tick: s.tick + 1 })); // screens with their own data (notes) refetch
   }, 250);
 }
+
+// Edits made offline are on the server now: show what came of them.
+outbox.setOnSynced(resync);
 
 function connect() {
   const token = getAuthToken();

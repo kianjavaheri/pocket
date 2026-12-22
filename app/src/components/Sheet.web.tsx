@@ -6,7 +6,7 @@ import Animated from 'react-native-reanimated';
 import { type Dialog, ui, useUi } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
 import { dom } from './desktop/dom';
-import { Button, Field, IconButton, Text } from './primitives';
+import { Button, Field, IconButton, Text, Touchable } from './primitives';
 
 /*
  * Desktop/web dialogs: actions and custom content open as a menu at the pointer (like a native
@@ -104,6 +104,9 @@ function Panel({ dialog, onClose }: { dialog: Extract<Dialog, { kind: 'custom' }
     return { w, h, left: a.x + (a.w - w) / 2, top: a.y + (a.h - h) / 2 };
   });
   const [pos, setPos] = useState({ left: start.left, top: start.top });
+  // The window may have shrunk since: stay inside it.
+  const w = Math.min(start.w, width - 16);
+  const h = Math.min(start.h, height - 16);
   const [drag, setDrag] = useState<{ x: number; y: number; left: number; top: number } | null>(null);
 
   const end = () => {
@@ -127,7 +130,7 @@ function Panel({ dialog, onClose }: { dialog: Extract<Dialog, { kind: 'custom' }
   });
 
   return (
-    <Animated.View style={[styles.panel, popIn, { left: pos.left, top: pos.top, width: start.w, height: start.h }]}>
+    <Animated.View style={[styles.panel, popIn, { left: clamp(pos.left, 60 - w, width - 60), top: clamp(pos.top, 0, Math.max(0, height - 44)), width: w, height: h }]}>
       <View {...bar} style={[styles.panelBar, drag && ({ cursor: 'grabbing' } as object)]}>
         <Text numberOfLines={1} style={[styles.dialogTitle, { flex: 1, fontSize: 14 }]}>
           {dialog.title}
@@ -166,7 +169,7 @@ function Menu({ dialog }: { dialog: Extract<Dialog, { kind: 'actions' | 'custom'
   const top = anchor.y + h + 8 > height ? Math.max(8, anchor.y - h) : anchor.y + 2;
 
   return (
-    <Animated.View ref={ref} style={[styles.menu, popIn, { left, top, width: menuW, opacity: size ? 1 : 0, maxHeight: height - 16 }]}>
+    <Animated.View ref={ref} style={[styles.menu, popIn, { left, top, width: Math.min(menuW, width - 16), opacity: size ? 1 : 0, maxHeight: height - 16 }]}>
       {dialog.title ? (
         <View style={styles.menuHeader}>
           <Text numberOfLines={1} style={styles.menuTitle}>
@@ -264,10 +267,21 @@ function ConfirmBody({ dialog, onCancel }: { dialog: Extract<Dialog, { kind: 'co
 export function Toast(_: { scope?: string }) {
   const toast = useUi((s) => s.toast);
   if (!toast) return null;
+  const { action } = toast;
   return (
-    <View pointerEvents="none" style={styles.toastWrap}>
+    <View pointerEvents={action ? 'box-none' : 'none'} style={styles.toastWrap}>
       <Animated.View key={toast.id} style={[styles.toast, popIn]}>
         <Text style={{ fontFamily: fonts.medium, fontSize: 13, color: colors.text }}>{toast.message}</Text>
+        {action ? (
+          <Touchable
+            onPress={() => {
+              useUi.setState({ toast: null });
+              action.onPress();
+            }}
+            hitSlop={8}>
+            <Text style={{ fontFamily: fonts.semibold, fontSize: 13, color: colors.text, textDecorationLine: 'underline' }}>{action.label}</Text>
+          </Touchable>
+        ) : null}
       </Animated.View>
     </View>
   );
@@ -322,6 +336,8 @@ const styles = StyleSheet.create({
   itemLabel: { flex: 1, fontFamily: fonts.regular, fontSize: 13, color: colors.text },
   toastWrap: { position: 'fixed' as 'absolute', left: 0, right: 0, bottom: 96, alignItems: 'center', zIndex: 1100 },
   toast: {
+    flexDirection: 'row',
+    gap: 14,
     backgroundColor: '#1D1D21',
     paddingHorizontal: 14,
     paddingVertical: 9,

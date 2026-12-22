@@ -20,6 +20,7 @@ import { Text, Touchable } from './primitives';
 import { SheetScroll } from './SheetScroll';
 import { openSongInfo, openBulkSongInfo } from './SongInfo';
 import { openCombinePicker, openManyToSong } from './stems';
+import { KEPT, KEPT_MANY, toastDeleted } from './trash';
 
 const web = Platform.OS === 'web';
 const report = (e: unknown) => ui.toast(e instanceof ApiError ? e.message : 'Something went wrong.');
@@ -130,23 +131,25 @@ export async function bulkDelete(ids: string[]): Promise<boolean> {
   const here = ids.filter(isLocalId).length;
   const ok = await ui.confirm({
     title: `Delete ${songs(n)}?`,
-    message: `This removes ${n === 1 ? 'it' : 'them'}, with every version${withStems(ids)}, from every device. ${here ? `${here === n ? (n === 1 ? 'It is' : 'They are') : `${here} of them ${here === 1 ? 'is' : 'are'}`} only on ${thisDevice}. ` : ''}This can't be undone.`,
+    message: `This removes ${n === 1 ? 'it' : 'them'}, with every version${withStems(ids)}, from every device. ${here ? `${here === n ? (n === 1 ? 'It is' : 'They are') : `${here} of them ${here === 1 ? 'is' : 'are'}`} only on ${thisDevice}. ` : ''}${n === 1 ? KEPT : KEPT_MANY}`,
     confirmLabel: 'Delete',
     destructive: true,
   });
   if (!ok) return false;
-  const results = await Promise.allSettled(ids.map((id) => api.deleteTrack(id)));
+  // A song takes its stems with it, so a stem picked along with its song needs no delete of its own.
+  const goes = tracksOf(ids).filter((t) => !t.parentId || !ids.includes(t.parentId)).map((t) => t.id);
+  const results = await Promise.allSettled(goes.map((id) => api.deleteTrack(id)));
   const player = usePlayer.getState();
   let failed: unknown;
   results.forEach((r, i) => {
-    const id = ids[i]!;
+    const id = goes[i]!;
     if (r.status === 'rejected') return void (failed = r.reason);
     if (player.queue[player.index]?.trackId === id) player.stop();
     useLibrary.getState().removeTrack(id);
   });
   useDownloads.getState().sync();
   if (failed) report(failed);
-  else ui.toast(`Deleted ${songs(n)}`);
+  else toastDeleted(`Deleted ${songs(n)}`, goes);
   return true;
 }
 

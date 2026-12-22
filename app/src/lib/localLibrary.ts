@@ -1,7 +1,7 @@
 // Songs kept only on this device. Answers the same calls the server does for its songs (api.ts sends
 // anything with a "local-" id here), so every screen works the same for both.
 import { StemMatcher } from '@shared/stems';
-import { autoStatus, looksLikeComment, type Note, type NoteKind, tempoKeyFromFilename, titleFromFilename, titleKey, type Track, type TrackVersion } from '@shared/types';
+import { autoStatus, looksLikeComment, type Note, type NoteKind, tempoKeyFromFilename, titleFromFilename, titleKey, type Track, type TrackVersion, TRASH_DAYS, type TrashItem } from '@shared/types';
 
 import type { TrackPatch, VersionPatch } from './api';
 import { ApiError } from './apiError';
@@ -20,6 +20,8 @@ type Added = { track: Track; versionNumber: number; duplicateOfVersion?: number;
 
 let owner: string | null = null;
 const recs = new Map<string, LocalRecord>();
+/** Songs in Recently deleted. Kept apart, so nothing else sees them. */
+const bin = new Map<string, LocalRecord>();
 /** File name → playable URL. */
 const urls = new Map<string, string>();
 
@@ -48,6 +50,17 @@ async function commit(rec: LocalRecord) {
   await saveRecord(rec);
   if (mine === owner) recs.set(rec.id, rec);
 }
+
+/** Removes a song from this device for good. */
+async function erase(rec: LocalRecord) {
+  await deleteRecord(rec.id);
+  recs.delete(rec.id);
+  bin.delete(rec.id);
+  for (const f of filesOf(rec)) await discard(f);
+}
+const filesOf = (r: LocalRecord) => [...r.versions.map((v) => v.file), ...(r.trashed ?? []).map((t) => t.version.file), ...(r.cover ? [r.cover] : [])];
+/** Everything deleted along with a song: itself first, then its stems. */
+const deletedWith = (rec: LocalRecord) => [rec, ...[...bin.values()].filter((r) => r.track.parentId === rec.id && r.deletedAt === rec.deletedAt)];
 
 const toVersion = ({ file, ...v }: LocalVersion): TrackVersion => ({ ...v, url: urls.get(file) ?? '' });
 const byNewest = (a: { versionNumber: number }, b: { versionNumber: number }) => b.versionNumber - a.versionNumber;
@@ -98,15 +111,17 @@ export const local = {
     if (owner === userId) return;
     local.reset();
     const loaded = await loadRecords(userId);
-    const files = loaded.flatMap((r) => [...r.versions.map((v) => v.file), ...(r.cover ? [r.cover] : [])]);
+    const files = loaded.flatMap((r) => (r.deletedAt ? [] : r.versions.map((v) => v.file)).concat(r.cover ?? []));
     await Promise.all(files.map((f) => attach(f).catch(() => {})));
     owner = userId;
-    for (const r of loaded) recs.set(r.id, r);
+    for (const r of loaded) (r.deletedAt ? bin : recs).set(r.id, r);
+    void local.purge('expired').catch(() => {});
   },
 
   reset() {
     owner = null;
     recs.clear();
+    bin.clear();
     urls.forEach(releaseUrl);
     urls.clear();
   },
@@ -252,13 +267,117 @@ export const local = {
   track: async (id: string) => toTrack(need(id)),
   versions: async (id: string) => [...need(id).versions].sort(byNewest).map(toVersion),
 
-  /** The song and any stems filed under it. */
+  /** Moves the song and any stems filed under it to Recently deleted. */
   async remove(id: string) {
     need(id);
-    for (const rec of [...recs.values()].filter((r) => r.id === id || r.track.parentId === id)) {
-      await deleteRecord(rec.id);
+    const deletedAt = Date.now();
+    // Song last: if this stops halfway, the song is still there to delete again.
+    for (const rec of [...recs.values()].filter((r) => r.id === id || r.track.parentId === id).sort((a, b) => Number(a.id === id) - Number(b.id === id))) {
+      const next = { ...rec, deletedAt };
+      await saveRecord(next);
       recs.delete(rec.id);
-      for (const f of [...rec.versions.map((v) => v.file), ...(rec.cover ? [rec.cover] : [])]) await discard(f);
+      bin.set(rec.id, next);
+    }
+  },
+  /** The song lives in the cloud now: drops it here. Its versions in Recently deleted stay there. */
+  async movedAway(id: string) {
+    const rec = need(id);
+    const left = (rec.trashed ?? []).map((t) => t.version).sort((a, b) => a.versionNumber - b.versionNumber);
+    if (left.length) {
+      const kept = newId();
+      const rest = { ...rec, id: kept, versions: left.map((v) => ({ ...v, trackId: kept })), currentVersionId: left[left.length - 1]!.id, notes: [], cover: null, trashed: [], deletedAt: Date.now() };
+      await saveRecord(rest);
+      bin.set(kept, rest);
+    }
+    await erase({ ...rec, trashed: [] });
+  },
+
+  trash(): TrashItem[] {
+    const size = (r: LocalRecord) => r.versions.reduce((n, v) => n + v.sizeBytes, 0);
+    const songs = [...bin.values()].flatMap((r): TrashItem[] => {
+      // Stems deleted with their song are part of its entry.
+      if (r.track.parentId && bin.get(r.track.parentId)?.deletedAt === r.deletedAt) return [];
+      const all = deletedWith(r);
+      return [
+        {
+          id: r.id,
+          kind: 'track',
+          title: r.track.title,
+          coverUrl: toTrack(r).coverUrl,
+          versionNumber: null,
+          filename: null,
+          versionCount: r.versions.length,
+          stemCount: all.length - 1,
+          sizeBytes: all.reduce((n, x) => n + size(x), 0),
+          deletedAt: r.deletedAt!,
+        },
+      ];
+    });
+    const versions = [...recs.values()].flatMap((r) =>
+      (r.trashed ?? []).map(
+        (t): TrashItem => ({
+          id: t.version.id,
+          kind: 'version',
+          title: r.track.title,
+          coverUrl: null,
+          versionNumber: t.version.versionNumber,
+          filename: t.version.filename,
+          versionCount: 1,
+          stemCount: 0,
+          sizeBytes: t.version.sizeBytes,
+          deletedAt: t.deletedAt,
+        }),
+      ),
+    );
+    return [...songs, ...versions];
+  },
+
+  /** Puts a deleted song (with its stems) or version back. Returns the song. */
+  async restore(id: string): Promise<Track> {
+    const song = bin.get(id);
+    if (song) {
+      const all = deletedWith(song);
+      await Promise.all(all.flatMap(filesOf).map((f) => attach(f).catch(() => {})));
+      for (const { deletedAt: _, ...rec } of all) {
+        // A stem whose song is gone comes back as its own song, under its file's name.
+        const orphan = rec.track.parentId && rec.track.parentId !== id && !recs.has(rec.track.parentId);
+        const file = rec.versions.find((v) => v.id === rec.currentVersionId)?.filename;
+        await commit(orphan ? { ...rec, track: { ...rec.track, parentId: null, title: file ? titleFromFilename(file) : rec.track.title } } : rec);
+        bin.delete(rec.id);
+      }
+      return toTrack(need(id));
+    }
+    const rec = [...recs.values()].find((r) => r.trashed?.some((t) => t.version.id === id));
+    const gone = rec?.trashed?.find((t) => t.version.id === id);
+    if (!rec || !gone) throw new ApiError(404, 'not_found', "That isn't in Recently deleted any more.");
+    const { version, wasCurrent } = gone;
+    await attach(version.file);
+    const taken = rec.versions.some((v) => v.versionNumber === version.versionNumber);
+    let versions = [...rec.versions, { ...version, trackId: rec.id }];
+    // Its number was given to a newer export: count them again by date.
+    if (taken) versions = versions.sort((a, b) => a.createdAt - b.createdAt).map((v, i) => ({ ...v, versionNumber: i + 1 }));
+    const newest = rec.versions.every((v) => v.createdAt <= version.createdAt);
+    const next: LocalRecord = {
+      ...rec,
+      versions,
+      currentVersionId: wasCurrent && newest ? version.id : rec.currentVersionId,
+      notes: rec.notes.map((n) => (n.versionId === null && gone.noteIds.includes(n.id) ? { ...n, versionId: version.id } : n)),
+      trashed: rec.trashed!.filter((t) => t !== gone),
+    };
+    await commit(next);
+    return toTrack(next);
+  },
+
+  /** Deletes for good: one entry, everything in Recently deleted, or what's been there long enough. */
+  async purge(what: { id: string } | 'all' | 'expired') {
+    const before = what === 'expired' ? Date.now() - TRASH_DAYS * 24 * 3600_000 : Infinity;
+    const goes = (id: string, deletedAt: number) => deletedAt < before && (typeof what === 'string' || what.id === id);
+    for (const rec of [...bin.values()]) if (bin.has(rec.id) && goes(rec.id, rec.deletedAt!)) for (const r of deletedWith(rec).reverse()) await erase(r);
+    for (const rec of [...recs.values()]) {
+      const gone = (rec.trashed ?? []).filter((t) => goes(t.version.id, t.deletedAt));
+      if (!gone.length) continue;
+      await commit({ ...need(rec.id), trashed: rec.trashed!.filter((t) => !gone.includes(t)) });
+      for (const t of gone) await discard(t.version.file);
     }
   },
 
@@ -285,10 +404,13 @@ export const local = {
       versions,
       currentVersionId: rec.currentVersionId === versionId ? [...versions].sort(byNewest)[0]!.id : rec.currentVersionId,
       notes: rec.notes.map((n) => (n.versionId === versionId ? { ...n, versionId: null } : n)),
+      trashed: [
+        ...(rec.trashed ?? []),
+        { version: gone, deletedAt: Date.now(), wasCurrent: rec.currentVersionId === versionId, noteIds: rec.notes.filter((n) => n.versionId === versionId).map((n) => n.id) },
+      ],
       track: { ...rec.track, updatedAt: Date.now() },
     };
     await commit(next);
-    await discard(gone.file);
     return toTrack(next);
   },
 
@@ -401,6 +523,7 @@ export const local = {
       versions,
       currentVersionId: versions[versions.length - 1]!.id,
       notes: [...into.notes, ...from.notes.map((n) => ({ ...n, trackId: songId }))],
+      trashed: [...(into.trashed ?? []), ...(from.trashed ?? [])],
       cover: into.cover ?? from.cover,
       track: {
         ...a,

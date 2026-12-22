@@ -20,7 +20,7 @@
         "minHeight": 520,
         "resizable": true,
         "theme": "Dark",
-        "backgroundColor": "#0A0A0B",
+        "backgroundColor": "#0D0D0F",
         "dragDropEnabled": false,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,

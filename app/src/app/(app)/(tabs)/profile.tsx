@@ -1,4 +1,5 @@
-import { X } from 'lucide-react-native';
+import { router } from 'expo-router';
+import { ChevronRight, X } from 'lucide-react-native';
 import { Platform, ScrollView, StyleSheet, Switch, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -13,6 +14,7 @@ import { Button, Divider, IconButton, Text, Touchable } from '@/components/primi
 import { api, API_URL } from '@/lib/api';
 import { askAboutExisting, chooseWatchFolder, clearWatchFolder, isDesktop, useWatcher } from '@/lib/desktop';
 import { isLocalId } from '@/lib/localLibrary';
+import { useOutbox } from '@/lib/outbox';
 import { thisDevice, useUploadTo } from '@/lib/uploadTo';
 import { useAuth } from '@/stores/auth';
 import { type AutoDownload, useDownloads } from '@/stores/downloads';
@@ -50,6 +52,7 @@ export default function Profile() {
   const tabBar = useTabBarStyle();
   const seek = useSeekStyle();
   const uploadTo = useUploadTo((s) => s.to);
+  const waiting = useOutbox((s) => s.waiting);
   const sum = (ts: typeof tracks) => ts.reduce((s, t) => s + (t.currentVersion?.sizeBytes ?? 0), 0);
   const here = tracks.filter((t) => isLocalId(t.id));
   const cloudBytes = sum(tracks) - sum(here);
@@ -92,6 +95,12 @@ export default function Profile() {
         <Row label="Tracks" value={String(tracks.length)} />
         <Divider />
         <Row label="Cloud storage" value={fmtBytes(cloudBytes)} />
+        {waiting ? (
+          <>
+            <Divider />
+            <Row label="Waiting to sync" value={`${waiting} ${waiting === 1 ? 'change' : 'changes'}`} />
+          </>
+        ) : null}
         {here.length ? (
           <>
             <Divider />
@@ -101,6 +110,10 @@ export default function Profile() {
         <Divider />
         <Touchable onPress={chooseUploadTo} accessibilityLabel="Choose where new songs go">
           <Row label="Add new songs to" value={UPLOAD_TO_LABELS[uploadTo]} />
+        </Touchable>
+        <Divider />
+        <Touchable onPress={() => router.push('/deleted')} accessibilityLabel="Recently deleted songs">
+          <Row label="Recently deleted" right={<ChevronRight size={16} color={colors.textFaint} strokeWidth={2} />} />
         </Touchable>
       </Group>
 
@@ -194,9 +207,11 @@ export default function Profile() {
           title="Sign out"
           variant="secondary"
           onPress={async () => {
-            const message = here.length
+            const local = here.length
               ? `${here.length === 1 ? '1 song is' : `${here.length} songs are`} only on ${thisDevice}. ${here.length === 1 ? 'It stays' : 'They stay'} here and ${here.length === 1 ? 'comes' : 'come'} back when you sign in again.`
-              : undefined;
+              : '';
+            const edits = waiting ? `${waiting === 1 ? '1 change hasn’t' : `${waiting} changes haven’t`} synced yet. ${waiting === 1 ? 'It goes' : 'They go'} out when you sign in here again.` : '';
+            const message = [local, edits].filter(Boolean).join(' ') || undefined;
             if (await ui.confirm({ title: 'Sign out?', message, confirmLabel: 'Sign out' })) {
               useDownloads.getState().clearAll();
               await useAuth.getState().signOut();

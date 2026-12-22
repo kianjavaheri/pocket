@@ -57,6 +57,10 @@ cd api
 cf d1 migrations apply 71fe079c-8020-4bf8-b58d-569288f3c0f5 --local
 cf dev --port 8788
 node scripts/smoke.mjs                 # 48 end-to-end checks
+node scripts/smoke-trash.mjs http://localhost:8788          # Recently deleted (local server only)
+node ../app/test/outbox.mjs           # offline edits
+node ../app/test/local-trash.mjs      # Recently deleted, device-only songs
+node ../app/modules/pocket-uploads/test/run.mjs   # iPhone background uploads, run on the Mac against :8788
 
 # App — web against local API
 cd app

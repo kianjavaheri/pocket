@@ -1,6 +1,19 @@
 import { Platform } from 'react-native';
 
-export { colors, tints, monogram, formatDuration } from '@shared/design';
+import { colors as base } from '@shared/design';
+
+export { tints, monogram, formatDuration } from '@shared/design';
+
+/** Desktop and browser: a near-black sidebar beside a dark gray workspace. The phone has no sidebar and stays black. */
+const desktop: Partial<Record<keyof typeof base, string>> = {
+  bg: '#0D0D0F',
+  panel: '#040405',
+  surface: '#171719',
+  surfaceHigh: '#202024',
+  hover: '#151518',
+  border: '#232327',
+};
+export const colors: Record<keyof typeof base, string> = Platform.OS === 'web' ? { ...base, ...desktop } : base;
 
 export const fonts = {
   regular: 'InterTight_400Regular',

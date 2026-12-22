@@ -1,8 +1,10 @@
+import { nativeUploads, type NativeUpload } from '../../modules/pocket-uploads';
 import { AUDIO_EXTENSIONS, type CompleteUploadResponse, type CreateUploadRequest, type Track, type TrackVersion } from '@shared/types';
 import { create } from 'zustand';
 
-import { api, ApiError } from '@/lib/api';
+import { api, API_URL, ApiError, direct } from '@/lib/api';
 import { isLocalId, local } from '@/lib/localLibrary';
+import { outbox } from '@/lib/outbox';
 import { sendPart } from '@/lib/sendPart';
 import type { LocalAnalysis, UploadSource } from '@/lib/source';
 import { useDownloads } from './downloads';
@@ -38,6 +40,8 @@ interface UploadsState {
   /** Drop everything still waiting (not the one in flight). */
   cancelQueued(): void;
   clearFinished(): void;
+  /** iPhone: shows uploads iOS carried on with while Pocket was closed. */
+  resume(): Promise<void>;
   /** Signed out: stop everything, so nothing lands in the next account. */
   reset(): void;
 }
@@ -47,7 +51,8 @@ interface Job {
   ctrl: AbortController;
   /** The upload in flight, to cancel on the server if it stops. */
   versionId?: string;
-  run(id: string): Promise<void>;
+  /** 'handed over': iOS uploads it from here (see modules/pocket-uploads) and `onNative` hears how it goes. */
+  run(id: string): Promise<void | 'handed over'>;
 }
 
 /** Called after a song moved to the cloud, with its new self and each old version id's new version. */
@@ -152,6 +157,10 @@ export const useUploads = create<UploadsState>((set, get) => {
         await source.prepare?.();
         // Decode for waveform, duration, tempo/key/loudness in parallel with the upload.
         const analysis = source.analyze().catch(() => null);
+        if (nativeUploads && source.uri) {
+          await handOver(id, job, source, { trackId, exportedAt: source.exportedAt }, analysis);
+          return 'handed over';
+        }
         const { done, versionNumber } = await send(
           job,
           source,
@@ -160,19 +169,78 @@ export const useUploads = create<UploadsState>((set, get) => {
           (sent) => patch(id, { sent }),
           () => patch(id, { status: 'finishing', sent: source.size }),
         );
-        const { duplicateOfVersion, uploadedVersionNumber, ...track } = done;
-        useLibrary.getState().upsertTrack(track);
-        useDownloads.getState().sync();
         source.onUploaded?.();
-        if (duplicateOfVersion && !source.quiet) ui.toast(`Same audio as v${duplicateOfVersion}, skipped`);
-        const song = track.parentId ? findTrack(useLibrary.getState(), track.parentId) : undefined;
-        patch(id, { status: 'done', trackId: track.id, versionNumber: duplicateOfVersion ?? uploadedVersionNumber ?? versionNumber, stemOf: song?.title });
-        // A new song can adopt stems uploaded before it; pick up the regrouping once things settle.
-        if (!track.parentId) refreshSoon();
+        landed(id, done, versionNumber, source.quiet);
       },
     };
     return job;
   };
+
+  /** An upload is in the library now. */
+  const landed = (id: string, done: CompleteUploadResponse, versionNumber?: number, quiet?: boolean) => {
+    const { duplicateOfVersion, uploadedVersionNumber, ...track } = done;
+    useLibrary.getState().upsertTrack(track);
+    useDownloads.getState().sync();
+    if (duplicateOfVersion && !quiet) ui.toast(`Same audio as v${duplicateOfVersion}, skipped`);
+    const song = track.parentId ? findTrack(useLibrary.getState(), track.parentId) : undefined;
+    patch(id, { status: 'done', trackId: track.id, versionNumber: duplicateOfVersion ?? uploadedVersionNumber ?? versionNumber, stemOf: song?.title });
+    // A new song can adopt stems uploaded before it; pick up the regrouping once things settle.
+    if (!track.parentId) refreshSoon();
+  };
+
+  // ---- iPhone: iOS does the sending, so it goes on with the phone locked or Pocket closed.
+
+  /** Uploads iOS has, by item id, with their id on the server. */
+  const handed = new Map<string, string>();
+
+  async function handOver(id: string, job: Job, source: UploadSource, req: Pick<CreateUploadRequest, 'trackId' | 'exportedAt'>, analysis: Promise<LocalAnalysis | null>) {
+    const { signal } = job.ctrl;
+    const init = await sturdy(signal, () => api.createUpload({ filename: source.name, sizeBytes: source.size, mime: source.mime, ...req }));
+    job.versionId = init.versionId;
+    const a = await analysis;
+    stopIfCancelled(signal);
+    const body = JSON.stringify({ durationMs: a?.durationMs ?? null, peaks: a?.peaks ?? null, analysis: a?.analysis ?? null });
+    handed.set(id, init.versionId);
+    try {
+      await nativeUploads!.start(id, init.versionId, source.name, source.uri!, init.partSize, API_URL, body, JSON.stringify({ versionNumber: init.versionNumber }));
+    } catch (e) {
+      handed.delete(id);
+      throw e;
+    }
+    job.versionId = undefined;
+    // Cancelled while it was being copied.
+    if (signal.aborted) stopNative(id);
+  }
+
+  function stopNative(id: string) {
+    const versionId = handed.get(id);
+    handed.delete(id);
+    void nativeUploads?.remove(id);
+    if (versionId) api.cancelUpload(versionId).catch(() => {});
+  }
+
+  /** News about an upload iOS has. */
+  function onNative(u: NativeUpload) {
+    if (!handed.has(u.id)) return;
+    if (u.state === 'sending') return patch(u.id, { status: 'uploading', sent: u.sent, error: undefined });
+    if (u.state === 'finishing') return patch(u.id, { status: 'finishing', sent: u.size });
+    if (u.state === 'failed') return patch(u.id, { status: 'error', error: u.error });
+    handed.delete(u.id);
+    void nativeUploads?.remove(u.id);
+    try {
+      if (!u.result) throw new Error('No answer');
+      landed(u.id, outbox.track(JSON.parse(u.result) as CompleteUploadResponse), (JSON.parse(u.meta) as { versionNumber?: number }).versionNumber);
+    } catch {
+      // It's there, but the answer didn't make it here.
+      patch(u.id, { status: 'done' });
+      refreshSoon();
+    }
+    clearDoneSoon();
+  }
+  nativeUploads?.addListener('onChange', onNative);
+
+  /** Successful uploads leave the list after a moment. */
+  const clearDoneSoon = () => setTimeout(() => set((s) => ({ items: s.items.filter((i) => i.status !== 'done' || jobs.has(i.id)) })), 4000);
 
   const keepJob = (source: UploadSource, trackId?: string): Job => ({
     source,
@@ -214,7 +282,7 @@ export const useUploads = create<UploadsState>((set, get) => {
             cloudId = done.id;
             before += v.sizeBytes;
             newIds.set(v.id, done.duplicateOfVersion ? done.currentVersion!.id : versionId);
-            if (v.bpmManual || v.keyManual) await api.patchVersion(cloudId, newIds.get(v.id)!, { ...(v.bpmManual ? { bpm } : {}), ...(v.keyManual ? { key } : {}) });
+            if (v.bpmManual || v.keyManual) await direct.patchVersion(cloudId, newIds.get(v.id)!, { ...(v.bpmManual ? { bpm } : {}), ...(v.keyManual ? { key } : {}) });
           }
           if (!cloudId) throw new Error('This song has no file.');
           stopIfCancelled(job.ctrl.signal);
@@ -222,12 +290,12 @@ export const useUploads = create<UploadsState>((set, get) => {
           const t = song.track;
           if (song.cover) await api.uploadCover(cloudId, song.cover.body, song.cover.type);
           for (const n of song.notes) {
-            const saved = await api.addNote({ trackId: cloudId, versionId: (n.versionId && newIds.get(n.versionId)) || null, atMs: n.atMs, endMs: n.endMs, kind: n.kind, body: n.body });
-            if (n.doneAt != null) await api.updateNote(saved.id, { done: true });
+            const saved = await direct.addNote({ trackId: cloudId, versionId: (n.versionId && newIds.get(n.versionId)) || null, atMs: n.atMs, endMs: n.endMs, kind: n.kind, body: n.body });
+            if (n.doneAt != null) await direct.updateNote(saved.id, { done: true });
           }
           const current = t.currentVersion && newIds.get(t.currentVersion.id);
           if (current) await api.setCurrentVersion(cloudId, current);
-          const track = await api.updateTrack(cloudId, {
+          const track = await direct.updateTrack(cloudId, {
             title: t.title,
             tagIds: t.tagIds.filter((x) => known.has(x)),
             notes: t.notes,
@@ -247,7 +315,7 @@ export const useUploads = create<UploadsState>((set, get) => {
           const stems = local.tracks().filter((x) => x.parentId === songId);
           for (const x of stems) useLibrary.getState().upsertTrack(await local.setParent(x.id, null));
           useLibrary.getState().removeTrack(songId);
-          await local.remove(songId);
+          await local.movedAway(songId);
           for (const x of stems) get().moveToCloud(x, cloudId);
           if (stemOf) {
             // Undefined: the song already has a stem of this name, and this joined it as a version.
@@ -262,7 +330,7 @@ export const useUploads = create<UploadsState>((set, get) => {
           patch(id, { status: 'done', trackId: track.id });
         } catch (e) {
           // Take back the half-made cloud song; the one on this device is untouched.
-          if (cloudId && isLocalSong(songId)) await api.deleteTrack(cloudId).catch(() => {});
+          if (cloudId && isLocalSong(songId)) await api.deleteTrack(cloudId, true).catch(() => {});
           throw e;
         }
       },
@@ -274,14 +342,17 @@ export const useUploads = create<UploadsState>((set, get) => {
   async function drain() {
     if (running) return;
     running = true;
+    // Locking the phone right after picking files: time to hand them all to iOS.
+    nativeUploads?.stayAwake(true);
     try {
       for (;;) {
         const item = get().items.find((i) => i.status === 'queued');
         if (!item) break;
         try {
-          await jobs.get(item.id)!.run(item.id);
+          const how = await jobs.get(item.id)!.run(item.id);
           makers.delete(item.id);
           jobs.get(item.id)?.source?.dispose?.();
+          if (how === 'handed over') continue;
         } catch (e) {
           const job = jobs.get(item.id);
           if (job?.versionId) api.cancelUpload(job.versionId).catch(() => {});
@@ -299,9 +370,9 @@ export const useUploads = create<UploadsState>((set, get) => {
       }
     } finally {
       running = false;
+      nativeUploads?.stayAwake(false);
     }
-    // Auto-clear successful uploads after a moment.
-    setTimeout(() => set((s) => ({ items: s.items.filter((i) => i.status !== 'done' || jobs.has(i.id)) })), 4000);
+    clearDoneSoon();
   }
 
   return {
@@ -333,7 +404,22 @@ export const useUploads = create<UploadsState>((set, get) => {
       void drain();
     },
 
+    async resume() {
+      if (!nativeUploads) return;
+      const list = await nativeUploads.jobs().catch(() => []);
+      if (!useLibrary.getState().userId) return;
+      const known = new Set(get().items.map((i) => i.id));
+      for (const u of list) handed.set(u.id, u.versionId);
+      const news = list.filter((u) => !known.has(u.id)).map((u): UploadItem => ({ id: u.id, name: u.name, size: u.size, sent: u.sent, status: 'uploading' }));
+      if (news.length) set((s) => ({ items: [...news, ...s.items] }));
+      list.forEach(onNative);
+    },
+
     retry(id) {
+      if (handed.has(id)) {
+        patch(id, { status: 'uploading', sent: 0, error: undefined });
+        return void nativeUploads?.retry(id);
+      }
       const make = makers.get(id);
       if (!make || jobs.has(id)) return;
       jobs.set(id, make());
@@ -343,6 +429,7 @@ export const useUploads = create<UploadsState>((set, get) => {
 
     cancel(id) {
       const item = get().items.find((i) => i.id === id);
+      if (handed.has(id) && !jobs.has(id)) stopNative(id);
       const job = jobs.get(id) ?? makers.get(id)?.();
       job?.ctrl.abort();
       job?.source?.onDropped?.('cancelled');
@@ -370,6 +457,9 @@ export const useUploads = create<UploadsState>((set, get) => {
       jobs.forEach((j) => j.ctrl.abort());
       for (const i of get().items) if (i.status === 'queued') jobs.delete(i.id);
       makers.clear();
+      // The ones iOS has are taken back too.
+      handed.clear();
+      void nativeUploads?.removeAll();
       set({ items: [] });
     },
 

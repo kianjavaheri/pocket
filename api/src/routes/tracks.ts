@@ -5,6 +5,7 @@ import { type AppEnv, createRouter, fail, newId, now, originOf } from "../contex
 import { randomToken } from "../lib/crypto.ts";
 import { type TrackRow, type VersionRow, deleteObjects, loadLibrary, loadTracks, toVersion } from "../lib/library.ts";
 import { fileAsStem, makeOwnSong, mergeAsVersion, regroup, sameAudio, titleTempoKey } from "../lib/stems.ts";
+import { purge, trashTrack, trashVersion } from "../lib/trash.ts";
 import { body, z } from "../lib/validate.ts";
 
 // R2 multipart: every part except the last must be the same size (min 5 MiB).
@@ -37,8 +38,12 @@ async function trackJson(c: Context<AppEnv>, id: string) {
 	return track;
 }
 
-/** Remove a track and its stems (rows cascade; R2 objects deleted explicitly). */
-async function deleteTrack(c: Context<AppEnv>, t: TrackRow) {
+/**
+ * Remove a track and its stems. They go to Recently deleted, audio and all; with `forever` (or when no
+ * upload in it ever finished) they're gone at once, R2 objects included.
+ */
+async function deleteTrack(c: Context<AppEnv>, t: TrackRow, forever = false) {
+	const keep = forever ? null : await trashTrack(c.env.DB, t);
 	const { results } = await c.env.DB.prepare(
 		"SELECT r2_key, r2_upload_id, status FROM track_versions WHERE track_id = ?1 OR track_id IN (SELECT id FROM tracks WHERE parent_id = ?1)",
 	)
@@ -51,14 +56,17 @@ async function deleteTrack(c: Context<AppEnv>, t: TrackRow) {
 		}
 	}
 	await c.env.DB.batch([
+		...(keep ? [keep] : []),
 		c.env.DB.prepare("DELETE FROM shares WHERE kind = 'track' AND (target_id = ?1 OR target_id IN (SELECT id FROM tracks WHERE parent_id = ?1))").bind(t.id),
 		c.env.DB.prepare("UPDATE tracks SET suggested_parent_id = NULL WHERE suggested_parent_id = ?").bind(t.id),
 		c.env.DB.prepare("DELETE FROM tracks WHERE parent_id = ?").bind(t.id),
 		c.env.DB.prepare("DELETE FROM tracks WHERE id = ?").bind(t.id),
 	]);
-	c.executionCtx.waitUntil(
-		deleteObjects(c.env.BUCKET, [...results.map((v) => v.r2_key), t.cover_key, ...stemCovers.results.map((r) => r.cover_key)]),
-	);
+	if (!keep) {
+		c.executionCtx.waitUntil(
+			deleteObjects(c.env.BUCKET, [...results.map((v) => v.r2_key), t.cover_key, ...stemCovers.results.map((r) => r.cover_key)]),
+		);
+	}
 }
 
 const peaks = z.array(z.number().min(0).max(1)).max(2000).nullable().optional();
@@ -102,7 +110,7 @@ function legacyTitleKey(title: string): string {
  * Keep an auto-managed status in step with the version count. A track marked Done that gets a
  * new version is clearly being worked on again, so it moves to Refining.
  */
-async function refreshStatus(DB: D1Database, trackId: string, newVersion: boolean) {
+export async function refreshStatus(DB: D1Database, trackId: string, newVersion: boolean) {
 	const row = await DB.prepare(
 		"SELECT status, status_auto, (SELECT COUNT(*) FROM track_versions WHERE track_id = ?1 AND status = 'ready') AS n FROM tracks WHERE id = ?1",
 	)
@@ -369,6 +377,7 @@ library.get("/", async (c) => {
 		await regroup(c.env, userId, { mergeDuplicates: true, waitUntil: (p) => c.executionCtx.waitUntil(p) });
 		await c.env.DB.prepare("UPDATE users SET regrouped_at = ? WHERE id = ?").bind(now(), userId).run();
 	}
+	c.executionCtx.waitUntil(purge(c.env, userId, "expired"));
 	return c.json(await loadLibrary(ctxOf(c), userId));
 });
 
@@ -452,8 +461,9 @@ tracks.patch("/:id", async (c) => {
 	return c.json(await trackJson(c, t.id));
 });
 
+/** To Recently deleted, or with `?forever=1` straight out. */
 tracks.delete("/:id", async (c) => {
-	await deleteTrack(c, await ownedTrack(c, c.req.param("id")));
+	await deleteTrack(c, await ownedTrack(c, c.req.param("id")), c.req.query("forever") === "1");
 	return c.body(null, 204);
 });
 
@@ -524,13 +534,15 @@ tracks.delete("/:id/versions/:versionId", async (c) => {
 		await deleteTrack(c, t);
 		return c.body(null, 204);
 	}
+	const keep = v.status === "ready" ? await trashVersion(DB, t, v) : null;
 	await DB.batch([
+		...(keep ? [keep] : []),
 		DB.prepare("UPDATE notes SET version_id = NULL WHERE version_id = ?").bind(v.id),
 		DB.prepare("DELETE FROM track_versions WHERE id = ?").bind(v.id),
 		DB.prepare("UPDATE tracks SET current_version_id = CASE WHEN current_version_id = ? THEN ? ELSE current_version_id END, updated_at = ? WHERE id = ?")
 			.bind(v.id, next.id, now(), t.id),
 	]);
-	c.executionCtx.waitUntil(deleteObjects(c.env.BUCKET, [v.r2_key]));
+	if (!keep) c.executionCtx.waitUntil(deleteObjects(c.env.BUCKET, [v.r2_key]));
 	await refreshStatus(DB, t.id, false);
 	return c.json(await trackJson(c, t.id));
 });

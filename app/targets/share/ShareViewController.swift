@@ -77,8 +77,12 @@ final class ShareModel: ObservableObject {
     let todo = items.filter { if case .done = $0.state { false } else { true } }
     for item in todo { set(item.id) { $0.state = .waiting } }
     busy = true
+    let awake = StayAwake()
     task = Task {
-      defer { busy = false }
+      defer {
+        busy = false
+        awake.end()
+      }
       guard let session = Session.load() else { problem = ShareError.signedOut.localizedDescription; return }
       guard !items.isEmpty else { problem = "No audio to add."; return }
       let uploader = Uploader(session: session)
@@ -297,4 +301,19 @@ private struct ItemRow: View {
     default: Image(systemName: "waveform").foregroundStyle(Palette.dim)
     }
   }
+}
+
+/// Asks iOS not to pause the share sheet right away when the phone is locked mid-upload (about half a minute).
+private final class StayAwake: @unchecked Sendable {
+  private let over = DispatchSemaphore(value: 0)
+
+  init() {
+    let over = over
+    ProcessInfo.processInfo.performExpiringActivity(withReason: "Uploading to Pocket") { expired in
+      // Called a second time when the time is up: then both calls return.
+      if expired { over.signal() } else { over.wait() }
+    }
+  }
+
+  func end() { over.signal() }
 }

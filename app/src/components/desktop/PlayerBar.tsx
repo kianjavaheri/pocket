@@ -1,6 +1,6 @@
 import { router } from 'expo-router';
 import { Eye, Pause, Pin, Play, Repeat, Repeat1, SkipBack, SkipForward, Volume, Volume1, Volume2, VolumeX } from 'lucide-react-native';
-import { ActivityIndicator, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, useWindowDimensions, View } from 'react-native';
 
 import { useCurrentTrack, usePlayer } from '@/stores/player';
 import { colors, fonts, formatDuration } from '@/theme';
@@ -14,7 +14,10 @@ import { followTrackInActiveTab } from './tabs';
 export const PLAYER_BAR_HEIGHT = 72;
 
 /** Full-width transport at the bottom of the desktop window. */
-export function PlayerBar({ compact }: { compact?: boolean }) {
+export function PlayerBar() {
+  const { width } = useWindowDimensions();
+  /** One row: the song on the left, the buttons beside it, the scrubber along the top edge. */
+  const compact = width < 860;
   const track = useCurrentTrack();
   const playing = usePlayer((s) => s.playing);
   const buffering = usePlayer((s) => s.buffering);
@@ -61,7 +64,13 @@ export function PlayerBar({ compact }: { compact?: boolean }) {
 
   return (
     <View style={styles.bar}>
-      <View style={[styles.side, compact && { flex: 1, maxWidth: undefined }]}>
+      {compact && has ? (
+        // No room for the scrubber between the times: it runs along the top edge instead.
+        <View style={styles.topSeek}>
+          <Slider label="Seek" value={duration ? position / duration : 0} disabled={!duration} onCommit={(v) => p.seek(v * duration)} />
+        </View>
+      ) : null}
+      <View style={[styles.side, compact && { maxWidth: undefined }]}>
         {track ? (
           <Touchable onPress={() => router.push(`/track/${track.id}`)} style={styles.now}>
             <Cover title={track.title} url={track.coverUrl} size={42} radius={6} />
@@ -78,7 +87,7 @@ export function PlayerBar({ compact }: { compact?: boolean }) {
             </View>
           </Touchable>
         ) : null}
-        {compact ? null : (
+        {width < 600 ? null : (
           <View style={styles.modeButtons}>
             <ModeButton
               label={followPlayback ? 'Follow playing song: on' : 'Follow playing song: off'}
@@ -105,8 +114,8 @@ export function PlayerBar({ compact }: { compact?: boolean }) {
         )}
       </View>
 
-      <View style={[styles.center, compact && { flex: 0, width: 140 }]}>
-        <View style={styles.controls}>
+      <View style={[styles.center, compact && styles.fixed]}>
+        <View style={[styles.controls, compact && { gap: 4 }]}>
           <ShuffleButton size={30} iconSize={15} />
           <IconButton label="Previous" onPress={p.previous} size={30}>
             <SkipBack size={16} color={canPrev ? colors.text : colors.textFaint} fill={canPrev ? colors.text : colors.textFaint} />
@@ -124,7 +133,7 @@ export function PlayerBar({ compact }: { compact?: boolean }) {
             <SkipForward size={16} color={canNext ? colors.text : colors.textFaint} fill={canNext ? colors.text : colors.textFaint} />
           </IconButton>
           {/* Balances shuffle so play stays centred. */}
-          <View style={{ width: 30 }} />
+          {compact ? null : <View style={{ width: 30 }} />}
         </View>
         {compact ? null : (
           <View style={styles.scrub}>
@@ -135,13 +144,15 @@ export function PlayerBar({ compact }: { compact?: boolean }) {
         )}
       </View>
 
-      <View style={[styles.side, { justifyContent: 'flex-end' }, compact && { flex: 0, width: 120 }]}>
+      <View style={[styles.side, { justifyContent: 'flex-end' }, compact && styles.fixed]}>
         <IconButton label={muted ? 'Unmute' : 'Mute'} onPress={p.toggleMute} size={28}>
           <VolIcon size={16} color={colors.textDim} strokeWidth={1.8} />
         </IconButton>
-        <View style={{ width: compact ? 72 : 104 }}>
-          <Slider label="Volume" value={muted ? 0 : volume} onChange={p.setVolume} />
-        </View>
+        {width < 520 ? null : (
+          <View style={{ width: width < 860 ? 72 : 104 }}>
+            <Slider label="Volume" value={muted ? 0 : volume} onChange={p.setVolume} />
+          </View>
+        )}
       </View>
     </View>
   );
@@ -170,6 +181,9 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.border,
   },
+  /** As wide as what's in it. */
+  fixed: { flexGrow: 0, flexShrink: 0, flexBasis: 'auto', marginHorizontal: 0 },
+  topSeek: { position: 'absolute', left: 0, right: 0, top: -7, height: 14, flexDirection: 'row', zIndex: 5 },
   side: { flex: 1, minWidth: 0, maxWidth: 360, flexDirection: 'row', alignItems: 'center', gap: 6 },
   now: { flexDirection: 'row', alignItems: 'center', gap: 10, flexShrink: 1, minWidth: 0, paddingRight: 4 },
   modeButtons: { flexDirection: 'row', alignItems: 'center', gap: 2, flexShrink: 0 },

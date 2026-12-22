@@ -4,6 +4,7 @@ import { create } from 'zustand';
 
 import { api, ApiError } from '@/lib/api';
 import { isLocalId, local } from '@/lib/localLibrary';
+import { outbox } from '@/lib/outbox';
 import { kv } from '@/lib/storage';
 import { ui } from './ui';
 
@@ -94,10 +95,11 @@ export const useLibrary = create<LibraryState>((set, get) => {
         const [cached] = await Promise.all([
           kv.get<Snapshot>(cacheKey(userId)),
           local.load(userId).catch(() => ui.toast("Couldn't read the songs kept on this device.")),
+          outbox.load(userId),
         ]);
         set({
           userId,
-          ...split([...(cached?.tracks ?? []), ...(cached?.stems ?? []), ...local.tracks()].sort(byRecent)),
+          ...split([...[...(cached?.tracks ?? []), ...(cached?.stems ?? [])].map(outbox.track), ...local.tracks()].sort(byRecent)),
           tags: cached?.tags ?? [],
           collections: cached?.collections ?? [],
           lastSync: cached?.lastSync ?? 0,
@@ -132,6 +134,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
 
     reset() {
       local.reset();
+      outbox.reset();
       set({ userId: null, tracks: [], stems: [], tags: [], collections: [], loaded: false, lastSync: 0, error: null });
     },
 

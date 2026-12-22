@@ -1,0 +1,7 @@
+{
+  "name": "pocket-uploads",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Uploads that carry on while the iPhone is locked or Pocket isn't open",
+  "main": "index.ts"
+}

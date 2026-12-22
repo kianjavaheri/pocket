@@ -9,7 +9,7 @@ import { PlayerBar } from '@/components/desktop/PlayerBar';
 import { importFiles, searchLibrary, Sidebar } from '@/components/desktop/Sidebar';
 import { SidebarResizer } from '@/components/desktop/SidebarResizer';
 import { groupShortcut, TabBar } from '@/components/desktop/TabBar';
-import { closeTab, cycleTab, newEmptyTab, pruneTabs, restoreTabs, showActiveTab, syncTabsToPath, tabBack, tabForward, toggleSidebar, useTabs } from '@/components/desktop/tabs';
+import { closeTab, cycleTab, newEmptyTab, pruneTabs, restoreTabs, showActiveTab, SIDEBAR_MIN, syncTabsToPath, tabBack, tabForward, toggleSidebar, useTabs } from '@/components/desktop/tabs';
 import { IconButton, Text, Touchable } from '@/components/primitives';
 import { restoreAppIcon } from '@/lib/appIcon';
 import { installZoomShortcuts, isDesktop, isMacDesktop } from '@/lib/desktop';
@@ -31,13 +31,17 @@ export default function DesktopShell() {
   const { width } = useWindowDimensions();
   const path = usePathname();
   const sidebarOpen = useTabs((s) => s.sidebarOpen);
-  const sidebarWidth = useTabs((s) => s.sidebarWidth);
+  // A wide sidebar gives way in a small window, so the page keeps enough room.
+  const sidebarWidth = Math.min(useTabs((s) => s.sidebarWidth), Math.max(SIDEBAR_MIN, width - 520));
   const [resizing, setResizing] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const back = useTabs((s) => s.tabs.find((t) => t.id === s.active)?.back.length ?? 0);
   const split = width >= SPLIT_MIN;
   const atHome = path === '/';
   const ready = useTabSync(path);
+
+  // Widened with the drawer open: it's the regular sidebar now.
+  if (split && drawer) setDrawer(false);
 
   useShortcuts();
 
@@ -71,7 +75,7 @@ export default function DesktopShell() {
             </>
           ) : null}
         </View>
-        <PlayerBar compact={width < 640} />
+        <PlayerBar />
       </View>
     );
   }
@@ -90,7 +94,7 @@ export default function DesktopShell() {
           }}>
           <Sidebar style={{ flex: 1, width: sidebarWidth }} />
         </Animated.View>
-        {sidebarOpen ? <SidebarResizer onResizing={setResizing} /> : null}
+        {sidebarOpen ? <SidebarResizer width={sidebarWidth} onResizing={setResizing} /> : null}
         <View nativeID="main-area" style={styles.main}>
           <TabBar sidebarOpen={sidebarOpen} />
           <View style={{ flex: 1 }}>{ready ? <Slot /> : null}</View>

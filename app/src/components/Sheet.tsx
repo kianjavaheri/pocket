@@ -412,9 +412,10 @@ function ToastView({ inSheet }: { inSheet?: boolean }) {
   const toast = useUi((s) => s.toast);
   const insets = useSafeAreaInsets();
   if (!toast) return null;
+  const { action } = toast;
   return (
     <View
-      pointerEvents="none"
+      pointerEvents={action ? "box-none" : "none"}
       // The track sheet already starts below the status bar.
       style={[styles.toastWrap, { top: inSheet ? 12 : insets.top + 12 }]}
     >
@@ -422,6 +423,20 @@ function ToastView({ inSheet }: { inSheet?: boolean }) {
         <Text style={{ fontFamily: fonts.medium, color: colors.accentText }}>
           {toast.message}
         </Text>
+        {action ? (
+          <Touchable
+            hitSlop={12}
+            haptics
+            onPress={() => {
+              useUi.setState({ toast: null });
+              action.onPress();
+            }}
+          >
+            <Text style={{ fontFamily: fonts.bold, color: colors.accentText }}>
+              {action.label}
+            </Text>
+          </Touchable>
+        ) : null}
       </View>
     </View>
   );
@@ -471,6 +486,8 @@ const styles = StyleSheet.create({
   },
   toast: {
     backgroundColor: colors.accent,
+    flexDirection: "row",
+    gap: 16,
     paddingHorizontal: 18,
     paddingVertical: 11,
     borderRadius: 22,

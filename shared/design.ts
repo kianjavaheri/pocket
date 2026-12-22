@@ -2,7 +2,7 @@
 
 export const colors = {
 	bg: "#0A0A0B",
-	/** Desktop sidebar / player bar — a hair lighter than the workspace. */
+	/** Desktop sidebar and player bar. The desktop app has its own shades: app/src/theme.ts. */
 	panel: "#0F0F11",
 	surface: "#161618",
 	surfaceHigh: "#1F1F22",

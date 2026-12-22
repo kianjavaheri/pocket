@@ -192,6 +192,9 @@ notes.post("/", async (c) => {
 	const input = await body(
 		c,
 		z.object({
+			/** Made by the app, so a note sent twice (the answer got lost, or it was written offline) is saved once. */
+			id: z.uuid().optional(),
+			createdAt: z.number().int().optional(),
 			trackId: z.string(),
 			versionId: z.string().nullable().optional(),
 			atMs: z.number().int().min(0),
@@ -200,6 +203,10 @@ notes.post("/", async (c) => {
 			body: z.string().trim().min(1).max(2000),
 		}),
 	);
+	if (input.id) {
+		const saved = await c.env.DB.prepare("SELECT * FROM notes WHERE id = ? AND user_id = ?").bind(input.id, c.get("userId")).first<NoteRow>();
+		if (saved) return c.json(toNote(saved), 200);
+	}
 	const owns = await c.env.DB.prepare("SELECT 1 FROM tracks WHERE id = ? AND user_id = ?").bind(input.trackId, c.get("userId")).first();
 	if (!owns) fail(404, "not_found", "Track not found.");
 	// The version may have been deleted on another device meanwhile; the note is still worth keeping.
@@ -207,7 +214,7 @@ notes.post("/", async (c) => {
 		? await c.env.DB.prepare("SELECT id FROM track_versions WHERE id = ? AND user_id = ?").bind(input.versionId, c.get("userId")).first<{ id: string }>()
 		: null;
 	const row: NoteRow = {
-		id: newId(),
+		id: input.id ?? newId(),
 		track_id: input.trackId,
 		version_id: version?.id ?? null,
 		kind: input.kind ?? (looksLikeComment(input.body) ? "comment" : "todo"),
@@ -217,7 +224,7 @@ notes.post("/", async (c) => {
 		done_at: null,
 		done_version_id: null,
 		author_name: null,
-		created_at: now(),
+		created_at: Math.min(now(), input.createdAt ?? now()),
 	};
 	await c.env.DB.prepare(
 		"INSERT INTO notes (id, track_id, version_id, user_id, kind, at_ms, end_ms, body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",

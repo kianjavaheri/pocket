@@ -21,6 +21,7 @@ import { followTrackInActiveTab } from '@/components/desktop/tabs';
 import { Button, Field, IconButton, Text, Touchable } from '@/components/primitives';
 import { openTrack, playStems } from '@/components/stems';
 import { ABPill, InfoButton, LoopButton, StatusPill, TempoKey } from '@/components/trackBits';
+import { KEPT, toastDeleted } from '@/components/trash';
 import { type WaveMark, Waveform } from '@/components/Waveform';
 import { api, ApiError } from '@/lib/api';
 import { useLive } from '@/lib/live';
@@ -293,7 +294,7 @@ function useTrack(id: string, onDeleted?: () => void) {
           onPress: async () => {
             const ok = await ui.confirm({
               title: `Delete version ${v.versionNumber}?`,
-              message: track.versionCount === 1 ? `This is the only version, so the whole track${withStems([track.id])} will be deleted.` : undefined,
+              message: `${track.versionCount === 1 ? `This is the only version, so the whole track${withStems([track.id])} will be deleted. ` : ''}${KEPT}`,
               confirmLabel: 'Delete',
               destructive: true,
             });
@@ -307,6 +308,7 @@ function useTrack(id: string, onDeleted?: () => void) {
                 else if (web) router.replace('/');
                 else if (router.canGoBack()) router.back();
               }
+              toastDeleted(t ? `Deleted version ${v.versionNumber}` : 'Track deleted', [t ? v.id : track.id]);
             } catch (e) {
               ui.toast(e instanceof ApiError ? e.message : 'Could not delete.');
             }
@@ -594,6 +596,8 @@ function DesktopTrack(d: TrackData) {
   const [width, setWidth] = useState(900);
   const [draft, setDraft] = useState('');
   const twoCol = width >= 760;
+  /** Phone-sized window: the cover goes above the title. */
+  const small = width < 500;
   const trackTags = tags.filter((t) => track.tagIds.includes(t.id));
   const ic = { size: 14, color: colors.text, strokeWidth: 1.8 };
 
@@ -616,13 +620,13 @@ function DesktopTrack(d: TrackData) {
   };
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={{ padding: 36, paddingTop: 20 }} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
+    <ScrollView style={styles.screen} contentContainerStyle={{ padding: small ? 20 : 36, paddingTop: 20 }} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
       <Animated.View style={[{ maxWidth: 1080, width: '100%', alignSelf: 'center' }, enter]}>
-        <View style={styles.hero}>
+        <View style={[styles.hero, small && { flexDirection: 'column', alignItems: 'flex-start', gap: 16 }]}>
           <Touchable onPress={() => openSongInfo(track)} accessibilityLabel="Edit song info" {...(web ? ({ title: 'Edit song info' } as object) : null)}>
             <Cover title={track.title} url={track.coverUrl} size={width > 640 ? 152 : 96} radius={10} />
           </Touchable>
-          <View style={{ flex: 1, minWidth: 0, gap: 8, justifyContent: 'flex-end' }}>
+          <View style={small ? { alignSelf: 'stretch', gap: 8 } : { flex: 1, minWidth: 0, gap: 8, justifyContent: 'flex-end' }}>
             <DesktopTitle track={track} wide={width > 640} />
             <View style={styles.metaRow}>
               {track.parentId ? <StemOf track={track} /> : <StatusPill track={track} compact />}
@@ -652,7 +656,7 @@ function DesktopTrack(d: TrackData) {
                 </>
               ) : null}
             </View>
-            <View style={styles.toolbar}>
+            <View style={[styles.toolbar, small && { gap: 4 }]}>
               <Touchable onPress={d.playPause} accessibilityLabel={playing ? 'Pause' : 'Play'} style={styles.dPlay}>
                 {buffering && !playing ? (
                   <ActivityIndicator size="small" color={colors.accentText} />
@@ -663,7 +667,7 @@ function DesktopTrack(d: TrackData) {
                 )}
               </Touchable>
               <Button variant="secondary" title="Share" icon={<Link2 {...ic} />} onPress={() => shareLink(track.id, track.title)} />
-              <Button variant="secondary" title="New version" icon={<Upload {...ic} />} onPress={() => void uploadNewVersion(track)} />
+              <Button variant="secondary" title={small ? 'Version' : 'New version'} icon={<Upload {...ic} />} onPress={() => void uploadNewVersion(track)} />
               <Button variant="secondary" title="Tags" icon={<TagIcon {...ic} />} onPress={() => openTagPicker(track)} />
               {isLocalId(track.id) ? <DownloadButton track={track} size={20} /> : null}
               <IconButton label="More" onPress={() => openTrackActions(track)} size={30}>
@@ -685,10 +689,10 @@ function DesktopTrack(d: TrackData) {
 
         {/* Notes up top (the big free-form box beside the short timestamped ones), files below. */}
         <View style={[styles.grid, { flexDirection: twoCol ? 'row' : 'column' }]}>
-          <View style={styles.cell}>
+          <View style={twoCol ? styles.cell : styles.cellStacked}>
             <GeneralNotes track={track} />
           </View>
-          <View style={styles.cell}>
+          <View style={twoCol ? styles.cell : styles.cellStacked}>
             <View style={styles.cellHead}>
               <Text style={styles.colTitle}>Timestamped notes</Text>
             </View>
@@ -734,7 +738,7 @@ function DesktopTrack(d: TrackData) {
         </View>
 
         <View style={[styles.grid, { flexDirection: twoCol ? 'row' : 'column', marginTop: 36 }]}>
-          <View style={styles.cell}>
+          <View style={twoCol ? styles.cell : styles.cellStacked}>
             <View style={styles.cellHead}>
               <Text style={styles.colTitle}>Versions</Text>
               <View style={{ flex: 1 }} />
@@ -747,7 +751,7 @@ function DesktopTrack(d: TrackData) {
             ))}
             {track.versionCount === 1 ? <Text style={styles.hint}>Export again with the same name to add a version.</Text> : null}
           </View>
-          <View style={styles.cell}>
+          <View style={twoCol ? styles.cell : styles.cellStacked}>
             <StemsSection song={track} />
           </View>
         </View>
@@ -1123,6 +1127,8 @@ const styles = StyleSheet.create({
   wavePanel: { marginTop: 32 },
   grid: { gap: 36, marginTop: 32 },
   cell: { flex: 1, minWidth: 0 },
+  /** One under the other: as tall as what's in it (sharing the height made them overlap). */
+  cellStacked: { minWidth: 0, flexGrow: 0, flexShrink: 0, flexBasis: 'auto' },
   cellHead: { flexDirection: 'row', alignItems: 'center', minHeight: 24, marginBottom: 8 },
   dNote: { flexDirection: 'row', gap: 10, paddingVertical: 7, marginTop: 2 },
   stemOf: { flexDirection: 'row', alignItems: 'center', gap: 5, height: web ? 22 : 26, paddingHorizontal: web ? 8 : 10, borderRadius: 13, backgroundColor: colors.surface, maxWidth: '100%' },

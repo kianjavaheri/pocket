@@ -11,6 +11,11 @@ export interface SheetAction {
   onPress: () => void;
 }
 
+export interface ToastAction {
+  label: string;
+  onPress: () => void;
+}
+
 export type Dialog =
   | { kind: 'actions'; title?: string; subtitle?: string; actions: SheetAction[] }
   | {
@@ -46,9 +51,9 @@ interface UiState {
    * sheet (the track screen) is up, so sheets mount their own host and the top one renders.
    */
   hosts: string[];
-  toast: { id: number; message: string } | null;
+  toast: { id: number; message: string; action?: ToastAction } | null;
   close(): void;
-  showToast(message: string): void;
+  showToast(message: string, action?: ToastAction): void;
 }
 
 export const useUi = create<UiState>((set, get) => ({
@@ -62,12 +67,12 @@ export const useUi = create<UiState>((set, get) => ({
     if (d?.kind === 'confirm') d.resolve(false);
     set({ dialog: null });
   },
-  showToast(message) {
+  showToast(message, action) {
     const id = Date.now();
-    set({ toast: { id, message } });
+    set({ toast: { id, message, action } });
     setTimeout(() => {
       if (get().toast?.id === id) set({ toast: null });
-    }, 2600);
+    }, action ? 6000 : 2600);
   },
 }));
 
@@ -87,8 +92,9 @@ export const ui = {
   dismiss() {
     useUi.setState({ dialog: null });
   },
-  toast(message: string) {
-    useUi.getState().showToast(message);
+  /** `action`: a button on it, e.g. Undo. */
+  toast(message: string, action?: ToastAction) {
+    useUi.getState().showToast(message, action);
   },
   /**
    * Resolves once a dialog that was just dismissed is really gone from the screen. On the iPhone,

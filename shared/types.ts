@@ -178,6 +178,26 @@ export interface Library {
 
 export type NoteKind = "todo" | "comment";
 
+/** Deleted songs and versions can be brought back for this long. */
+export const TRASH_DAYS = 30;
+
+/** Something in Recently deleted: a song (with its stems) or one version of a song. */
+export interface TrashItem {
+	/** Id of the song or version. */
+	id: string;
+	kind: "track" | "version";
+	/** The song's name, for a version too. */
+	title: string;
+	coverUrl: string | null;
+	/** Versions only. */
+	versionNumber: number | null;
+	filename: string | null;
+	versionCount: number;
+	stemCount: number;
+	sizeBytes: number;
+	deletedAt: number;
+}
+
 export interface Note {
 	id: string;
 	trackId: string;

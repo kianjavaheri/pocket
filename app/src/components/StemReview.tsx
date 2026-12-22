@@ -2,7 +2,7 @@
 import type { Track } from '@shared/types';
 import { router } from 'expo-router';
 import { Layers } from 'lucide-react-native';
-import { Platform, StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
 
 import { trackById, useStemSuggestions } from '@/stores/library';
 import { colors, fonts } from '@/theme';
@@ -55,6 +55,7 @@ export function StemReviewList() {
 }
 
 function SuggestionRow({ track }: { track: Track }) {
+  const roomy = useWindowDimensions().width >= 600 && web;
   const song = track.suggestedParentId ? trackById(track.suggestedParentId) : undefined;
   if (!song) return null;
   const buttons = (
@@ -66,7 +67,7 @@ function SuggestionRow({ track }: { track: Track }) {
   );
   return (
     <View style={styles.row}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: web ? 1 : undefined }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: roomy ? 1 : undefined }}>
         <Cover title={track.title} url={track.coverUrl} size={web ? 32 : 42} radius={6} />
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text numberOfLines={1} style={{ fontFamily: fonts.semibold, fontSize: web ? 13 : 15, color: colors.text }}>
@@ -76,10 +77,10 @@ function SuggestionRow({ track }: { track: Track }) {
             Part of {song.title}?
           </Text>
         </View>
-        {web ? buttons : null}
+        {roomy ? buttons : null}
       </View>
-      {/* Three buttons don't fit beside the title on a phone. */}
-      {web ? null : <View style={{ paddingLeft: 52, marginTop: 8 }}>{buttons}</View>}
+      {/* Three buttons don't fit beside the title on a phone or in a small window. */}
+      {roomy ? null : <View style={{ paddingLeft: web ? 42 : 52, marginTop: 8 }}>{buttons}</View>}
     </View>
   );
 }

@@ -42,6 +42,7 @@ import { openAddToCollection } from './collections';
 import { moveToCloud, offerMoveToCloud } from './localSongs';
 import { makeOwnSong, openMoveToSong, openTrack } from './stems';
 import { closeTrackSheetIfOpen } from './TrackSheet';
+import { KEPT, toastDeleted } from './trash';
 
 const web = Platform.OS === 'web';
 const ic = { size: 20, color: colors.text, strokeWidth: 1.6 };
@@ -153,8 +154,8 @@ async function deleteTrack(track: Track) {
   const ok = await ui.confirm({
     title: `Delete “${track.title}”?`,
     message: isLocalId(track.id)
-      ? `It's only on ${thisDevice}, so this removes the only copy${withStems([track.id])}. This can't be undone.`
-      : `This removes ${track.versionCount > 1 ? `all ${track.versionCount} versions` : 'the file'}${withStems([track.id])} from every device. This can't be undone.`,
+      ? `It's only on ${thisDevice}, so this removes the only copy${withStems([track.id])}. ${KEPT}`
+      : `This removes ${track.versionCount > 1 ? `all ${track.versionCount} versions` : 'the file'}${withStems([track.id])} from every device. ${KEPT}`,
     confirmLabel: 'Delete',
     destructive: true,
   });
@@ -171,6 +172,7 @@ async function deleteTrack(track: Track) {
       if (Platform.OS === 'web') router.replace('/');
       else if (router.canGoBack()) router.back();
     }
+    toastDeleted(`Deleted “${track.title.length > 28 ? `${track.title.slice(0, 27)}…` : track.title}”`, [track.id]);
   } catch (e) {
     report(e);
   }
