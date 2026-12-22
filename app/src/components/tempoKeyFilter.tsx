@@ -51,6 +51,7 @@ export function openBpmFilter(current: BpmRange | null, onChange: (r: BpmRange |
             placeholder: '140, or 130-150',
             initial: current && !BUCKETS.some(same) ? (current.min === current.max ? String(current.min) : `${current.min}-${current.max}`) : '',
             confirmLabel: 'Filter',
+            allowEmpty: true,
           });
           if (s == null) return;
           if (!s.trim()) return onChange(null);

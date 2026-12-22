@@ -24,12 +24,16 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { scheduleOnRN } from "react-native-worklets";
 
-import { type Dialog, ui, useDialogHost, useUi } from "@/stores/ui";
+import { type Dialog, setPresented, ui, useDialogHost, useUi } from "@/stores/ui";
 import { colors, fonts, MAX_WIDTH } from "@/theme";
 import { Button, Field, Text, Touchable } from "./primitives";
+import { SheetScroll } from "./SheetScroll";
 
 const OPEN = { duration: 320, easing: Easing.out(Easing.cubic) };
 const CLOSE = { duration: 220, easing: Easing.in(Easing.cubic) };
+
+/** Height of a row in an action menu. */
+const ACTION_H = 46;
 
 let nextKey = 0;
 const keys = new WeakMap<Dialog, number>();
@@ -60,6 +64,12 @@ export function DialogHost({
   const [shown, setShown] = useState<Dialog | null>(dialog);
   if (dialog && dialog !== shown) setShown(dialog);
 
+  const modalUp = !inline && !!shown;
+  useEffect(() => {
+    if (modalUp) setPresented(true);
+  }, [modalUp]);
+  useEffect(() => () => setPresented(false), []);
+
   const body = shown ? (
     <GestureHandlerRootView style={StyleSheet.absoluteFill}>
       <BottomSheet
@@ -69,6 +79,8 @@ export function DialogHost({
         close={close}
         onClosed={() => setShown(null)}
       />
+      {/* This window covers the app's own toast. */}
+      {inline ? null : <ToastView />}
     </GestureHandlerRootView>
   ) : null;
 
@@ -83,6 +95,7 @@ export function DialogHost({
       transparent
       animationType="none"
       onRequestClose={close}
+      onDismiss={() => setPresented(false)}
       statusBarTranslucent
     >
       {body}
@@ -106,6 +119,8 @@ function BottomSheet({
   const [sheetH, setSheetH] = useState(0);
   const offset = useSharedValue(screenH); // how far down the sheet is pushed
   const keyboard = useSharedValue(0);
+  /** A long text with unsaved changes: a stray tap or swipe hides the keyboard, only Cancel drops it. */
+  const [unsaved, setUnsaved] = useState(false);
   const travel = sheetH || screenH;
   const padBottom = Math.max(insets.bottom, 16) + 8;
 
@@ -137,7 +152,15 @@ function BottomSheet({
     };
   }, [keyboard, padBottom]);
 
+  const leave = () => {
+    if (!unsaved) return close();
+    Keyboard.dismiss();
+    offset.set(withSpring(0, { damping: 26, stiffness: 320 }));
+  };
+
   const pan = usePanGesture({
+    // On its way out: catching it again would leave it stuck half way.
+    enabled: !closing,
     activeOffsetY: 6,
     failOffsetX: [-24, 24],
     onUpdate: (e) => {
@@ -150,7 +173,7 @@ function BottomSheet({
     onDeactivate: (e) => {
       "worklet";
       if (e.translationY > travel * 0.3 || e.velocityY > 900) {
-        scheduleOnRN(close);
+        scheduleOnRN(leave);
       } else {
         offset.set(withSpring(0, { damping: 26, stiffness: 320 }));
       }
@@ -164,12 +187,16 @@ function BottomSheet({
     opacity: interpolate(offset.get(), [0, travel], [1, 0], "clamp"),
   }));
 
-  // Lists that scroll get the drag on the header only, so scrolling still works.
-  const scrolls = dialog.kind === "custom";
+  // Lists that scroll and text you're editing get the drag on the header only.
+  const long =
+    dialog.kind === "actions" &&
+    dialog.actions.length * ACTION_H > screenH - insets.top - padBottom - 160;
+  const scrolls =
+    dialog.kind === "custom" || dialog.kind === "prompt" || long;
   const header = (
     <View style={{ paddingTop: 10 }}>
       <View style={styles.grabber} />
-      {dialog.kind === "actions" || dialog.kind === "custom"
+      {dialog.kind !== "confirm"
         ? dialog.title
           ? (
             <View style={{ marginBottom: 8 }}>
@@ -187,11 +214,14 @@ function BottomSheet({
   );
 
   return (
-    <View style={StyleSheet.absoluteFill}>
+    <View
+      style={StyleSheet.absoluteFill}
+      pointerEvents={closing ? "none" : "auto"}
+    >
       <Animated.View style={[styles.backdrop, backdropStyle]}>
         <Pressable
           style={StyleSheet.absoluteFill}
-          onPress={close}
+          onPress={leave}
           accessibilityLabel="Close"
         />
       </Animated.View>
@@ -216,7 +246,17 @@ function BottomSheet({
           {scrolls ? (
             <>
               <GestureDetector gesture={pan}>{header}</GestureDetector>
-              <SheetContent dialog={dialog} close={close} />
+              {long ? (
+                <SheetScroll max={screenH}>
+                  <SheetContent dialog={dialog} close={close} />
+                </SheetScroll>
+              ) : (
+                <SheetContent
+                  dialog={dialog}
+                  close={close}
+                  onUnsaved={setUnsaved}
+                />
+              )}
             </>
           ) : (
             <GestureDetector gesture={pan}>
@@ -235,9 +275,11 @@ function BottomSheet({
 function SheetContent({
   dialog,
   close,
+  onUnsaved,
 }: {
   dialog: Dialog;
   close: () => void;
+  onUnsaved?: (unsaved: boolean) => void;
 }): ReactNode {
   switch (dialog.kind) {
     case "actions":
@@ -277,6 +319,7 @@ function SheetContent({
           key={dialog.title + (dialog.initial ?? "")}
           dialog={dialog}
           onCancel={close}
+          onUnsaved={onUnsaved}
         />
       );
     case "confirm":
@@ -309,23 +352,27 @@ function SheetContent({
 function PromptBody({
   dialog,
   onCancel,
+  onUnsaved,
 }: {
   dialog: Extract<Dialog, { kind: "prompt" }>;
   onCancel: () => void;
+  onUnsaved?: (unsaved: boolean) => void;
 }) {
   const [text, setText] = useState(dialog.initial ?? "");
   const submit = () => {
     const v = text.trim();
-    dialog.resolve(v || null);
+    dialog.resolve(v || (dialog.allowEmpty ? "" : null));
     ui.dismiss();
   };
   return (
     <View style={{ gap: 16 }}>
-      <Text variant="heading">{dialog.title}</Text>
       <Field
         autoFocus
         value={text}
-        onChangeText={setText}
+        onChangeText={(v) => {
+          setText(v);
+          if (dialog.multiline) onUnsaved?.(v.trim() !== (dialog.initial ?? "").trim());
+        }}
         placeholder={dialog.placeholder}
         onSubmitEditing={dialog.multiline ? undefined : submit}
         returnKeyType="done"
@@ -335,7 +382,8 @@ function PromptBody({
             ? { height: 110, paddingTop: 14, textAlignVertical: "top" }
             : undefined
         }
-        selectTextOnFocus
+        // One line gets replaced; long text gets added to, so the first key mustn't wipe it.
+        selectTextOnFocus={!dialog.multiline}
       />
       <View style={{ flexDirection: "row", gap: 10 }}>
         <View style={{ flex: 1 }}>
@@ -345,7 +393,7 @@ function PromptBody({
           <Button
             title={dialog.confirmLabel ?? "OK"}
             onPress={submit}
-            disabled={!text.trim()}
+            disabled={!text.trim() && !dialog.allowEmpty}
           />
         </View>
       </View>
@@ -357,13 +405,18 @@ export function Toast({ scope = "root" }: { scope?: string }) {
   const active = useUi((s) =>
     s.hosts.length ? s.hosts[s.hosts.length - 1] === scope : scope === "root",
   );
-  const toast = useUi((s) => (active ? s.toast : null));
+  return active ? <ToastView inSheet={scope !== "root"} /> : null;
+}
+
+function ToastView({ inSheet }: { inSheet?: boolean }) {
+  const toast = useUi((s) => s.toast);
   const insets = useSafeAreaInsets();
   if (!toast) return null;
   return (
     <View
       pointerEvents="none"
-      style={[styles.toastWrap, { top: insets.top + 12 }]}
+      // The track sheet already starts below the status bar.
+      style={[styles.toastWrap, { top: inSheet ? 12 : insets.top + 12 }]}
     >
       <View style={styles.toast}>
         <Text style={{ fontFamily: fonts.medium, color: colors.accentText }}>

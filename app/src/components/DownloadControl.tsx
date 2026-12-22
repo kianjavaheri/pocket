@@ -5,12 +5,15 @@ import { View } from 'react-native';
 import Animated, { ZoomIn } from 'react-native-reanimated';
 import Svg, { Circle } from 'react-native-svg';
 
+import { isLocalId } from '@/lib/localLibrary';
+import { thisDevice } from '@/lib/uploadTo';
 import { useDownloads } from '@/stores/downloads';
 import { ui } from '@/stores/ui';
 import { colors } from '@/theme';
+import { DeviceIcon, openLocalActions } from './localSongs';
 import { haptic, IconButton } from './primitives';
 
-type DownloadState = { kind: 'unsupported' } | { kind: 'cloud' } | { kind: 'downloading'; progress: number } | { kind: 'downloaded' };
+type DownloadState = { kind: 'local' } | { kind: 'unsupported' } | { kind: 'cloud' } | { kind: 'downloading'; progress: number } | { kind: 'downloaded' };
 
 /** Where a track's current version lives. "downloading" includes queued (wanted but not started). */
 export function useDownloadState(track: Track): DownloadState {
@@ -20,6 +23,7 @@ export function useDownloadState(track: Track): DownloadState {
   const progress = useDownloads((s) => (vid ? s.progress[vid] : undefined));
   const failed = useDownloads((s) => (vid ? !!s.failed[vid] : false));
   const wanted = useDownloads((s) => s.modeFor(track) === 'offline');
+  if (isLocalId(track.id)) return { kind: 'local' };
   if (!supported || !vid) return { kind: 'unsupported' };
   if (downloaded) return { kind: 'downloaded' };
   if (progress !== undefined || (wanted && !failed)) return { kind: 'downloading', progress: progress ?? 0 };
@@ -76,6 +80,13 @@ export function DownloadButton({ track, size = 28 }: { track: Track; size?: numb
   }
 
   if (state.kind === 'unsupported') return null;
+  if (state.kind === 'local') {
+    return (
+      <IconButton label={`Only on ${thisDevice}`} onPress={() => openLocalActions(track)} size={44}>
+        <DeviceIcon size={size - 4} color={colors.textDim} strokeWidth={1.6} />
+      </IconButton>
+    );
+  }
 
   const onPress = () => {
     const dl = useDownloads.getState();
@@ -123,6 +134,7 @@ export function DownloadButton({ track, size = 28 }: { track: Track; size?: numb
 export function DownloadBadge({ track, size = 13 }: { track: Track; size?: number }) {
   const state = useDownloadState(track);
   if (state.kind === 'cloud' || state.kind === 'unsupported') return null;
+  if (state.kind === 'local') return <DeviceIcon size={size} color={colors.textDim} strokeWidth={2} />;
   if (state.kind === 'downloading') return <Ring size={size} progress={state.progress} stroke={1.6} />;
   return (
     <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: colors.textDim, alignItems: 'center', justifyContent: 'center' }}>

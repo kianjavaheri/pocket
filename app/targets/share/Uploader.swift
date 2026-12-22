@@ -79,34 +79,40 @@ struct Uploader {
         try Task.checkCancellation()
         try handle.seek(toOffset: UInt64((n - 1) * partSize))
         let chunk = try handle.read(upToCount: partSize) ?? Data()
-        var attempt = 0
-        while true {
-          do {
-            let part = try await send(chunk, to: "/api/uploads/\(versionId)/parts/\(n)")
-            parts.append(part)
-            break
-          } catch {
-            attempt += 1
-            if Task.isCancelled || attempt >= 4 { throw error }
-            try await Task.sleep(nanoseconds: UInt64(1_000_000_000 * (1 << attempt)))
-          }
-        }
+        parts.append(try await sturdy { try await send(chunk, to: "/api/uploads/\(versionId)/parts/\(n)") })
         progress(Double(min(size, n * partSize)) / Double(size))
       }
 
       var body: [String: Any] = ["parts": parts]
       if let a = await analysis.value { body.merge(a.json) { $1 } }
-      let track = try await json("POST", "/api/uploads/\(versionId)/complete", body)
+      // Safe to repeat: finishing twice gives the same answer.
+      let track = try await sturdy { try await json("POST", "/api/uploads/\(versionId)/complete", body) }
       let current = track["currentVersion"] as? [String: Any]
       return UploadResult(
         title: track["title"] as? String ?? (name as NSString).deletingPathExtension,
-        versionNumber: initRes["versionNumber"] as? Int ?? current?["versionNumber"] as? Int ?? 1,
+        versionNumber: track["uploadedVersionNumber"] as? Int ?? initRes["versionNumber"] as? Int ?? current?["versionNumber"] as? Int ?? 1,
         isNewTrack: initRes["isNewTrack"] as? Bool ?? false,
         duplicateOf: track["duplicateOfVersion"] as? Int)
     } catch {
       analysis.cancel()
-      _ = try? await json("DELETE", "/api/uploads/\(versionId)", nil)
+      // Detached: in a cancelled task the request would be cancelled too, before it's sent.
+      await Task.detached { _ = try? await json("DELETE", "/api/uploads/\(versionId)", nil) }.value
       throw error
+    }
+  }
+
+  /// Up to four tries, for connections that come and go.
+  private func sturdy(_ work: () async throws -> [String: Any]) async throws -> [String: Any] {
+    var attempt = 0
+    while true {
+      do {
+        return try await work()
+      } catch {
+        attempt += 1
+        if case ShareError.signedOut = error { throw error }
+        if Task.isCancelled || attempt >= 4 { throw error }
+        try await Task.sleep(nanoseconds: UInt64(1_000_000_000 * (1 << attempt)))
+      }
     }
   }
 

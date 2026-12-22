@@ -63,9 +63,9 @@ assert(up.track.status === "wip", `2 versions → wip: ${up.track.status}`);
 up = await upload("night drive_final.wav", new Uint8Array(2000).fill(8), { peaks: peaksB });
 assert(up.track.duplicateOfVersion === 2 && up.track.versionCount === 2, `duplicate dropped: ${JSON.stringify(up.track.duplicateOfVersion)}`);
 
-// same size + peaks but different loudness → kept
-up = await upload("Night Drive v3.wav", new Uint8Array(2000).fill(8), { peaks: peaksB, analysis: { lufs: -8.1, peakDb: 0 } });
-assert(!up.track.duplicateOfVersion && up.track.versionCount === 3, "changed loudness kept");
+// same size + peaks but different audio → kept
+up = await upload("Night Drive v3.wav", new Uint8Array(2000).fill(9), { peaks: peaksB, analysis: { lufs: -8.1, peakDb: 0 } });
+assert(!up.track.duplicateOfVersion && up.track.versionCount === 3, "changed audio kept");
 
 // manual status sticks; Done + new version → Refining
 r = await api("PATCH", `/api/tracks/${trackId}`, { status: "done" });

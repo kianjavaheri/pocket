@@ -1,19 +1,23 @@
 // Actions on many songs at once (select mode in the library and collections, desktop and phone).
 import { autoStatus, STATUS_COLORS, type Track, TRACK_STATUSES, type TrackStatus } from '@shared/types';
-import { Check, CircleDot, FileDown, GitMerge, ImageIcon, Layers, ListPlus, Merge, Minus, Play, Plus, Sparkles, Tag as TagIcon, Trash2 } from 'lucide-react-native';
+import { Check, CircleDot, CloudUpload, FileDown, GitMerge, ImageIcon, Layers, ListPlus, Merge, Minus, Play, Plus, Sparkles, Tag as TagIcon, Trash2 } from 'lucide-react-native';
 import { useMemo } from 'react';
-import { Platform, ScrollView, View } from 'react-native';
+import { Platform, View } from 'react-native';
 
 import { api, ApiError } from '@/lib/api';
+import { isLocalId } from '@/lib/localLibrary';
 import { canSaveMany } from '@/lib/saveFile';
+import { thisDevice } from '@/lib/uploadTo';
 import { useDownloads } from '@/stores/downloads';
 import { findTrack, useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
 import { type SheetAction, ui } from '@/stores/ui';
 import { colors, tints } from '@/theme';
-import { saveFiles } from './actions';
+import { saveFiles, withStems } from './actions';
 import { openAddToCollection } from './collections';
+import { moveToCloud } from './localSongs';
 import { Text, Touchable } from './primitives';
+import { SheetScroll } from './SheetScroll';
 import { openSongInfo, openBulkSongInfo } from './SongInfo';
 import { openCombinePicker, openManyToSong } from './stems';
 
@@ -90,7 +94,7 @@ function BulkTagPicker({ ids }: { ids: string[] }) {
   };
   const ic = { size: web ? 15 : 20, color: colors.text, strokeWidth: 2 };
   return (
-    <ScrollView style={{ maxHeight: 420 }}>
+    <SheetScroll max={420}>
       <TagRow label="New tag" icon={<Plus {...ic} strokeWidth={1.6} />} onPress={create} />
       {tags.map((t) => {
         const n = tracks.filter((x) => x.tagIds.includes(t.id)).length;
@@ -104,7 +108,7 @@ function BulkTagPicker({ ids }: { ids: string[] }) {
           />
         );
       })}
-    </ScrollView>
+    </SheetScroll>
   );
 }
 
@@ -123,9 +127,10 @@ function TagRow({ label, icon, mark, onPress }: { label: string; icon: React.Rea
 /** Asks first; resolves true once the songs are gone. */
 export async function bulkDelete(ids: string[]): Promise<boolean> {
   const n = ids.length;
+  const here = ids.filter(isLocalId).length;
   const ok = await ui.confirm({
     title: `Delete ${songs(n)}?`,
-    message: `This removes ${n === 1 ? 'it' : 'them'}, with every version, from every device. This can't be undone.`,
+    message: `This removes ${n === 1 ? 'it' : 'them'}, with every version${withStems(ids)}, from every device. ${here ? `${here === n ? (n === 1 ? 'It is' : 'They are') : `${here} of them ${here === 1 ? 'is' : 'are'}`} only on ${thisDevice}. ` : ''}This can't be undone.`,
     confirmLabel: 'Delete',
     destructive: true,
   });
@@ -148,7 +153,8 @@ export async function bulkDelete(ids: string[]): Promise<boolean> {
 /** Phone only: keep them all on the device, or (if they already are) let them go back to streaming. */
 export function bulkDownload(ids: string[]) {
   const dl = useDownloads.getState();
-  const tracks = tracksOf(ids);
+  const tracks = tracksOf(ids).filter((t) => !isLocalId(t.id));
+  if (!tracks.length) return ui.toast(`Already on ${thisDevice}`);
   const allOffline = tracks.every((t) => dl.modeFor(t) === 'offline');
   for (const t of tracks) dl.setMode(t.id, allOffline ? 'cloud' : 'offline');
   ui.toast(allOffline ? `Removed ${songs(tracks.length)} from this device` : `Downloading ${songs(tracks.length)}`);
@@ -169,12 +175,16 @@ export function openBulkMenu(ids: string[], { extra = [], done }: { extra?: Shee
   const lib = useLibrary.getState();
   // Songs with stems of their own can't become stems or versions of something else.
   const movable = tracks.filter((t) => !t.parentId && !lib.stems.some((s) => s.parentId === t.id));
+  const here = tracks.filter((t) => isLocalId(t.id));
   const actions: SheetAction[] = [
     { label: `Play ${songs(n)}`, icon: <Play {...ic} />, onPress: () => bulkPlay(ids) },
     { label: 'Add to collection…', icon: <ListPlus {...ic} />, onPress: () => openAddToCollection(ids), separatorBefore: true },
     { label: 'Tags…', icon: <TagIcon {...ic} />, onPress: () => openBulkTags(ids) },
     { label: 'Status…', icon: <CircleDot {...ic} />, onPress: () => openBulkStatus(ids) },
     { label: 'Song info & cover…', icon: <ImageIcon {...ic} />, onPress: () => (n === 1 ? openSongInfo(tracks[0]!) : openBulkSongInfo(ids)) },
+    ...(here.length
+      ? [{ label: here.length === n ? 'Upload to the cloud' : `Upload ${here.length} to the cloud`, icon: <CloudUpload {...ic} />, onPress: () => here.forEach(moveToCloud) }]
+      : []),
     ...(canSaveMany ? [{ label: `Save ${n === 1 ? 'file' : `${n} files`}…`, icon: <FileDown {...ic} />, onPress: () => void saveFiles(tracks) }] : []),
   ];
   if (movable.length === n && n > 1) {

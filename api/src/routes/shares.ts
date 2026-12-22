@@ -55,10 +55,13 @@ async function applySettings(row: ShareRow, input: z.infer<typeof settings>): Pr
 	return next;
 }
 
+/** A song can have several live links (merging songs brings theirs along); the app shows one, so it stands for all. */
 const saveSettings = (db: D1Database, r: ShareRow) =>
 	db
-		.prepare("UPDATE shares SET expires_at = ?, password_hash = ?, allow_download = ?, allow_comments = ? WHERE token = ?")
-		.bind(r.expires_at, r.password_hash, r.allow_download, r.allow_comments, r.token)
+		.prepare(
+			"UPDATE shares SET expires_at = ?, password_hash = ?, allow_download = ?, allow_comments = ? WHERE user_id = ? AND kind = ? AND target_id = ? AND revoked_at IS NULL AND (token = ? OR expires_at IS NULL OR expires_at > ?)",
+		)
+		.bind(r.expires_at, r.password_hash, r.allow_download, r.allow_comments, r.user_id, r.kind, r.target_id, r.token, now())
 		.run();
 
 const isLive = (s: ShareRow) => !s.revoked_at && (s.expires_at == null || s.expires_at > now());
@@ -123,7 +126,13 @@ shares.patch("/:token", async (c) => {
 });
 
 shares.delete("/:token", async (c) => {
-	await c.env.DB.prepare("UPDATE shares SET revoked_at = ? WHERE token = ? AND user_id = ?").bind(now(), c.req.param("token"), c.get("userId")).run();
+	// "Stop sharing" means the song: every link to it goes.
+	await c.env.DB.prepare(
+		`UPDATE shares SET revoked_at = ?1 WHERE user_id = ?2 AND revoked_at IS NULL
+		   AND (kind, target_id) IN (SELECT kind, target_id FROM shares WHERE token = ?3 AND user_id = ?2)`,
+	)
+		.bind(now(), c.get("userId"), c.req.param("token"))
+		.run();
 	return c.body(null, 204);
 });
 
@@ -173,9 +182,9 @@ export async function resolveShare(env: Env, origin: string, token: string, key?
 	const keys = new Map<string, string>();
 	if (s.allow_download) {
 		const { results } = await env.DB.prepare(
-			`SELECT id, r2_key FROM track_versions WHERE id IN (${tracks.map(() => "?").join(",")})`,
+			"SELECT id, r2_key FROM track_versions WHERE id IN (SELECT value FROM json_each(?))",
 		)
-			.bind(...tracks.map((t) => t!.currentVersion!.id))
+			.bind(JSON.stringify(tracks.map((t) => t!.currentVersion!.id)))
 			.all<{ id: string; r2_key: string }>();
 		for (const r of results) keys.set(r.id, r.r2_key);
 	}

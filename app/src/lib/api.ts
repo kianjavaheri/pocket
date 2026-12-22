@@ -23,6 +23,9 @@ import type {
 // WinterCG fetch on native (supports binary bodies + streaming); plain browser fetch on web.
 import { fetch } from 'expo/fetch';
 
+import { ApiError } from './apiError';
+import { isLocalId, local } from './localLibrary';
+
 /** Fields PATCH /api/tracks/:id changes. Song details take "" (or null) to clear. */
 export interface TrackPatch {
   title?: string;
@@ -38,15 +41,7 @@ export interface TrackPatch {
 
 export const API_URL = (process.env.EXPO_PUBLIC_API_URL ?? 'https://pocket.kianjavaheri911.workers.dev').replace(/\/$/, '');
 
-export class ApiError extends Error {
-  constructor(
-    public status: number,
-    public code: string,
-    message: string,
-  ) {
-    super(message);
-  }
-}
+export { ApiError };
 
 let authToken: string | null = null;
 
@@ -72,7 +67,7 @@ async function request<T>(
   method: string,
   path: string,
   body?: unknown,
-  init: { body?: Blob | Uint8Array; headers?: Record<string, string> } = {},
+  init: { body?: Blob | Uint8Array; headers?: Record<string, string>; timeoutMs?: number } = {},
 ): Promise<T> {
   const headers: Record<string, string> = { ...authHeader(), 'x-pocket-client': CLIENT_ID, ...init.headers };
   let payload: string | Blob | Uint8Array | undefined = init.body;
@@ -81,13 +76,20 @@ async function request<T>(
     headers['content-type'] = 'application/json';
   }
   let res: Awaited<ReturnType<typeof fetch>>;
+  let data = null;
+  // The phone's fetch has no time limit of its own: one stalled request would hold up syncing for good.
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), init.timeoutMs ?? 30_000);
   try {
-    res = await fetch(API_URL + path, { method, headers, body: payload as string });
+    res = await fetch(API_URL + path, { method, headers, body: payload as string, signal: ctrl.signal });
+    if (res.status === 204) return undefined as T;
+    data = await res.json().catch(() => null);
+    if (ctrl.signal.aborted) throw new Error('timed out');
   } catch {
     throw new ApiError(0, 'offline', "Can't reach Pocket. Check your connection.");
+  } finally {
+    clearTimeout(timer);
   }
-  if (res.status === 204) return undefined as T;
-  const data = await res.json().catch(() => null);
   if (!res.ok) {
     if (res.status === 401 && authToken) onUnauthorized?.();
     throw new ApiError(res.status, data?.error ?? 'error', data?.message ?? `Request failed (${res.status})`);
@@ -105,6 +107,10 @@ export interface VersionPatch {
   key?: string | null;
 }
 
+const refuse = (message: string) => () => Promise.reject(new ApiError(400, 'local_only', message));
+const notHere = refuse('That song is only on this device. Upload it to the cloud first.');
+const notInCollections = refuse('Songs kept only on this device can’t go in collections. Upload them to the cloud first.');
+
 export const api = {
   signup: (email: string, password: string, deviceName: string) =>
     request<AuthResponse>('POST', '/api/auth/signup', { email, password, deviceName }),
@@ -114,24 +120,25 @@ export const api = {
     request<AuthResponse>('POST', '/api/auth/apple', { identityToken, displayName, deviceName }),
   me: () => request<User>('GET', '/api/me'),
   updateMe: (displayName: string) => request<User>('PATCH', '/api/me', { displayName }),
-  logout: () => request<void>('POST', '/api/me/logout'),
+  logout: () => request<void>('POST', '/api/me/logout', undefined, { timeoutMs: 5000 }),
 
   library: () => request<Library>('GET', '/api/library'),
 
-  track: (id: string) => request<Track>('GET', `/api/tracks/${id}`),
-  updateTrack: (id: string, patch: TrackPatch) => request<Track>('PATCH', `/api/tracks/${id}`, patch),
-  deleteTrack: (id: string) => request<void>('DELETE', `/api/tracks/${id}`),
-  versions: (id: string) => request<TrackVersion[]>('GET', `/api/tracks/${id}/versions`),
-  setCurrentVersion: (id: string, versionId: string) => request<Track>('POST', `/api/tracks/${id}/current`, { versionId }),
-  deleteVersion: (id: string, versionId: string) => request<Track | undefined>('DELETE', `/api/tracks/${id}/versions/${versionId}`),
+  // Songs kept only on this device ("local-" ids) are answered here, without the server.
+  track: (id: string) => isLocalId(id) ? local.track(id) : request<Track>('GET', `/api/tracks/${id}`),
+  updateTrack: (id: string, patch: TrackPatch) => isLocalId(id) ? local.update(id, patch) : request<Track>('PATCH', `/api/tracks/${id}`, patch),
+  deleteTrack: (id: string) => isLocalId(id) ? local.remove(id) : request<void>('DELETE', `/api/tracks/${id}`),
+  versions: (id: string) => isLocalId(id) ? local.versions(id) : request<TrackVersion[]>('GET', `/api/tracks/${id}/versions`),
+  setCurrentVersion: (id: string, versionId: string) => isLocalId(id) ? local.setCurrent(id, versionId) : request<Track>('POST', `/api/tracks/${id}/current`, { versionId }),
+  deleteVersion: (id: string, versionId: string) => isLocalId(id) ? local.deleteVersion(id, versionId) : request<Track | undefined>('DELETE', `/api/tracks/${id}/versions/${versionId}`),
   patchVersion: (id: string, versionId: string, patch: VersionPatch) =>
-    request<TrackVersion>('PATCH', `/api/tracks/${id}/versions/${versionId}`, patch),
+    isLocalId(id) ? local.patchVersion(id, versionId, patch) : request<TrackVersion>('PATCH', `/api/tracks/${id}/versions/${versionId}`, patch),
   uploadCover: (id: string, body: Blob | Uint8Array, contentType: string) =>
-    request<Track>('PUT', `/api/tracks/${id}/cover`, undefined, { body, headers: { 'content-type': contentType } }),
-  removeCover: (id: string) => request<Track>('DELETE', `/api/tracks/${id}/cover`),
+    isLocalId(id) ? local.setCover(id, body, contentType) : request<Track>('PUT', `/api/tracks/${id}/cover`, undefined, { body, headers: { 'content-type': contentType }, timeoutMs: 120_000 }),
+  removeCover: (id: string) => isLocalId(id) ? local.removeCover(id) : request<Track>('DELETE', `/api/tracks/${id}/cover`),
 
   createUpload: (req: CreateUploadRequest) => request<CreateUploadResponse>('POST', '/api/uploads', req),
-  completeUpload: (versionId: string, req: CompleteUploadRequest) => request<CompleteUploadResponse>('POST', `/api/uploads/${versionId}/complete`, req),
+  completeUpload: (versionId: string, req: CompleteUploadRequest) => request<CompleteUploadResponse>('POST', `/api/uploads/${versionId}/complete`, req, { timeoutMs: 120_000 }),
   cancelUpload: (versionId: string) => request<void>('DELETE', `/api/uploads/${versionId}`),
   checkUploads: (req: UploadCheckRequest) => request<UploadCheckResponse>('POST', '/api/uploads/check', req),
   partUrl: (versionId: string, partNumber: number) => `${API_URL}/api/uploads/${versionId}/parts/${partNumber}`,
@@ -141,24 +148,25 @@ export const api = {
   deleteTag: (id: string) => request<void>('DELETE', `/api/tags/${id}`),
 
 
-  notes: (trackId: string) => request<Note[]>('GET', `/api/notes?trackId=${encodeURIComponent(trackId)}`),
-  /** Every open to-do across the library, plus ones finished in the last two weeks. */
+  notes: (trackId: string) => isLocalId(trackId) ? local.notes(trackId) : request<Note[]>('GET', `/api/notes?trackId=${encodeURIComponent(trackId)}`),
+  /** Every open to-do across the cloud library, plus ones finished in the last two weeks. */
   todos: () => request<Note[]>('GET', '/api/notes?kind=todo'),
   addNote: (input: { trackId: string; versionId: string | null; atMs: number; endMs?: number | null; kind?: NoteKind; body: string }) =>
-    request<Note>('POST', '/api/notes', input),
+    isLocalId(input.trackId) ? local.addNote(input) : request<Note>('POST', '/api/notes', input),
   updateNote: (id: string, patch: { body?: string; atMs?: number; endMs?: number | null; kind?: NoteKind; done?: boolean }) =>
-    request<Note>('PATCH', `/api/notes/${id}`, patch),
-  deleteNote: (id: string) => request<void>('DELETE', `/api/notes/${id}`),
+    isLocalId(id) ? local.updateNote(id, patch) : request<Note>('PATCH', `/api/notes/${id}`, patch),
+  deleteNote: (id: string) => isLocalId(id) ? local.deleteNote(id) : request<void>('DELETE', `/api/notes/${id}`),
 
   /** File under a song as a stem, or null for "its own song". Undefined when it was folded into a stem of the same name. */
-  setTrackParent: (id: string, parentId: string | null) => request<Track | undefined>('PATCH', `/api/tracks/${id}`, { parentId }),
+  setTrackParent: (id: string, parentId: string | null) =>
+    isLocalId(id) ? local.setParent(id, parentId) : isLocalId(parentId) ? notHere() : request<Track | undefined>('PATCH', `/api/tracks/${id}`, { parentId }),
   /** Fold a track into another song as one of its versions (optionally renaming the song); returns that song. */
   mergeAsVersion: (id: string, songId: string, title?: string) =>
-    request<Track>('PATCH', `/api/tracks/${id}`, title ? { versionOf: songId, title } : { versionOf: songId }),
+    isLocalId(id) ? local.merge(id, songId, title) : isLocalId(songId) ? notHere() : request<Track>('PATCH', `/api/tracks/${id}`, title ? { versionOf: songId, title } : { versionOf: songId }),
 
-  createCollection: (name: string, trackIds: string[] = []) => request<Collection>('POST', '/api/packs', { name, trackIds }),
+  createCollection: (name: string, trackIds: string[] = []) => trackIds.some(isLocalId) ? notInCollections() : request<Collection>('POST', '/api/packs', { name, trackIds }),
   updateCollection: (id: string, patch: { name?: string; description?: string; trackIds?: string[] }) =>
-    request<Collection>('PATCH', `/api/packs/${id}`, patch),
+    patch.trackIds?.some(isLocalId) ? notInCollections() : request<Collection>('PATCH', `/api/packs/${id}`, patch),
   deleteCollection: (id: string) => request<void>('DELETE', `/api/packs/${id}`),
 
   createShare: (targetId: string, settings: ShareSettings = {}, kind: 'track' | 'pack' = 'track') =>

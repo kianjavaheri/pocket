@@ -126,7 +126,7 @@ function playAt(track: Track, note: Note) {
   const at = note.atMs / 1000;
   if (player.queue[player.index]?.trackId === track.id) {
     player.seek(at);
-    if (!player.playing) player.toggle();
+    if (!player.playing && !player.buffering) player.toggle();
   } else if (track.currentVersion) {
     void player.playVersion(track.id, track.currentVersion, at);
   }

@@ -25,6 +25,7 @@ import { useDownloads } from '@/stores/downloads';
 import { useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
 import { useUi } from '@/stores/ui';
+import { useUploads } from '@/stores/uploads';
 import { colors } from '@/theme';
 
 void SplashScreen.preventAutoHideAsync();
@@ -49,13 +50,14 @@ export default function RootLayout() {
     if (status === 'signedIn' && userId) {
       void useLibrary.getState().load(userId);
       startLive();
-      if (isDesktop) void startWatcher();
+      if (isDesktop) void startWatcher(userId);
       runPendingAction();
       return startWidgetSync();
     }
     if (status === 'signedOut') {
       stopLive();
       stopWatcher();
+      useUploads.getState().reset();
       usePlayer.getState().stop();
       useLibrary.getState().reset();
     }

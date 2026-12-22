@@ -23,6 +23,9 @@ let offset = 0;
 let startedAt = 0;
 let loop: EngineLoop | null = null;
 
+/** Bumped by every load and stop: a slow decode that finishes after a newer one must not take over. */
+let loads = 0;
+
 const ended: (() => void)[] = [];
 const remote: ((e: RemoteCommand) => void)[] = [];
 
@@ -73,6 +76,13 @@ function position(): number {
   const p = offset + (ctx.currentTime - startedAt);
   if (loop && offset < loop.end && p >= loop.end) return loop.start + ((p - loop.end) % (loop.end - loop.start));
   return Math.min(p, current?.buffer.duration ?? p);
+}
+
+/** The part of a loop this file has, or null if it's (almost) none. */
+function fitLoop(l: EngineLoop | null, duration: number): EngineLoop | null {
+  if (!l) return null;
+  const end = Math.min(l.end, duration);
+  return end - l.start >= 0.05 ? { start: l.start, end } : null;
 }
 
 /** Past the loop end means the loop start. */
@@ -149,11 +159,13 @@ export const engine: Engine = {
     await decode(src);
   },
   async load(src, at, nextLoop) {
+    const my = ++loads;
     const buffer = await decode(src);
+    if (my !== loads) throw new Error('Replaced by a newer load');
     silence();
     playing = false;
     current = { id: src.id, buffer };
-    loop = nextLoop && nextLoop.end - nextLoop.start >= 0.05 ? { start: nextLoop.start, end: Math.min(nextLoop.end, buffer.duration) } : null;
+    loop = fitLoop(nextLoop, buffer.duration);
     offset = entry(Math.max(0, Math.min(at, buffer.duration)));
     return buffer.duration;
   },
@@ -176,7 +188,7 @@ export const engine: Engine = {
   },
   setLoop(next) {
     const at = position();
-    loop = next && current && next.end - next.start >= 0.05 ? { start: next.start, end: Math.min(next.end, current.buffer.duration) } : null;
+    loop = current ? fitLoop(next, current.buffer.duration) : null;
     if (!playing || !voice) {
       offset = entry(at);
       return;
@@ -192,6 +204,7 @@ export const engine: Engine = {
     if (master && ctx) master.gain.setTargetAtTime(v, ctx.currentTime, 0.01);
   },
   stop() {
+    loads++;
     silence();
     playing = false;
     current = null;

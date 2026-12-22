@@ -20,6 +20,8 @@ export type Dialog =
       initial?: string;
       confirmLabel?: string;
       multiline?: boolean;
+      /** Saving with nothing written is allowed (it clears the value) and resolves with ''. */
+      allowEmpty?: boolean;
       resolve: (v: string | null) => void;
     }
   | { kind: 'confirm'; title: string; message?: string; confirmLabel?: string; destructive?: boolean; resolve: (v: boolean) => void }
@@ -76,7 +78,7 @@ export const ui = {
   custom(opts: { title?: string; render: () => ReactNode; width?: number; panel?: boolean; centered?: boolean }) {
     useUi.setState({ dialog: { kind: 'custom', ...opts } });
   },
-  prompt(opts: { title: string; placeholder?: string; initial?: string; confirmLabel?: string; multiline?: boolean }) {
+  prompt(opts: { title: string; placeholder?: string; initial?: string; confirmLabel?: string; multiline?: boolean; allowEmpty?: boolean }) {
     return new Promise<string | null>((resolve) => useUi.setState({ dialog: { kind: 'prompt', ...opts, resolve } }));
   },
   confirm(opts: { title: string; message?: string; confirmLabel?: string; destructive?: boolean }) {
@@ -88,6 +90,21 @@ export const ui = {
   toast(message: string) {
     useUi.getState().showToast(message);
   },
+  /**
+   * Resolves once a dialog that was just dismissed is really gone from the screen. On the iPhone,
+   * opening a system sheet (files, share) while the dialog's window is still closing freezes the
+   * app, so anything that does that waits for this first.
+   */
+  async settled() {
+    // Bounded: never leave a button doing nothing because an event didn't arrive.
+    for (let i = 0; i < 30 && presented && !useUi.getState().dialog; i++) await new Promise((r) => setTimeout(r, 50));
+  },
+};
+
+let presented = false;
+/** Set by the phone's DialogHost while its window is up. */
+export const setPresented = (on: boolean) => {
+  presented = on;
 };
 
 export function useDialogHost(scope: string) {

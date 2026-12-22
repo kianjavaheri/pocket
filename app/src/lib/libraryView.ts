@@ -1,6 +1,7 @@
 import type { Track, TrackStatus } from '@shared/types';
 import { useMemo } from 'react';
 
+import { isLocalId } from '@/lib/localLibrary';
 import { useDownloads } from '@/stores/downloads';
 import { useLibrary } from '@/stores/library';
 
@@ -42,7 +43,7 @@ export function filterTracks(tracks: Track[], o: ListOptions, files: Record<stri
     if (o.bpm && !matchesBpm(t, o.bpm)) return false;
     if (o.musicalKey && t.currentVersion?.key !== o.musicalKey) return false;
     if (o.filter && o.filter !== 'all') {
-      const isLocal = !!(t.currentVersion && files[t.currentVersion.id]);
+      const isLocal = isLocalId(t.id) || !!(t.currentVersion && files[t.currentVersion.id]);
       if (o.filter === 'offline' ? !isLocal : isLocal) return false;
     }
     return true;

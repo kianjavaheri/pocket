@@ -1,5 +1,5 @@
 import * as Haptics from 'expo-haptics';
-import type { ReactNode } from 'react';
+import { type ReactNode, useEffect, useRef } from 'react';
 import {
   ActivityIndicator,
   Platform,
@@ -40,7 +40,12 @@ export function Text({ variant = 'body', style, ...rest }: TextProps & { variant
 }
 
 /** Pressable with a subtle opacity response and web hover. */
-export function Touchable({ style, children, haptics, ...rest }: PressableProps & { style?: StyleProp<ViewStyle>; haptics?: boolean }) {
+export function Touchable({
+  style,
+  children,
+  haptics,
+  ...rest
+}: PressableProps & { ref?: React.Ref<React.ComponentRef<typeof View>>; style?: StyleProp<ViewStyle>; haptics?: boolean }) {
   return (
     <Pressable
       {...rest}
@@ -111,13 +116,13 @@ export function Button({
 }) {
   const bg = { primary: colors.accent, secondary: colors.surfaceHigh, danger: '#3A1E1C', ghost: 'transparent' }[variant];
   const fg = { primary: colors.accentText, secondary: colors.text, danger: colors.danger, ghost: colors.textDim }[variant];
+  const ref = useRef<React.ComponentRef<typeof View>>(null);
+  // Only fields take autoFocus on the web; a button has to be focused by hand (so Enter presses it).
+  useEffect(() => {
+    if (autoFocus && web) ref.current?.focus();
+  }, [autoFocus]);
   return (
-    <Touchable
-      onPress={onPress}
-      disabled={disabled || loading}
-      haptics
-      {...(autoFocus && web ? ({ autoFocus: true } as object) : null)}
-      style={[size === 'sm' ? styles.buttonSm : styles.button, { backgroundColor: bg }]}>
+    <Touchable onPress={onPress} disabled={disabled || loading} haptics ref={ref} style={[size === 'sm' ? styles.buttonSm : styles.button, { backgroundColor: bg }]}>
       {loading ? (
         <ActivityIndicator color={fg} />
       ) : (

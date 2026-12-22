@@ -1,4 +1,5 @@
 import { playFromOutside } from '@/lib/remoteActions';
+import { closeTrackSheetIfOpen } from '@/components/TrackSheet';
 import { useUi } from '@/stores/ui';
 
 /**
@@ -15,7 +16,12 @@ export function redirectSystemPath({ path, initial }: { path: string; initial: b
       void playFromOutside(decodeURIComponent(play[1]!));
       return initial ? '/' : useUi.getState().path || '/';
     }
-    if (/(?:^|\/)todo\/?(?:[?#]|$)/.test(path)) return '/todo';
+    if (/(?:^|\/)todo\/?(?:[?#]|$)/.test(path)) {
+      // The to-do list opens underneath these.
+      useUi.getState().close();
+      closeTrackSheetIfOpen();
+      return '/todo';
+    }
     return path;
   } catch {
     return '/';

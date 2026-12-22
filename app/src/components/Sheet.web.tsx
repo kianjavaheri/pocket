@@ -34,9 +34,14 @@ export function DialogHost(_: { scope?: string; inline?: boolean }) {
 
   useEffect(() => {
     if (!dialog) return;
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    // Capture: text fields keep their key presses to themselves, and Escape has to work in them too.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing) return;
+      e.stopPropagation();
+      close();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [dialog, close]);
 
   if (!dialog) return null;
@@ -107,7 +112,7 @@ function Panel({ dialog, onClose }: { dialog: Extract<Dialog, { kind: 'custom' }
   };
   const bar = dom({
     onPointerDown: (e: PointerEvent) => {
-      if (e.button !== 0 || (e.target as HTMLElement).closest?.('[role="button"]')) return;
+      if (e.button !== 0 || (e.target as HTMLElement).closest?.('button, [role="button"]')) return;
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
       setDrag({ x: e.clientX, y: e.clientY, left: pos.left, top: pos.top });
       setBodySelect('none');
@@ -144,10 +149,13 @@ function Menu({ dialog }: { dialog: Extract<Dialog, { kind: 'actions' | 'custom'
 
   useLayoutEffect(() => {
     const el = ref.current as unknown as HTMLElement | null;
-    if (el?.getBoundingClientRect) {
-      const r = el.getBoundingClientRect();
-      setSize({ w: r.width, h: r.height });
-    }
+    if (!el) return;
+    // Layout size (the pop-in scales it), and again when the content grows after loading.
+    const measure = () => setSize((s) => (s?.w === el.offsetWidth && s.h === el.offsetHeight ? s : { w: el.offsetWidth, h: el.offsetHeight }));
+    measure();
+    const seen = new ResizeObserver(measure);
+    seen.observe(el);
+    return () => seen.disconnect();
   }, []);
 
   // Open down-right of the pointer; flip when it would run off the window.
@@ -202,7 +210,7 @@ function PromptBody({ dialog, onCancel }: { dialog: Extract<Dialog, { kind: 'pro
   const [text, setText] = useState(dialog.initial ?? '');
   const submit = () => {
     const v = text.trim();
-    if (!v) return;
+    if (!v && !dialog.allowEmpty) return;
     dialog.resolve(v);
     ui.dismiss();
   };
@@ -221,11 +229,11 @@ function PromptBody({ dialog, onCancel }: { dialog: Extract<Dialog, { kind: 'pro
         }}
         multiline={dialog.multiline}
         style={[styles.field, dialog.multiline ? { height: 96, paddingTop: 10, textAlignVertical: 'top' } : null]}
-        selectTextOnFocus
+        selectTextOnFocus={!dialog.multiline}
       />
       <View style={styles.buttons}>
         <Button size="sm" title="Cancel" variant="secondary" onPress={onCancel} />
-        <Button size="sm" title={dialog.confirmLabel ?? 'OK'} onPress={submit} disabled={!text.trim()} />
+        <Button size="sm" title={dialog.confirmLabel ?? 'OK'} onPress={submit} disabled={!text.trim() && !dialog.allowEmpty} />
       </View>
     </View>
   );

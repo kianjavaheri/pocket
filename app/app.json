@@ -45,6 +45,14 @@
       "expo-apple-authentication",
       "expo-secure-store",
       [
+        "expo-image-picker",
+        {
+          "photosPermission": "Pick a photo to use as a song's cover.",
+          "cameraPermission": false,
+          "microphonePermission": false
+        }
+      ],
+      [
         "expo-audio",
         {
           "microphonePermission": false,

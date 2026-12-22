@@ -6,14 +6,21 @@ import MediaPlayer
 /// the audio session, lock screen / Control Center, headphones unplugged, calls and Siri ducking.
 /// Everything runs on the main queue.
 public class PocketPlayerModule: Module {
-  private lazy var player: PlaybackEngine = {
+  private lazy var player = makePlayer()
+  private func makePlayer() -> PlaybackEngine {
     let p = PlaybackEngine()
     p.onEnded = { [weak self] in
       self?.publishElapsed()
+      self?.restSoon()
       self?.sendEvent("onEnded")
     }
     return p
-  }()
+  }
+  private var configObserver: NSObjectProtocol?
+  /// What's loaded, to open it again if iOS resets its audio system.
+  private var loadedURL: URL?
+  private var loopRange: (Double, Double)?
+  private var restTimer: DispatchWorkItem?
   private var observers: [NSObjectProtocol] = []
   private var sessionReady = false
   private var remoteReady = false
@@ -32,12 +39,16 @@ public class PocketPlayerModule: Module {
 
     OnDestroy {
       self.observers.forEach { NotificationCenter.default.removeObserver($0) }
+      if let o = self.configObserver { NotificationCenter.default.removeObserver(o) }
     }
 
     /// Opens a local file (file:// URI), paused at `at`. Returns its duration in seconds.
     AsyncFunction("load") { (uri: String, at: Double, loopStart: Double?, loopEnd: Double?) throws -> Double in
       guard let url = URL(string: uri), url.isFileURL else { throw Exception(name: "BadURL", description: "Not a local file: \(uri)") }
-      try self.player.load(url, at: at, loop: Self.range(loopStart, loopEnd))
+      let loop = Self.range(loopStart, loopEnd)
+      try self.player.load(url, at: at, loop: loop)
+      self.loadedURL = url
+      self.loopRange = loop
       self.lastPosition = at
       return self.player.duration
     }.runOnQueue(.main)
@@ -51,6 +62,7 @@ public class PocketPlayerModule: Module {
     AsyncFunction("pause") {
       self.player.pause()
       self.publishElapsed()
+      self.restSoon()
     }.runOnQueue(.main)
 
     AsyncFunction("seek") { (seconds: Double) in
@@ -60,7 +72,8 @@ public class PocketPlayerModule: Module {
     }.runOnQueue(.main)
 
     AsyncFunction("setLoop") { (start: Double?, end: Double?) in
-      self.player.setLoop(Self.range(start, end))
+      self.loopRange = Self.range(start, end)
+      self.player.setLoop(self.loopRange)
     }.runOnQueue(.main)
 
     AsyncFunction("setVolume") { (volume: Double) in
@@ -69,8 +82,12 @@ public class PocketPlayerModule: Module {
 
     AsyncFunction("stop") {
       self.player.stop()
+      self.player.rest()
+      self.loadedURL = nil
+      self.loopRange = nil
       MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
       self.info = [:]
+      self.artworkURL = nil // so playing the same song again fetches its cover again
     }.runOnQueue(.main)
 
     AsyncFunction("status") { () -> [String: Any] in
@@ -104,6 +121,15 @@ public class PocketPlayerModule: Module {
     return (start, end)
   }
 
+  /// Half a minute after pausing, let the audio engine sleep. Not at once: pausing and resuming within
+  /// a few seconds is common, and should stay instant.
+  private func restSoon() {
+    restTimer?.cancel()
+    let work = DispatchWorkItem { [weak self] in self?.player.rest() }
+    restTimer = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: work)
+  }
+
   // MARK: - Session
 
   private func activateSession() throws {
@@ -123,6 +149,7 @@ public class PocketPlayerModule: Module {
       if type == .began {
         self.resumeAfterInterruption = self.player.isPlaying
         self.player.pause()
+        self.restSoon()
         self.stateChanged()
       } else if self.resumeAfterInterruption,
                 let opts = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt,
@@ -138,11 +165,30 @@ public class PocketPlayerModule: Module {
       guard let self, let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
             AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable, self.player.isPlaying else { return }
       self.player.pause()
+      self.restSoon()
       self.stateChanged()
     })
-    observers.append(nc.addObserver(forName: .AVAudioEngineConfigurationChange, object: player.engine, queue: .main) { [weak self] _ in
-      self?.player.recover()
+    // Rare: iOS restarted its audio system, so every engine made before is dead. Make a new one, paused
+    // where the old one was.
+    observers.append(nc.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+      guard let self else { return }
+      let volume = self.player.volume
+      self.sessionReady = false
+      self.player = self.makePlayer()
+      self.player.volume = volume
+      self.watchConfig()
+      if let url = self.loadedURL { try? self.player.load(url, at: self.lastPosition, loop: self.loopRange) }
+      self.stateChanged()
     })
+    watchConfig()
+  }
+
+  private func watchConfig() {
+    let nc = NotificationCenter.default
+    if let old = configObserver { nc.removeObserver(old) }
+    configObserver = nc.addObserver(forName: .AVAudioEngineConfigurationChange, object: player.engine, queue: .main) { [weak self] _ in
+      self?.player.recover()
+    }
   }
 
   private func stateChanged() {
@@ -166,9 +212,12 @@ public class PocketPlayerModule: Module {
     info[MPMediaItemPropertyArtwork] = nil
     guard let url, let u = URL(string: url) else { return }
     URLSession.shared.dataTask(with: u) { [weak self] data, _, _ in
-      guard let data, let image = UIImage(data: data) else { return }
+      let image = data.flatMap { UIImage(data: $0) }
       DispatchQueue.main.async {
-        guard let self, self.artworkURL == url, !self.info.isEmpty else { return }
+        guard let self, self.artworkURL == url else { return }
+        // Offline or a bad reply: forget it, so the next update tries again.
+        guard let image else { self.artworkURL = nil; return }
+        guard !self.info.isEmpty else { return }
         self.info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = self.info
       }
@@ -180,6 +229,15 @@ public class PocketPlayerModule: Module {
     remoteReady = true
     let center = MPRemoteCommandCenter.shared()
     let send = { [weak self] (command: String, extra: [String: Any]) -> MPRemoteCommandHandlerStatus in
+      // From the lock screen after a long pause the app may only just have woken: ask for time to act on it.
+      var task = UIBackgroundTaskIdentifier.invalid
+      let finish = {
+        guard task != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(task)
+        task = .invalid
+      }
+      task = UIApplication.shared.beginBackgroundTask(expirationHandler: finish)
+      DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: finish)
       self?.sendEvent("onRemote", extra.merging(["command": command]) { $1 })
       return .success
     }

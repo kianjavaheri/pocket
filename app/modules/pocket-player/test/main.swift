@@ -169,6 +169,41 @@ func endTest(_ url: URL) {
   allOk = ended && allOk
 }
 
+/// Dragging the playhead to the very end while playing still reports the end.
+func seekToEndTest(_ url: URL) {
+  let rate = try! AVAudioFile(forReading: url).processingFormat.sampleRate
+  let h = Harness(rate: rate)
+  var ended = false
+  h.player.onEnded = { ended = true }
+  try! h.player.load(url, at: 0, loop: nil)
+  try! h.player.play()
+  h.render(0.2)
+  h.player.seek(to: (try! AVAudioFile(forReading: url)).duration)
+  for _ in 0..<5 { h.render(0.1); RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+  print("\(ended ? "PASS" : "FAIL") \(url.lastPathComponent) reports the end after a seek to it")
+  allOk = ended && allOk
+}
+
+/// Pause, let the hardware sleep, play: carries on from the same sample.
+func restTest(_ url: URL, tol: Float) {
+  let src = fullDecode(url)
+  let rate = try! AVAudioFile(forReading: url).processingFormat.sampleRate
+  let h = Harness(rate: rate)
+  let fr = { (s: Double) in Int((s * rate).rounded()) }
+  try! h.player.load(url, at: 0, loop: nil)
+  try! h.player.play()
+  h.render(0.5)
+  h.player.pause()
+  let at = h.player.position
+  h.player.rest()
+  let slept = !h.engine.isRunning
+  try! h.player.play()
+  h.render(0.3)
+  let stayed = abs(at - 0.5) < 0.02
+  print("\(slept && stayed ? "PASS" : "FAIL") \(url.lastPathComponent) rests at \(String(format: "%.3f", at)) (want 0.500), engine asleep: \(slept)")
+  allOk = compare("\(url.lastPathComponent) resumes after resting", h.out[0], Array(src[0][0..<fr(0.8)]), tol: tol) && slept && stayed && allOk
+}
+
 extension AVAudioFile {
   var duration: Double { Double(length) / processingFormat.sampleRate }
 }
@@ -182,6 +217,8 @@ for (url, tol) in [(wav, Float(0)), (mp3, Float(1e-5)), (m4a, Float(1e-5))] {
   editLoopTest(url, tol: tol)
   dragLoopTest(url, tol: tol)
   endTest(url)
+  seekToEndTest(url)
 }
+restTest(wav, tol: 0)
 print(allOk ? "ALL PASS" : "SOME FAILED")
 exit(allOk ? 0 : 1)

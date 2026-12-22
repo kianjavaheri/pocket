@@ -1,7 +1,8 @@
-import type { Track } from '@shared/types';
+import type { Track, TrackVersion } from '@shared/types';
 import { create } from 'zustand';
 
 import { deleteDownload, downloadsSize, downloadVersion, offlineSupported, scanDownloads } from '@/lib/offline';
+import { isLocalId } from '@/lib/localLibrary';
 import { kv } from '@/lib/storage';
 import { trackById, useLibrary } from './library';
 
@@ -25,6 +26,8 @@ interface DownloadsState extends Prefs {
   supported: boolean;
   /** versionId → local URI */
   files: Record<string, string>;
+  /** versionId → which song and version a downloaded file is, so an older mix can still play offline. */
+  owners: Record<string, { trackId: string; version: TrackVersion }>;
   /** versionId → 0..1 while downloading */
   progress: Record<string, number>;
   failed: Record<string, string>;
@@ -37,10 +40,32 @@ interface DownloadsState extends Prefs {
   sync(): void;
   localUri(versionId: string | undefined): string | null;
   clearAll(): void;
+  /** Delete every download and stop downloading by itself. */
+  removeAll(): void;
+  /** The newest version of a song that's on this device, when its current one isn't. */
+  olderCopy(trackId: string): TrackVersion | null;
 }
 
 const PREFS_KEY = 'pocket.downloads.prefs';
+const OWNERS_KEY = 'pocket.downloads.owners';
 const CONCURRENCY = 2;
+
+/** The version in the player. Its file isn't deleted under it (looping reads it again); that waits for the next song. */
+let inUse: string | null = null;
+const condemned = new Map<string, string>();
+function remove(versionId: string, uri: string) {
+  if (versionId === inUse) condemned.set(versionId, uri);
+  else deleteDownload(uri);
+}
+export function setInUse(versionId: string | null) {
+  inUse = versionId;
+  const { files } = useDownloads.getState();
+  for (const [id, uri] of condemned) {
+    if (id === inUse) continue;
+    condemned.delete(id);
+    if (!files[id]) deleteDownload(uri); // unless it was downloaded again meanwhile
+  }
+}
 
 const extOf = (filename: string) => (filename.split('.').pop() ?? 'audio').toLowerCase();
 
@@ -68,6 +93,7 @@ export const useDownloads = create<DownloadsState>((set, get) => {
       )
         .then((uri) => {
           set((s) => ({ files: { ...s.files, [job.versionId]: uri }, bytesUsed: downloadsSize() }));
+          get().sync(); // the version this one replaces can go now
         })
         .catch((e: Error) => {
           if (!ctrl.signal.aborted) set((s) => ({ failed: { ...s.failed, [job.versionId]: e.message } }));
@@ -89,15 +115,16 @@ export const useDownloads = create<DownloadsState>((set, get) => {
     since: Date.now(),
     modes: {},
     files: {},
+    owners: {},
     progress: {},
     failed: {},
     bytesUsed: 0,
 
     async init() {
       if (!offlineSupported) return;
-      const p = await kv.get<StoredPrefs>(PREFS_KEY);
+      const [p, owners] = await Promise.all([kv.get<StoredPrefs>(PREFS_KEY), kv.get<DownloadsState['owners']>(OWNERS_KEY)]);
       const auto: AutoDownload = p?.auto ?? (p?.autoDownload === false ? 'off' : p ? 'all' : 'new');
-      set({ auto, since: p?.since ?? Date.now(), modes: p?.modes ?? {}, files: scanDownloads(), bytesUsed: downloadsSize() });
+      set({ auto, since: p?.since ?? Date.now(), modes: p?.modes ?? {}, owners: owners ?? {}, files: scanDownloads(), bytesUsed: downloadsSize() });
       if (!p?.auto) savePrefs();
     },
 
@@ -125,8 +152,14 @@ export const useDownloads = create<DownloadsState>((set, get) => {
     },
 
     setAutoDownload(auto) {
-      if (auto === get().auto) return;
-      set({ auto, since: Date.now() });
+      const was = get();
+      if (auto === was.auto) return;
+      const modes = { ...was.modes };
+      // "New exports" counts from now on. What "Everything" already brought here stays, instead of vanishing at once.
+      if (auto === 'new' && was.auto === 'all') {
+        for (const t of useLibrary.getState().tracks) if (!modes[t.id] && t.currentVersion && was.files[t.currentVersion.id]) modes[t.id] = 'offline';
+      }
+      set({ auto, since: Date.now(), modes });
       savePrefs();
       get().sync();
     },
@@ -137,23 +170,31 @@ export const useDownloads = create<DownloadsState>((set, get) => {
       const { tracks, stems } = useLibrary.getState();
       const wanted = new Map<string, { url: string; ext: string }>();
       for (const t of [...tracks, ...stems]) {
+        if (isLocalId(t.id)) continue; // already here, and nowhere else
         const v = t.currentVersion;
         if (v && get().modeFor(t) === 'offline') wanted.set(v.id, { url: v.url, ext: extOf(v.filename) });
       }
       const { files, failed } = get();
+      const owners = { ...get().owners };
+      for (const t of [...tracks, ...stems]) if (t.currentVersion && files[t.currentVersion.id]) owners[t.currentVersion.id] = { trackId: t.id, version: t.currentVersion };
 
       // Remove files that are no longer wanted (cloud-only, deleted, or superseded versions).
       const keep: Record<string, string> = {};
       for (const [vid, uri] of Object.entries(files)) {
-        if (wanted.has(vid)) keep[vid] = uri;
-        else deleteDownload(uri);
+        // An older version stays until the new one is here: losing the connection now mustn't leave you with neither.
+        const song = owners[vid] && trackById(owners[vid].trackId);
+        const waiting = song?.currentVersion && wanted.has(song.currentVersion.id) && !files[song.currentVersion.id];
+        if (wanted.has(vid) || waiting) keep[vid] = uri;
+        else remove(vid, uri);
       }
+      for (const vid of Object.keys(owners)) if (!keep[vid]) delete owners[vid];
+      void kv.set(OWNERS_KEY, owners);
       for (const [vid, ctrl] of active) if (!wanted.has(vid)) ctrl.abort();
 
       queue = [...wanted.entries()]
         .filter(([vid]) => !keep[vid] && !active.has(vid) && !failed[vid])
         .map(([versionId, j]) => ({ versionId, ...j }));
-      set({ files: keep, bytesUsed: downloadsSize() });
+      set({ files: keep, owners, bytesUsed: downloadsSize() });
       pump();
     },
 
@@ -164,8 +205,25 @@ export const useDownloads = create<DownloadsState>((set, get) => {
     clearAll() {
       for (const ctrl of active.values()) ctrl.abort();
       queue = [];
-      for (const uri of Object.values(get().files)) deleteDownload(uri);
-      set({ files: {}, progress: {}, failed: {}, bytesUsed: 0 });
+      for (const [vid, uri] of Object.entries(get().files)) remove(vid, uri);
+      set({ files: {}, owners: {}, progress: {}, failed: {}, bytesUsed: 0 });
+      void kv.remove(OWNERS_KEY);
+    },
+
+    removeAll() {
+      set({ auto: 'off', since: Date.now(), modes: {} });
+      savePrefs();
+      get().clearAll();
+    },
+
+    olderCopy(trackId) {
+      const { owners, files } = get();
+      return (
+        Object.values(owners)
+          .filter((o) => o.trackId === trackId && files[o.version.id])
+          .map((o) => o.version)
+          .sort((a, b) => b.versionNumber - a.versionNumber)[0] ?? null
+      );
     },
   };
 });

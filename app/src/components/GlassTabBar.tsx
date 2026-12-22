@@ -12,10 +12,10 @@ import { scheduleOnRN } from 'react-native-worklets';
 import { NativePocketTabBar, type NativeTabItem } from '../../modules/pocket-tab-bar';
 import { pickAudio } from '@/lib/pick';
 import { useCurrentTrack, usePlayer } from '@/stores/player';
-import { useUploads } from '@/stores/uploads';
 import { colors, fonts } from '@/theme';
 import { bottomOffset, CHROME_GAP as GAP, CHROME_SIDE, NOW_PLAYING_H as PLAYER_H, TAB_BAR_H as BAR_H } from './bottomChrome';
 import { Cover } from './Cover';
+import { addSongs } from './localSongs';
 import { haptic, Text } from './primitives';
 import { useTrackSheet } from './TrackSheet';
 
@@ -83,16 +83,16 @@ export function GlassTabBar({ active }: { active: string }) {
   const selectTab = (target: number) => {
     const tab = TABS[target];
     // Tapping the tab you're on goes back to its first page (e.g. from a collection to the list).
-    if (tab) router.navigate(tab.href);
+    // (dismissTo: navigate would stack a second Library on top of To-do.)
+    if (!tab) return;
+    if (tab.name === active) router.dismissTo(tab.href);
+    else router.navigate(tab.href);
   };
 
   const handleAdd = async () => {
     haptic();
     const sources = await pickAudio(true);
-    if (sources.length) {
-      useUploads.getState().enqueue(sources);
-      router.navigate('/');
-    }
+    addSongs(sources, () => (active === '(library)' ? router.dismissTo('/') : router.navigate('/')));
   };
 
   const pan = usePanGesture({

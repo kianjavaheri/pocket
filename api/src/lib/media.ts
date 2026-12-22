@@ -34,6 +34,11 @@ export async function serveObject(bucket: R2Bucket, key: string, req: Request): 
 	headers.set("access-control-allow-origin", "*");
 	headers.set("access-control-expose-headers", "content-length, content-range, accept-ranges");
 
+	const from = /^bytes=(\d+)-/.exec(rangeHeader ?? "");
+	if (from && Number(from[1]) >= obj.size) {
+		headers.set("content-range", `bytes */${obj.size}`);
+		return new Response(null, { status: 416, headers });
+	}
 	if (!("body" in obj)) return new Response(null, { status: 304, headers });
 
 	const range = obj.range as { offset?: number; length?: number; suffix?: number } | undefined;

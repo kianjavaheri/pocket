@@ -7,7 +7,7 @@ import { GestureDetector, type LongPressGesture, ScrollView as GHScrollView } fr
 import Animated from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { openStemActions, openTagPicker, openTrackActions, renameTrack, saveTrackTitle, shareLink, uploadNewVersion } from '@/components/actions';
+import { openStemActions, openTagPicker, openTrackActions, renameTrack, saveTrackTitle, shareLink, uploadNewVersion, withStems } from '@/components/actions';
 import { Chip } from '@/components/Chip';
 import { DownloadButton } from '@/components/DownloadControl';
 import { GeneralNotes } from '@/components/GeneralNotes';
@@ -24,6 +24,7 @@ import { ABPill, InfoButton, LoopButton, StatusPill, TempoKey } from '@/componen
 import { type WaveMark, Waveform } from '@/components/Waveform';
 import { api, ApiError } from '@/lib/api';
 import { useLive } from '@/lib/live';
+import { isLocalId } from '@/lib/localLibrary';
 import { useAuth } from '@/stores/auth';
 import { findTrack, useLibrary, useStems, useTrackById } from '@/stores/library';
 import { prefetchVersion, useFollowPlayback, usePlayer } from '@/stores/player';
@@ -33,6 +34,12 @@ import { colors, fonts, formatDuration } from '@/theme';
 
 const web = Platform.OS === 'web';
 const fmtDate = (ms: number) => new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+/** "Added Dec 3, 2026", plus when the current version landed if that was another day. */
+const dates = (t: Track) => {
+  const added = fmtDate(t.createdAt);
+  const latest = t.currentVersion ? fmtDate(t.currentVersion.createdAt) : added;
+  return latest === added ? `Added ${added}` : `Added ${added} · Updated ${latest}`;
+};
 const fmtSize = (b: number) => `${(b / 1024 / 1024).toFixed(1)} MB`;
 
 export default function TrackScreen() {
@@ -62,6 +69,11 @@ export default function TrackScreen() {
 /** Interactive iOS Track sheet content, mounted inside TrackSheetOverlay for finger-driven swipe-up. */
 export function MobileTrackView({ id, onClose, active = true, sheet }: { id: string; onClose: () => void; active?: boolean; sheet?: SheetDrive }) {
   const t = useTrack(id, onClose);
+  // The song went away while it was open (deleted elsewhere, folded into another): an empty sheet would block the app.
+  const gone = active && !t.track;
+  useEffect(() => {
+    if (gone) onClose();
+  }, [gone, onClose]);
   if (!t.track) return null;
   return <MobileTrack {...t} track={t.track} onClose={onClose} active={active} sheet={sheet} />;
 }
@@ -81,13 +93,23 @@ function useTrack(id: string, onDeleted?: () => void) {
   const position = usePlayer((s) => (s.queue[s.index]?.trackId === id ? s.position : 0));
   const playerDuration = usePlayer((s) => (s.queue[s.index]?.trackId === id ? s.duration : 0));
 
-  const [versions, setVersions] = useState<TrackVersion[]>([]);
-  const [notes, setNotes] = useState<Note[]>([]);
+  const [allVersions, setVersions] = useState<TrackVersion[]>([]);
+  const [allNotes, setNotes] = useState<Note[]>([]);
   /** Note being edited inline (desktop). */
   const [editing, setEditing] = useState<string | null>(null);
   /** The version A/B flips to: whichever one you came from. */
   const [partnerId, setPartnerId] = useState<string | null>(null);
   const loop = usePlayer((s) => (s.loop?.trackId === id ? s.loop : null));
+  // The phone's sheet stays mounted and moves from song to song: never show the last song's
+  // versions or notes under this one while its own are on the way.
+  const [shownId, setShownId] = useState(id);
+  if (shownId !== id) {
+    setShownId(id);
+    setVersions([]);
+    setNotes([]);
+    setEditing(null);
+    setPartnerId(null);
+  }
 
   const versionCount = track?.versionCount;
   const currentId = track?.currentVersion?.id;
@@ -106,6 +128,10 @@ function useTrack(id: string, onDeleted?: () => void) {
       alive = false;
     };
   }, [id, versionCount, currentId, liveTick]);
+
+  // Offline (or still loading): at least the version we know about.
+  const versions = allVersions.length || !track?.currentVersion ? allVersions : [track.currentVersion];
+  const notes = allNotes.filter((n) => n.trackId === id);
 
   const playingVersion = item?.version ?? track?.currentVersion ?? undefined;
   const duration = playerDuration || (playingVersion?.durationMs ?? 0) / 1000;
@@ -145,15 +171,18 @@ function useTrack(id: string, onDeleted?: () => void) {
   /** Where a new note goes: the loop if one is set (a range note), else the playhead. */
   const noteSpot = () => (loop ? { atMs: Math.round(loop.start * 1000), endMs: Math.round(loop.end * 1000) } : { atMs: Math.round(position * 1000), endMs: null });
 
-  const saveNote = async (body: string, spot = noteSpot()) => {
-    if (!track) return;
+  /** False when it couldn't be saved. */
+  const saveNote = async (body: string, spot = noteSpot()): Promise<boolean> => {
+    if (!track) return false;
     try {
       const n = await api.addNote({ trackId: track.id, versionId: playingVersion?.id ?? null, ...spot, body });
       setNotes((prev) => [...prev, n].sort((a, b) => a.atMs - b.atMs));
       if (n.kind === 'comment') ui.toast('Saved as a comment');
       syncTodos();
+      return true;
     } catch (e) {
       ui.toast(e instanceof ApiError ? e.message : 'Could not save note.');
+      return false;
     }
   };
 
@@ -185,7 +214,10 @@ function useTrack(id: string, onDeleted?: () => void) {
     if (!ok) return;
     setEditing(null);
     setNotes((p) => p.filter((x) => x.id !== n.id));
-    api.deleteNote(n.id).then(syncTodos, () => ui.toast('Could not delete note.'));
+    api.deleteNote(n.id).then(syncTodos, () => {
+      setNotes((p) => [...p, n].sort((a, b) => a.atMs - b.atMs));
+      ui.toast('Could not delete note.');
+    });
   };
 
   const editNote = async (n: Note, body: string) => {
@@ -261,7 +293,7 @@ function useTrack(id: string, onDeleted?: () => void) {
           onPress: async () => {
             const ok = await ui.confirm({
               title: `Delete version ${v.versionNumber}?`,
-              message: versions.length === 1 ? 'This is the only version, so the whole track will be deleted.' : undefined,
+              message: track.versionCount === 1 ? `This is the only version, so the whole track${withStems([track.id])} will be deleted.` : undefined,
               confirmLabel: 'Delete',
               destructive: true,
             });
@@ -316,7 +348,10 @@ function MobileTrack(
   const addNote = async () => {
     const spot = d.noteSpot();
     const body = await ui.prompt({ title: `Note at ${spanText(spot.atMs, spot.endMs)}`, placeholder: 'e.g. kick too loud, love this part…', confirmLabel: 'Add', multiline: true });
-    if (body) await d.saveNote(body, spot);
+    if (!body || (await d.saveNote(body, spot))) return;
+    // Not saved (offline?): hand the words back instead of losing them.
+    const again = await ui.prompt({ title: 'Not saved yet', initial: body, confirmLabel: 'Try again', multiline: true });
+    if (again) await d.saveNote(again, spot);
   };
   const trackTags = tags.filter((t) => track.tagIds.includes(t.id));
 
@@ -361,6 +396,7 @@ function MobileTrack(
             ) : null}
             <TempoKey trackId={track.id} version={playingVersion} onChanged={d.onVersionChanged} />
           </View>
+          <Text style={{ fontSize: 13, color: colors.textDim }}>{dates(track)}</Text>
         </View>
         <View style={{ marginRight: -8 }}>
           <DownloadButton track={track} />
@@ -561,13 +597,23 @@ function DesktopTrack(d: TrackData) {
   const trackTags = tags.filter((t) => track.tagIds.includes(t.id));
   const ic = { size: 14, color: colors.text, strokeWidth: 1.8 };
 
-  const submitNote = () => {
+  /** Where the note belongs: the moment you started writing it, not when you pressed Enter. */
+  const [draftSpot, setDraftSpot] = useState<ReturnType<typeof d.noteSpot> | null>(null);
+  const spot = draftSpot ?? d.noteSpot();
+  const writeDraft = (v: string) => {
+    if (!v) setDraftSpot(null);
+    else if (!draft) setDraftSpot(d.noteSpot());
+    setDraft(v);
+  };
+  const submitNote = async () => {
     const body = draft.trim();
     if (!body) return;
     setDraft('');
-    void d.saveNote(body);
+    setDraftSpot(null);
+    if (await d.saveNote(body, spot)) return;
+    setDraft((now) => now || body); // it stays in the box to try again
+    setDraftSpot((now) => now ?? spot);
   };
-  const spot = d.noteSpot();
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={{ padding: 36, paddingTop: 20 }} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
@@ -619,6 +665,7 @@ function DesktopTrack(d: TrackData) {
               <Button variant="secondary" title="Share" icon={<Link2 {...ic} />} onPress={() => shareLink(track.id, track.title)} />
               <Button variant="secondary" title="New version" icon={<Upload {...ic} />} onPress={() => void uploadNewVersion(track)} />
               <Button variant="secondary" title="Tags" icon={<TagIcon {...ic} />} onPress={() => openTagPicker(track)} />
+              {isLocalId(track.id) ? <DownloadButton track={track} size={20} /> : null}
               <IconButton label="More" onPress={() => openTrackActions(track)} size={30}>
                 <MoreHorizontal size={16} color={colors.textDim} />
               </IconButton>
@@ -647,8 +694,8 @@ function DesktopTrack(d: TrackData) {
             </View>
             <Field
               value={draft}
-              onChangeText={setDraft}
-              onSubmitEditing={submitNote}
+              onChangeText={writeDraft}
+              onSubmitEditing={() => void submitNote()}
               submitBehavior="submit"
               placeholder={`Quick note at ${spanText(spot.atMs, spot.endMs)}…`}
               returnKeyType="done"
@@ -698,7 +745,7 @@ function DesktopTrack(d: TrackData) {
             {versions.map((v) => (
               <VersionRow key={v.id} v={v} track={track} playingId={item?.version.id} onPress={() => d.playVersion(v)} onMenu={() => d.versionMenu(v)} />
             ))}
-            {versions.length === 1 ? <Text style={styles.hint}>Export again with the same name to add a version.</Text> : null}
+            {track.versionCount === 1 ? <Text style={styles.hint}>Export again with the same name to add a version.</Text> : null}
           </View>
           <View style={styles.cell}>
             <StemsSection song={track} />

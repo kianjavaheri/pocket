@@ -18,6 +18,7 @@ const cacheDir = () => {
 const pending = new Map<string, Promise<string>>();
 
 function cached(src: EngineSource): string | null {
+  if (src.url.startsWith('file:')) return src.url; // kept only on this phone
   const offline = useDownloads.getState().localUri(src.id);
   if (offline) return offline;
   const f = new File(cacheDir(), `${src.id}.${extOf(src.filename)}`);
@@ -46,7 +47,7 @@ function localPath(src: EngineSource): Promise<string> {
       const dir = cacheDir();
       const part = new File(dir, `${src.id}.part`);
       if (part.exists) part.delete();
-      const file = await File.createDownloadTask(src.url, part).downloadAsync();
+      const file = await File.createDownloadTask(src.url, part, { sessionType: 'foreground' }).downloadAsync(); // background sessions wait forever when offline
       if (!file) throw new Error('Download cancelled');
       const final = new File(dir, `${src.id}.${extOf(src.filename)}`);
       if (final.exists) final.delete();
@@ -59,6 +60,9 @@ function localPath(src: EngineSource): Promise<string> {
   return job;
 }
 
+/** Bumped by every load and stop: a slow download that finishes after a newer one must not take over the player. */
+let loads = 0;
+
 const call = (p: Promise<unknown> | undefined) => void p?.catch(() => {});
 
 export const engine: Engine = {
@@ -68,7 +72,9 @@ export const engine: Engine = {
   },
   async load(src, at, loop) {
     if (!nativePlayer) throw new Error('This build has no audio engine. Rebuild the app.');
+    const my = ++loads;
     const uri = await localPath(src);
+    if (my !== loads) throw new Error('Replaced by a newer load');
     return nativePlayer.load(uri, at, loop?.start ?? null, loop?.end ?? null);
   },
   play: () => call(nativePlayer?.play()),
@@ -76,7 +82,10 @@ export const engine: Engine = {
   seek: (s) => call(nativePlayer?.seek(s)),
   setLoop: (l) => call(nativePlayer?.setLoop(l?.start ?? null, l?.end ?? null)),
   setVolume: (v) => call(nativePlayer?.setVolume(v)),
-  stop: () => call(nativePlayer?.stop()),
+  stop() {
+    loads++;
+    call(nativePlayer?.stop());
+  },
   async status() {
     const s = await nativePlayer?.status();
     return { position: s?.position ?? 0, playing: s?.playing ?? false };

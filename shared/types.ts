@@ -256,7 +256,8 @@ export interface CreateUploadRequest {
 
 /** Which of these files (by filename + size) are already in the library. */
 export interface UploadCheckRequest {
-	files: { filename: string; sizeBytes: number }[];
+	/** `modifiedAt` (ms): a file rendered after the version here was made is a new mix, even at the same size. */
+	files: { filename: string; sizeBytes: number; modifiedAt?: number }[];
 }
 export interface UploadCheckResponse {
 	/** Indexes into `files` that already exist as a version. */
@@ -283,6 +284,8 @@ export interface CompleteUploadRequest {
 export type CompleteUploadResponse = Track & {
 	/** Set when the upload was byte-for-byte the same audio as this version, so it was dropped. */
 	duplicateOfVersion?: number;
+	/** The number the new version got (createUpload's is only a guess: others may finish first). */
+	uploadedVersionNumber?: number;
 };
 
 export interface MediaUrl {
@@ -314,12 +317,15 @@ export interface ApiError {
 
 export const AUDIO_EXTENSIONS = ["wav", "mp3", "m4a", "aac", "flac", "aif", "aiff", "ogg", "opus"] as const;
 
+/** Only real audio extensions: the ".12" of "beat no.12" is part of the name. */
+const EXTENSION = new RegExp(`\\.(${AUDIO_EXTENSIONS.join("|")})$`, "i");
+export const stripAudioExt = (s: string) => s.replace(EXTENSION, "").trim();
+
 // Words DAWs and producers tack onto re-exports: "Song (Master)", "song_final_mix", "Song - bounce 3".
 const RENDER_WORDS = "final|finished|master(ed)?|mix(ed|down)?|bounce|export(ed)?|render(ed)?|rough|demo|edit|new|updated?|alt|copy|wip|draft|ref(erence)?";
 const TRAILERS = [
 	/[\s_-]*\((\d+|copy)\)$/i, // "(1)", "(copy)" from Finder/Explorer duplicates
-	/[\s_-]*\[[^\]]*\]$/i, // "[master]"
-	/[\s_-]*\(([^)]*)\)$/i, // "(Final Mix)" — only stripped if every word is a render word (checked below)
+	/[\s_-]*[([]([^)\]]*)[)\]]$/i, // "(Final Mix)", "[master]" — only stripped if every word is a render word (checked below)
 	/[\s_-]+v(er(sion)?)?[\s_-]*\d+([._]\d+)?$/i, // "v2", "ver 3", "version 2.1"
 	/[\s_-]+\d{2,4}[-_.]\d{1,2}[-_.]\d{1,4}$/i, // dates: "2026-12-16", "12.16.26"
 	new RegExp(`[\\s_-]+(${RENDER_WORDS})([\\s_-]*\\d+)?$`, "i"), // "final", "mix 2", "bounce3"
@@ -329,7 +335,11 @@ const TRAILERS = [
 // Tempo/key tags producers put in export names: "flies 156BPM C#m", "lum 160bpm Bm or F#m", "sirens A#".
 const BPM_NUM = /^(\d{2,3}(?:\.\d)?)$/;
 const BPM_GLUED = /^(?:(\d{2,3}(?:\.\d)?)bpm|bpm(\d{2,3}))$/i;
-const KEY_TOKEN = /^([a-g])([#b♯♭]?)(m|min|minor|maj|major|mi|ma)?$/i;
+// (No "mi"/"ma" endings: "Te Ama" and "mon ami" are names, and nobody writes A major that way.)
+const KEY_TOKEN = /^([a-g])([#b♯♭]?)(m|min|minor|maj|major)?$/i;
+/** "bb", "db", "dB": a flat key only right after a tempo ("140bpm bb"); otherwise a word or decibels. */
+const LOOSE_FLAT = /^([a-g]b|[A-G]B|[a-g]B)$/;
+const isBpmTok = (s: string | undefined) => !!s && (/^bpm$/i.test(s) || BPM_GLUED.test(s));
 const MODE_WORD = /^(m|min|minor|maj|major)$/i;
 const TAG_JOINERS = new Set(["or", "and", "in", "key", "/", "|", "&"]);
 
@@ -373,6 +383,7 @@ export function splitTempoKey(title: string): TempoKeyTag {
 			strongKey = true;
 			i--;
 		} else if (KEY_TOKEN.test(t)) {
+			if (LOOSE_FLAT.test(t) && !isBpmTok(toks[i - 1]?.text)) break;
 			const k = parseKey(t.replace(/^([a-g])/i, (c) => c.toUpperCase()));
 			if (!k) break;
 			const m = KEY_TOKEN.exec(t)!;
@@ -392,7 +403,7 @@ export function splitTempoKey(title: string): TempoKeyTag {
 
 /** Tempo/key written in an export's file name, ignoring the extension and duplicate trailers ("_2", "(1)"). */
 export function tempoKeyFromFilename(filename: string): { bpm: number | null; keys: string[] } {
-	let t = filename.replace(/\.[a-z0-9]{2,5}$/i, "").trim();
+	let t = stripAudioExt(filename);
 	for (let i = 0; i < 3; i++) t = t.replace(/[\s_-]*\((\d+|copy)\)$/i, "").replace(/(?<=\S)_\d{1,2}$/, "").trim();
 	const { bpm, keys } = splitTempoKey(t);
 	return { bpm, keys };
@@ -403,22 +414,22 @@ export function tempoKeyFromFilename(filename: string): { bpm: number | null; ke
  * original casing and spacing: "julien_5.mp3" → "julien", "My Song v2.wav" → "My Song".
  */
 export function stripTitleTrailers(raw: string): string {
-	let t = raw.replace(/\.[a-z0-9]{2,5}$/i, "").trim();
+	let t = stripAudioExt(raw);
 	const words = new RegExp(`^((${RENDER_WORDS}|v?\\d+)[\\s_-]*)+$`, "i");
 	for (let guard = 0; guard < 8; guard++) {
 		const before = t;
 		for (const re of TRAILERS) {
 			const m = t.match(re);
 			if (!m || m.index === 0) continue;
-			// Parenthesised text only goes if it's purely render words ("(Final Mix)", not "(feat. X)").
-			if (re === TRAILERS[2] && !words.test(m[1]!.trim())) continue;
+			// Bracketed text only goes if it's purely render words ("(Final Mix)", not "(feat. X)" or "[drums]").
+			if (re === TRAILERS[1] && !words.test(m[1]!.trim())) continue;
 			t = t.slice(0, m.index).trim();
 		}
 		// "flies 156bpm c#m" is the same song as "flies" (a parenthesised tag too: "flies (156 bpm)").
 		t = splitTempoKey(t.replace(/[\s_-]*[([]([^)\]]*)[)\]]$/, (all, inner: string) => (splitTempoKey(`x ${inner}`).base === "x" ? "" : all))).base;
 		if (t === before) break;
 	}
-	return t || raw.replace(/\.[^.]+$/, "").trim() || raw;
+	return t || stripAudioExt(raw) || raw;
 }
 
 /**

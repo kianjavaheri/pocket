@@ -31,7 +31,9 @@ export default function Library() {
   const { tags, refreshing, loaded, error } = useLibrary();
   const offlineSupported = useDownloads((s) => s.supported);
 
-  const [tagFilter, setTagFilter] = useState<string | null>(null);
+  const [pickedTag, setTagFilter] = useState<string | null>(null);
+  // A tag deleted while it was the filter stops filtering.
+  const tagFilter = tags.some((t) => t.id === pickedTag) ? pickedTag : null;
   const [filter, setFilter] = useState<Filter>('all');
   const [sort, setSort] = useState<Sort>('recent');
   const [bpm, setBpm] = useState<BpmRange | null>(null);

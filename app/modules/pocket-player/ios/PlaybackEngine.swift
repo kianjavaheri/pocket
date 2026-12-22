@@ -72,13 +72,15 @@ final class PlaybackEngine {
 
   func play() throws {
     guard file != nil else { return }
-    if !engine.isRunning {
-      engine.prepare()
-      try engine.start()
-    }
     if pausedAt >= length && loop == nil {
       pausedAt = 0
       schedule(from: 0)
+    }
+    if !engine.isRunning {
+      engine.prepare()
+      try engine.start()
+      // The node's clock doesn't survive the engine stopping, so line it up again.
+      schedule(from: pausedAt)
     }
     node.play()
     isPlaying = true
@@ -91,12 +93,21 @@ final class PlaybackEngine {
     isPlaying = false
   }
 
+  /// Let the audio hardware sleep while paused (a running engine keeps the app awake and drains the
+  /// battery even when silent). `play()` starts it again.
+  func rest() {
+    guard !isPlaying else { return }
+    engine.pause()
+  }
+
   func seek(to seconds: Double) {
     guard file != nil else { return }
     let was = isPlaying
     pausedAt = entry(frame(seconds))
+    // Dragged to the very end while playing: leave a sliver to play, or it would never report ending.
+    if was && loop == nil { pausedAt = min(pausedAt, max(0, length - AVAudioFramePosition(rate * 0.02))) }
     schedule(from: pausedAt)
-    if was { node.play() }
+    if was { resume() }
   }
 
   /// nil clears it. Re-schedules from the current spot (only while editing, so a tiny hiccup is fine).
@@ -109,7 +120,13 @@ final class PlaybackEngine {
     let was = isPlaying
     pausedAt = entry(at)
     schedule(from: pausedAt)
-    if was { node.play() }
+    if was { resume() }
+  }
+
+  /// Carry on after re-scheduling. A call or route change can have stopped the engine just before.
+  private func resume() {
+    isPlaying = false
+    try? play()
   }
 
   func stop() {

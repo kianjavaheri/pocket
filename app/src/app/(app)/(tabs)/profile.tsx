@@ -6,11 +6,14 @@ import { AppIconPicker } from '@/components/AppIconPicker';
 import { useBottomChrome } from '@/components/bottomChrome';
 import { Avatar } from '@/components/Cover';
 import { showActiveTab } from '@/components/desktop/tabs';
+import { chooseUploadTo, UPLOAD_TO_LABELS } from '@/components/localSongs';
 import { useSeekStyle } from '@/components/seekStyle';
 import { useTabBarStyle } from '@/components/tabBarStyle';
 import { Button, Divider, IconButton, Text, Touchable } from '@/components/primitives';
 import { api, API_URL } from '@/lib/api';
 import { askAboutExisting, chooseWatchFolder, clearWatchFolder, isDesktop, useWatcher } from '@/lib/desktop';
+import { isLocalId } from '@/lib/localLibrary';
+import { thisDevice, useUploadTo } from '@/lib/uploadTo';
 import { useAuth } from '@/stores/auth';
 import { type AutoDownload, useDownloads } from '@/stores/downloads';
 import { useLibrary } from '@/stores/library';
@@ -46,7 +49,10 @@ export default function Profile() {
   const watcher = useWatcher();
   const tabBar = useTabBarStyle();
   const seek = useSeekStyle();
-  const cloudBytes = tracks.reduce((s, t) => s + (t.currentVersion?.sizeBytes ?? 0), 0);
+  const uploadTo = useUploadTo((s) => s.to);
+  const sum = (ts: typeof tracks) => ts.reduce((s, t) => s + (t.currentVersion?.sizeBytes ?? 0), 0);
+  const here = tracks.filter((t) => isLocalId(t.id));
+  const cloudBytes = sum(tracks) - sum(here);
 
   const rename = async () => {
     const name = await ui.prompt({ title: 'Display name', initial: user?.displayName, confirmLabel: 'Save' });
@@ -86,6 +92,16 @@ export default function Profile() {
         <Row label="Tracks" value={String(tracks.length)} />
         <Divider />
         <Row label="Cloud storage" value={fmtBytes(cloudBytes)} />
+        {here.length ? (
+          <>
+            <Divider />
+            <Row label={`Only on ${thisDevice}`} value={`${here.length} · ${fmtBytes(sum(here))}`} />
+          </>
+        ) : null}
+        <Divider />
+        <Touchable onPress={chooseUploadTo} accessibilityLabel="Choose where new songs go">
+          <Row label="Add new songs to" value={UPLOAD_TO_LABELS[uploadTo]} />
+        </Touchable>
       </Group>
 
       {isDesktop ? (
@@ -126,14 +142,12 @@ export default function Profile() {
             onPress={async () => {
               const ok = await ui.confirm({
                 title: 'Remove all downloads?',
-                message: 'Tracks stay in the cloud. Every track is set to cloud only on this device.',
+                message: 'Tracks stay in the cloud. Nothing downloads by itself until you turn that back on.',
                 confirmLabel: 'Remove',
                 destructive: true,
               });
               if (!ok) return;
-              useDownloads.setState({ modes: Object.fromEntries(tracks.map((t) => [t.id, 'cloud' as const])) });
-              dl.setAutoDownload('off'); // persists prefs + syncs (which removes the files)
-              dl.clearAll();
+              dl.removeAll();
             }}>
             <Row label="Remove all downloads" danger />
           </Touchable>
@@ -180,7 +194,10 @@ export default function Profile() {
           title="Sign out"
           variant="secondary"
           onPress={async () => {
-            if (await ui.confirm({ title: 'Sign out?', confirmLabel: 'Sign out' })) {
+            const message = here.length
+              ? `${here.length === 1 ? '1 song is' : `${here.length} songs are`} only on ${thisDevice}. ${here.length === 1 ? 'It stays' : 'They stay'} here and ${here.length === 1 ? 'comes' : 'come'} back when you sign in again.`
+              : undefined;
+            if (await ui.confirm({ title: 'Sign out?', message, confirmLabel: 'Sign out' })) {
               useDownloads.getState().clearAll();
               await useAuth.getState().signOut();
             }

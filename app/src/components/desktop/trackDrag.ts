@@ -1,6 +1,7 @@
 import type { Track } from '@shared/types';
 import { create } from 'zustand';
 
+import { leaveField } from './dom';
 import { openTrackInGroup, openTrackInNewTab } from './tabs';
 
 interface TrackDragState {
@@ -43,6 +44,7 @@ export function startTrackDrag(e: PointerEvent, track: Track) {
   if (e.button !== 0 || (e.target as HTMLElement).closest?.('[role="button"]')) return;
   // Prevent WebKit/browser from starting a native text-selection sweep as the user drags upward.
   e.preventDefault();
+  leaveField();
   const startX = e.clientX;
   const startY = e.clientY;
   let active = false;

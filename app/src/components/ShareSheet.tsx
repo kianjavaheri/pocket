@@ -42,13 +42,20 @@ function ShareSheet({ trackId, title, kind }: { trackId: string; title: string; 
     };
   }, [trackId, kind]);
 
-  const update = async (settings: ShareSettings) => {
-    if (!share) return;
+  /** False when it didn't go through, so nothing looks saved that isn't. */
+  const update = async (settings: ShareSettings): Promise<boolean> => {
+    if (!share) return false;
     try {
       setShare(await api.updateShare(share.token, settings));
+      return true;
     } catch (e) {
       ui.toast(e instanceof ApiError ? e.message : 'Could not save.');
+      return false;
     }
+  };
+
+  const setPassword = async () => {
+    if (pw.trim() && (await update({ password: pw.trim() }))) setPwOpen(false);
   };
 
   if (error) return <Text variant="caption" style={{ paddingVertical: 16 }}>{error}</Text>;
@@ -103,10 +110,10 @@ function ShareSheet({ trackId, title, kind }: { trackId: string; title: string; 
                 placeholder="Choose a password"
                 secureTextEntry
                 autoCapitalize="none"
-                onSubmitEditing={() => pw.trim() && void update({ password: pw.trim() }).then(() => setPwOpen(false))}
+                onSubmitEditing={() => void setPassword()}
               />
             </View>
-            <SmallButton label="Set" disabled={!pw.trim()} onPress={() => void update({ password: pw.trim() }).then(() => setPwOpen(false))} />
+            <SmallButton label="Set" disabled={!pw.trim()} onPress={() => void setPassword()} />
           </View>
         ) : null}
 
@@ -120,8 +127,9 @@ function ShareSheet({ trackId, title, kind }: { trackId: string; title: string; 
                   key={o.label}
                   haptics
                   onPress={() => {
+                    const before = expiry;
                     setExpiry(o.ms);
-                    void update({ expiresInMs: o.ms });
+                    void update({ expiresInMs: o.ms }).then((ok) => ok || setExpiry(before));
                   }}
                   style={{ height: web ? 24 : 30, paddingHorizontal: web ? 10 : 12, borderRadius: 15, justifyContent: 'center', backgroundColor: active ? colors.text : colors.surface }}>
                   <Text style={{ fontFamily: fonts.medium, fontSize: web ? 11.5 : 13, color: active ? colors.accentText : colors.text }}>{o.label}</Text>
@@ -139,7 +147,14 @@ function ShareSheet({ trackId, title, kind }: { trackId: string; title: string; 
         onPress={async () => {
           const ok = await ui.confirm({ title: 'Stop sharing?', message: 'The link stops working for everyone who has it.', confirmLabel: 'Stop sharing', destructive: true });
           if (!ok) return;
-          api.revokeShare(share.token).then(() => ui.toast('Link turned off'), () => ui.toast('Could not turn off the link.'));
+          api.revokeShare(share.token).then(
+            () => {
+              // On the desktop the options are still open behind the question; that link is dead now.
+              ui.dismiss();
+              ui.toast('Link turned off');
+            },
+            () => ui.toast('Could not turn off the link.'),
+          );
         }}
         style={{ paddingVertical: web ? 8 : 12 }}>
         <Text style={{ fontFamily: fonts.medium, fontSize: web ? 13 : 15, color: colors.danger }}>Stop sharing</Text>

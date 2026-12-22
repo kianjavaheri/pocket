@@ -99,7 +99,7 @@ export function openTempoKeyMenu(trackId: string, v: TrackVersion, onChanged?: (
       {
         label: 'Edit BPM',
         onPress: async () => {
-          const s = await ui.prompt({ title: 'BPM', initial: v.bpm ? String(v.bpm) : '', placeholder: 'e.g. 140', confirmLabel: 'Save' });
+          const s = await ui.prompt({ title: 'BPM', initial: v.bpm ? String(v.bpm) : '', placeholder: 'e.g. 140', confirmLabel: 'Save', allowEmpty: true });
           if (s == null) return;
           const n = Number(s.replace(',', '.'));
           if (!s.trim()) return void save({ bpm: null });
@@ -110,7 +110,7 @@ export function openTempoKeyMenu(trackId: string, v: TrackVersion, onChanged?: (
       {
         label: 'Edit key',
         onPress: async () => {
-          const s = await ui.prompt({ title: 'Key', initial: shortKey(v.key), placeholder: 'e.g. F#m, Bb, A minor', confirmLabel: 'Save' });
+          const s = await ui.prompt({ title: 'Key', initial: shortKey(v.key), placeholder: 'e.g. F#m, Bb, A minor', confirmLabel: 'Save', allowEmpty: true });
           if (s == null) return;
           if (!s.trim()) return void save({ key: null });
           const key = parseKey(s);

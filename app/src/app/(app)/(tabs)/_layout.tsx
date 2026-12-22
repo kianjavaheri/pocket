@@ -8,11 +8,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { configureSystemTabBar } from '../../../../modules/pocket-tab-bar';
 import { bottomOffset, CHROME_GAP, ChromeInset, CHROME_SIDE, TAB_BAR_H } from '@/components/bottomChrome';
 import { GlassTabBar, NowPlaying } from '@/components/GlassTabBar';
+import { addSongs } from '@/components/localSongs';
 import { haptic } from '@/components/primitives';
 import { useTabBarStyle } from '@/components/tabBarStyle';
 import { pickAudio } from '@/lib/pick';
 import { useCurrentTrack } from '@/stores/player';
-import { useUploads } from '@/stores/uploads';
+import { useUi } from '@/stores/ui';
 import { colors } from '@/theme';
 
 export default function TabsLayout() {
@@ -44,10 +45,12 @@ function GlassTabsLayout() {
 async function addAudio() {
   haptic();
   const sources = await pickAudio(true);
-  if (sources.length) {
-    useUploads.getState().enqueue(sources);
-    router.navigate('/');
-  }
+  addSongs(sources, () => {
+    // Already in the library tab (on To-do, say): go back to its list instead of stacking another.
+    const { path } = useUi.getState();
+    if (path === '/profile' || path.startsWith('/collections')) router.navigate('/');
+    else router.dismissTo('/');
+  });
 }
 
 /**

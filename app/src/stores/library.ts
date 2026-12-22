@@ -3,7 +3,9 @@ import { useMemo } from 'react';
 import { create } from 'zustand';
 
 import { api, ApiError } from '@/lib/api';
+import { isLocalId, local } from '@/lib/localLibrary';
 import { kv } from '@/lib/storage';
+import { ui } from './ui';
 
 // Signed media URLs in the library last 6–12h; refresh well before they can expire.
 const STALE_AFTER = 4 * 3600_000;
@@ -41,11 +43,39 @@ const split = (all: Track[]) => ({ tracks: all.filter((t) => !t.parentId), stems
 const byRecent = (a: Track, b: Track) => b.updatedAt - a.updatedAt;
 
 let rerun = false;
+let inFlight: Promise<void> | null = null;
+/** Changes made here. A library fetched while one was made may predate it, and would undo it on screen. */
+let edits = 0;
 
 export const useLibrary = create<LibraryState>((set, get) => {
   const persist = () => {
+    edits++;
     const { userId, tracks, stems, tags, collections, lastSync } = get();
-    if (userId) void kv.set(cacheKey(userId), { tracks, stems, tags, collections, lastSync } satisfies Snapshot);
+    // Songs kept on this device have their own storage (lib/localLibrary).
+    const cloud = (ts: Track[]) => ts.filter((t) => !isLocalId(t.id));
+    if (userId) void kv.set(cacheKey(userId), { tracks: cloud(tracks), stems: cloud(stems), tags, collections, lastSync } satisfies Snapshot);
+  };
+
+  const fetchLibrary = async () => {
+    const forUser = get().userId;
+    set({ refreshing: true });
+    try {
+      let before = edits;
+      let lib = await api.library();
+      // See `edits`: ask again (a few times at most; the next refresh settles the rest).
+      for (let i = 0; i < 3 && edits !== before; i++) {
+        before = edits;
+        lib = await api.library();
+      }
+      if (get().userId !== forUser) return; // signed out (or in as someone else) meanwhile
+      const tagIds = new Set(lib.tags.map((t) => t.id));
+      set({ ...split([...lib.tracks, ...local.tracks(tagIds)].sort(byRecent)), tags: lib.tags, collections: lib.packs, lastSync: Date.now(), loaded: true, error: null });
+      persist();
+    } catch (e) {
+      if (get().userId === forUser) set({ error: e instanceof ApiError ? e.message : 'Could not load your library.', loaded: true });
+    } finally {
+      set({ refreshing: false });
+    }
   };
 
   return {
@@ -61,10 +91,13 @@ export const useLibrary = create<LibraryState>((set, get) => {
 
     async load(userId) {
       if (get().userId !== userId) {
-        const cached = await kv.get<Snapshot>(cacheKey(userId));
+        const [cached] = await Promise.all([
+          kv.get<Snapshot>(cacheKey(userId)),
+          local.load(userId).catch(() => ui.toast("Couldn't read the songs kept on this device.")),
+        ]);
         set({
           userId,
-          ...split([...(cached?.tracks ?? []), ...(cached?.stems ?? [])]),
+          ...split([...(cached?.tracks ?? []), ...(cached?.stems ?? []), ...local.tracks()].sort(byRecent)),
           tags: cached?.tags ?? [],
           collections: cached?.collections ?? [],
           lastSync: cached?.lastSync ?? 0,
@@ -76,19 +109,15 @@ export const useLibrary = create<LibraryState>((set, get) => {
 
     async refresh() {
       // A change landed mid-fetch: run once more afterwards so it isn't lost.
-      if (get().refreshing) {
+      if (inFlight) {
         rerun = true;
-        return;
+        return inFlight;
       }
-      set({ refreshing: true });
+      inFlight = fetchLibrary();
       try {
-        const lib = await api.library();
-        set({ ...split(lib.tracks), tags: lib.tags, collections: lib.packs, lastSync: Date.now(), loaded: true, error: null });
-        persist();
-      } catch (e) {
-        set({ error: e instanceof ApiError ? e.message : 'Could not load your library.', loaded: true });
+        await inFlight;
       } finally {
-        set({ refreshing: false });
+        inFlight = null;
         if (rerun) {
           rerun = false;
           void get().refresh();
@@ -97,10 +126,12 @@ export const useLibrary = create<LibraryState>((set, get) => {
     },
 
     async ensureFresh() {
-      if (Date.now() - get().lastSync > STALE_AFTER) await get().refresh();
+      // One already on its way (at launch) counts: wait for it.
+      if (Date.now() - get().lastSync > STALE_AFTER) await (inFlight ?? get().refresh());
     },
 
     reset() {
+      local.reset();
       set({ userId: null, tracks: [], stems: [], tags: [], collections: [], loaded: false, lastSync: 0, error: null });
     },
 
@@ -113,7 +144,14 @@ export const useLibrary = create<LibraryState>((set, get) => {
     },
     removeTrack(id) {
       // A song takes its stems with it.
-      set({ tracks: get().tracks.filter((t) => t.id !== id), stems: get().stems.filter((t) => t.id !== id && t.parentId !== id) });
+      const { tracks, stems, collections } = get();
+      const gone = new Set([id, ...stems.filter((t) => t.parentId === id).map((t) => t.id)]);
+      set({
+        tracks: tracks.filter((t) => !gone.has(t.id)),
+        stems: stems.filter((t) => !gone.has(t.id)),
+        // The server refuses a collection that lists a song it doesn't have.
+        collections: collections.map((c) => (c.trackIds.some((x) => gone.has(x)) ? { ...c, trackIds: c.trackIds.filter((x) => !gone.has(x)) } : c)),
+      });
       persist();
     },
     upsertTag(tag) {
@@ -125,6 +163,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
       set({
         tags: get().tags.filter((t) => t.id !== id),
         tracks: get().tracks.map((t) => ({ ...t, tagIds: t.tagIds.filter((x) => x !== id) })),
+        stems: get().stems.map((t) => ({ ...t, tagIds: t.tagIds.filter((x) => x !== id) })),
       });
       persist();
     },

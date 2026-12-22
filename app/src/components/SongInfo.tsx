@@ -1,8 +1,8 @@
 // Song details: cover, title, artist, album, genre, year. For one song or many at once.
 // They show on the lock screen and car displays, and are written into downloaded MP3 and WAV files.
 import type { Track } from '@shared/types';
-import { useMemo, useState } from 'react';
-import { Platform, ScrollView, StyleSheet, View } from 'react-native';
+import { useMemo, useRef, useState } from 'react';
+import { Platform, type ScrollView, StyleSheet, View } from 'react-native';
 
 import { api, ApiError, type TrackPatch } from '@/lib/api';
 import { pickImage } from '@/lib/pick';
@@ -11,6 +11,7 @@ import { ui } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
 import { Cover } from './Cover';
 import { Button, Field, Text } from './primitives';
+import { SheetScroll } from './SheetScroll';
 
 const web = Platform.OS === 'web';
 const report = (e: unknown) => ui.toast(e instanceof ApiError ? e.message : 'Something went wrong.');
@@ -57,6 +58,14 @@ function SongInfo({ ids }: { ids: string[] }) {
   const [touched, setTouched] = useState<Set<Key>>(new Set());
   const [saving, setSaving] = useState(false);
   const [coverBusy, setCoverBusy] = useState(false);
+  const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const rowY = useRef<Partial<Record<Key, number>>>({});
+  const fieldsY = useRef(0);
+  /** Phone: once the keyboard is up and the sheet has shrunk, bring the field being typed in into view. */
+  const reveal = (k: Key) => {
+    if (web) return;
+    setTimeout(() => scroll.current?.scrollTo({ y: Math.max(0, fieldsY.current + (rowY.current[k] ?? 0) - 40), animated: true }), 320);
+  };
 
   const yearText = values.year?.trim() ?? '';
   const yearOk = !touched.has('year') || yearText === '' || /^\d{4}$/.test(yearText);
@@ -126,62 +135,66 @@ function SongInfo({ ids }: { ids: string[] }) {
   const sameCover = tracks.every((t) => t.coverUrl === first.coverUrl);
 
   return (
-    <ScrollView style={{ maxHeight: web ? 560 : 520 }} keyboardShouldPersistTaps="handled">
-      <View style={styles.coverRow}>
-        {single || sameCover ? (
-          <Cover title={single ? values.title || first.title : first.title} url={first.coverUrl} size={web ? 76 : 88} radius={8} />
-        ) : (
-          <View style={[styles.mixed, { width: web ? 76 : 88, height: web ? 76 : 88 }]}>
-            <Text variant="caption">Mixed</Text>
-          </View>
-        )}
-        <View style={{ flex: 1, gap: 8 }}>
-          <Button
-            size={web ? 'sm' : 'md'}
-            variant="secondary"
-            title={anyCover ? (single ? 'Change cover' : 'Cover for all') : single ? 'Add cover' : 'Cover for all'}
-            loading={coverBusy}
-            onPress={() => void chooseCover()}
-          />
-          {anyCover ? (
-            <Button size={web ? 'sm' : 'md'} variant="ghost" title={single ? 'Remove cover' : 'Remove covers'} disabled={coverBusy} onPress={() => void removeCover()} />
-          ) : null}
-        </View>
-      </View>
-
-      <View style={{ gap: web ? 10 : 12, marginTop: 16 }}>
-        {keys.map((f) => {
-          const mixed = initial[f.key] === null && !touched.has(f.key);
-          const bad = (f.key === 'year' && !yearOk) || (f.key === 'title' && !titleOk);
-          return (
-            <View key={f.key} style={styles.fieldRow}>
-              <Text style={styles.label}>{f.label}</Text>
-              <Field
-                value={values[f.key]}
-                onChangeText={(v) => set(f.key, v)}
-                placeholder={mixed ? 'Mixed' : f.placeholder}
-                keyboardType={f.key === 'year' ? 'number-pad' : 'default'}
-                autoCapitalize={f.key === 'year' ? 'none' : 'words'}
-                autoCorrect={false}
-                returnKeyType="done"
-                onSubmitEditing={() => void save()}
-                maxLength={f.key === 'year' ? 4 : 200}
-                style={[{ flex: 1 }, bad && { borderColor: colors.danger }]}
-              />
+    <View>
+      <SheetScroll ref={scroll} max={web ? 500 : 520} reserve={62}>
+        <View style={styles.coverRow}>
+          {single || sameCover ? (
+            <Cover title={single ? values.title || first.title : first.title} url={first.coverUrl} size={web ? 76 : 88} radius={8} />
+          ) : (
+            <View style={[styles.mixed, { width: web ? 76 : 88, height: web ? 76 : 88 }]}>
+              <Text variant="caption">Mixed</Text>
             </View>
-          );
-        })}
-      </View>
+          )}
+          <View style={{ flex: 1, gap: 8 }}>
+            <Button
+              size={web ? 'sm' : 'md'}
+              variant="secondary"
+              title={anyCover ? (single ? 'Change cover' : 'Cover for all') : single ? 'Add cover' : 'Cover for all'}
+              loading={coverBusy}
+              onPress={() => void chooseCover()}
+            />
+            {anyCover ? (
+              <Button size={web ? 'sm' : 'md'} variant="ghost" title={single ? 'Remove cover' : 'Remove covers'} disabled={coverBusy} onPress={() => void removeCover()} />
+            ) : null}
+          </View>
+        </View>
 
-      <Text variant="caption" style={{ marginTop: 14, fontSize: web ? 12 : 13, lineHeight: web ? 17 : 18 }}>
-        Shown on the lock screen and in the car, and saved into downloaded MP3 and WAV files.
-      </Text>
+        <View style={{ gap: web ? 10 : 12, marginTop: 16 }} onLayout={(e) => void (fieldsY.current = e.nativeEvent.layout.y)}>
+          {keys.map((f) => {
+            const mixed = initial[f.key] === null && !touched.has(f.key);
+            const bad = (f.key === 'year' && !yearOk) || (f.key === 'title' && !titleOk);
+            return (
+              <View key={f.key} style={styles.fieldRow} onLayout={(e) => void (rowY.current[f.key] = e.nativeEvent.layout.y)}>
+                <Text style={styles.label}>{f.label}</Text>
+                <Field
+                  value={values[f.key]}
+                  onChangeText={(v) => set(f.key, v)}
+                  onFocus={() => reveal(f.key)}
+                  placeholder={mixed ? 'Mixed' : f.placeholder}
+                  keyboardType={f.key === 'year' ? 'number-pad' : 'default'}
+                  autoCapitalize={f.key === 'year' ? 'none' : 'words'}
+                  autoCorrect={false}
+                  returnKeyType="done"
+                  onSubmitEditing={() => void save()}
+                  maxLength={f.key === 'year' ? 4 : 200}
+                  style={[{ flex: 1 }, bad && { borderColor: colors.danger }]}
+                />
+              </View>
+            );
+          })}
+        </View>
 
+        <Text variant="caption" style={{ marginTop: 14, fontSize: web ? 12 : 13, lineHeight: web ? 17 : 18 }}>
+          Shown on the lock screen and in the car, and saved into downloaded MP3 and WAV files.
+        </Text>
+      </SheetScroll>
+
+      {/* Always in reach, below the part that scrolls. */}
       <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
         <Button size={web ? 'sm' : 'md'} title="Cancel" variant="secondary" onPress={() => ui.dismiss()} />
         <Button size={web ? 'sm' : 'md'} title="Save" loading={saving} disabled={!yearOk || !titleOk} onPress={() => void save()} />
       </View>
-    </ScrollView>
+    </View>
   );
 }
 

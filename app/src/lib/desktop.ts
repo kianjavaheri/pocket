@@ -15,7 +15,9 @@ export const useWatcher = create(() => ({
   uploadedCount: 0,
 }));
 
-export async function startWatcher(): Promise<void> {}
+export async function startWatcher(_userId: string): Promise<void> {}
+/** Files Pocket itself saved: the export-folder watcher leaves them alone. */
+export async function markSaved(_path: string): Promise<void> {}
 export function stopWatcher() {}
 export async function chooseWatchFolder(): Promise<void> {}
 export function clearWatchFolder() {}

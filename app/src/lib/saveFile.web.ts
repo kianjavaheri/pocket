@@ -2,11 +2,13 @@
 import type { Track } from '@shared/types';
 
 import { trackById, useLibrary } from '@/stores/library';
-import { isDesktop } from './desktop';
+import { isDesktop, markSaved } from './desktop';
+import { isLocalId } from './localLibrary';
 
 export const canSaveMany = true;
 
-const urlOf = (t: Track) => `${t.currentVersion!.url}&dl=${encodeURIComponent(t.currentVersion!.filename)}`;
+/** Songs kept on this device come straight from storage, as they are. */
+const urlOf = (t: Track) => (isLocalId(t.id) ? t.currentVersion!.url : `${t.currentVersion!.url}&dl=${encodeURIComponent(t.currentVersion!.filename)}`);
 const safeName = (name: string) => name.replace(/[/\\:*?"<>|]/g, '_');
 
 /** One song: a Save dialog. Several: pick a folder and they all go in it. Resolves with how many were saved. */
@@ -20,6 +22,7 @@ export async function saveSongFiles(picked: Track[]): Promise<number> {
     for (const t of tracks) {
       const a = document.createElement('a');
       a.href = urlOf(t);
+      if (isLocalId(t.id)) a.download = t.currentVersion!.filename;
       a.rel = 'noopener';
       document.body.appendChild(a);
       a.click();
@@ -43,10 +46,25 @@ export async function saveSongFiles(picked: Track[]): Promise<number> {
     const target = await dialog.save({ defaultPath: await path.join(await path.downloadDir(), safeName(t.currentVersion!.filename)) });
     if (!target) return 0;
     await fs.writeFile(target, await fetchBytes(t));
+    await markSaved(target).catch(() => {});
     return 1;
   }
   const folder = await dialog.open({ directory: true, defaultPath: await path.downloadDir(), title: `Save ${tracks.length} songs to…` });
   if (typeof folder !== 'string') return 0;
-  for (const t of tracks) await fs.writeFile(await path.join(folder, safeName(t.currentVersion!.filename)), await fetchBytes(t));
+  /** Never over a file that's already there (two songs can share a file name, or this is the export folder). */
+  const freeName = async (name: string) => {
+    const dot = name.lastIndexOf('.');
+    const [stem, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
+    for (let n = 1; ; n++) {
+      const target = await path.join(folder, n === 1 ? name : `${stem} (${n})${ext}`);
+      if (!(await fs.exists(target))) return target;
+    }
+  };
+  for (const t of tracks) {
+    const bytes = await fetchBytes(t);
+    const target = await freeName(safeName(t.currentVersion!.filename));
+    await fs.writeFile(target, bytes);
+    await markSaved(target).catch(() => {});
+  }
   return tracks.length;
 }

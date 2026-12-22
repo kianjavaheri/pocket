@@ -1,7 +1,8 @@
-import { AlertCircle, Check, X } from 'lucide-react-native';
+import { AlertCircle, Check, RotateCw, X } from 'lucide-react-native';
 import { ActivityIndicator, Platform, StyleSheet, View } from 'react-native';
 
 import { type UploadItem, useUploads } from '@/stores/uploads';
+import { thisDevice } from '@/lib/uploadTo';
 import { colors, fonts } from '@/theme';
 import { IconButton, Text, Touchable } from './primitives';
 
@@ -15,10 +16,10 @@ export function uploadLabel(i: UploadItem) {
     case 'uploading':
       return `${mb(i.sent)} of ${mb(i.size)} MB`;
     case 'finishing':
-      return 'Finishing…';
+      return i.local ? 'Saving…' : 'Finishing…';
     case 'done':
       if (i.stemOf) return `Stem of ${i.stemOf}`;
-      return i.versionNumber && i.versionNumber > 1 ? `Saved as version ${i.versionNumber}` : 'Uploaded';
+      return i.versionNumber && i.versionNumber > 1 ? `Saved as version ${i.versionNumber}` : i.local ? `Saved on ${thisDevice}` : 'Uploaded';
     default:
       return i.error ?? 'Failed';
   }
@@ -27,7 +28,7 @@ export function uploadLabel(i: UploadItem) {
 /** In-flight uploads, listed inline above the tracks. */
 export function UploadTray() {
   const items = useUploads((s) => s.items);
-  const { cancel, cancelQueued } = useUploads.getState();
+  const { cancel, cancelQueued, retry } = useUploads.getState();
   if (!items.length) return null;
 
   // In-flight and finished rows first, then the next few waiting; a big import collapses to a count.
@@ -64,8 +65,13 @@ export function UploadTray() {
                 </View>
               ) : null}
             </View>
+            {i.status === 'error' ? (
+              <IconButton label={`Try ${i.name} again`} size={web ? 22 : 30} onPress={() => retry(i.id)}>
+                <RotateCw size={web ? 12 : 16} color={colors.text} />
+              </IconButton>
+            ) : null}
             {i.status !== 'done' ? (
-              <IconButton label={`Cancel ${i.name}`} size={web ? 22 : 30} onPress={() => cancel(i.id)}>
+              <IconButton label={i.status === 'error' ? `Remove ${i.name}` : `Cancel ${i.name}`} size={web ? 22 : 30} onPress={() => cancel(i.id)}>
                 <X size={web ? 12 : 16} color={colors.textDim} />
               </IconButton>
             ) : null}

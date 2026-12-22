@@ -22,6 +22,12 @@ function libraryReady(): Promise<boolean> {
   });
 }
 
+/** Opening the app starts a refresh; give it a moment to bring in an export from another device. */
+async function freshLibrary() {
+  if (Date.now() - useLibrary.getState().lastSync < 5000) return;
+  await Promise.race([useLibrary.getState().refresh(), new Promise((r) => setTimeout(r, 4000))]);
+}
+
 /**
  * Plays a track from outside the app: the widget (pocket://play/<id>) or Siri / the Control Center
  * button ("latest"). The queue runs newest export first, so playback carries on down the list.
@@ -43,6 +49,7 @@ export async function playFromOutside(target: string) {
     });
   }
   if (useAuth.getState().status !== 'signedIn' || !(await libraryReady())) return;
+  if (target === 'latest') await freshLibrary();
   const ids = byNewestExport(useLibrary.getState().tracks).map((t) => t.id);
   const start = target === 'latest' ? 0 : ids.indexOf(target);
   if (start < 0) return;

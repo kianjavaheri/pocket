@@ -3,7 +3,7 @@ import type { Track } from '@shared/types';
 import { router } from 'expo-router';
 import { Search } from 'lucide-react-native';
 import { useMemo, useRef, useState } from 'react';
-import { Platform, ScrollView, StyleSheet, type TextInput, View } from 'react-native';
+import { Platform, StyleSheet, type TextInput, View } from 'react-native';
 
 import { api, ApiError } from '@/lib/api';
 import { trackById, useLibrary } from '@/stores/library';
@@ -13,6 +13,7 @@ import { colors, fonts } from '@/theme';
 import { Cover } from './Cover';
 import { replaceTrackInTabs } from './desktop/tabs';
 import { Button, Field, Text, Touchable } from './primitives';
+import { SheetScroll } from './SheetScroll';
 import { closeTrackSheetIfOpen, openTrackSheet } from './TrackSheet';
 
 const web = Platform.OS === 'web';
@@ -33,7 +34,8 @@ async function applyParent(track: Track, parentId: string | null) {
   const t = await api.setTrackParent(track.id, parentId);
   if (t) useLibrary.getState().upsertTrack(t);
   else {
-    // Folded into a stem with the same name: clear player if it was playing this id.
+    // Folded into a stem with the same name: clear player if it was playing this id. (An open track
+    // sheet closes itself once the song is gone.)
     const p = usePlayer.getState();
     if (p.queue[p.index]?.trackId === track.id) p.stop();
     useLibrary.getState().removeTrack(track.id);
@@ -312,7 +314,7 @@ function SongPicker({ exclude, onPick }: { exclude: string[]; onPick: (song: Tra
           <Search size={13} color={colors.textFaint} strokeWidth={2} />
         </View>
       </View>
-      <ScrollView style={{ maxHeight: web ? 320 : 380 }} keyboardShouldPersistTaps="handled">
+      <SheetScroll max={web ? 320 : 380} reserve={54}>
         {list.map((t) => (
           <Touchable
             key={t.id}
@@ -328,7 +330,7 @@ function SongPicker({ exclude, onPick }: { exclude: string[]; onPick: (song: Tra
           </Touchable>
         ))}
         {!list.length ? <Text variant="caption" style={{ paddingVertical: 12 }}>No songs match.</Text> : null}
-      </ScrollView>
+      </SheetScroll>
     </View>
   );
 }

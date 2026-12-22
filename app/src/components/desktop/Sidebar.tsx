@@ -7,6 +7,7 @@ import { ScrollView, StyleSheet, View } from 'react-native';
 import { openTagActions } from '@/components/actions';
 import { CollectionCover, createCollection, openCollectionActions, playCollection } from '@/components/collections';
 import { Avatar } from '@/components/Cover';
+import { addSongs } from '@/components/localSongs';
 import { IconButton, Text } from '@/components/primitives';
 import { createTag } from '@/components/TagManager';
 import { UploadTray } from '@/components/UploadTray';
@@ -16,7 +17,6 @@ import { useAuth } from '@/stores/auth';
 import { useLibrary, useStemSuggestions } from '@/stores/library';
 import { openTodoCount, useTodos } from '@/stores/todos';
 import { useUi } from '@/stores/ui';
-import { useUploads } from '@/stores/uploads';
 import { colors, fonts } from '@/theme';
 import { dom, dragRegion } from './dom';
 import { TAB_BAR_HEIGHT } from './TabBar';
@@ -24,16 +24,15 @@ import { openInNewTab, toggleSidebar } from './tabs';
 import { focusListSearch } from './TrackTable';
 
 export async function importFiles() {
-  const sources = await pickAudio(true);
-  if (sources.length) useUploads.getState().enqueue(sources);
+  addSongs(await pickAudio(true));
 }
 
 /** ⌘F: search the list on screen, or the whole library from a track page. */
 export function searchLibrary() {
   const path = useUi.getState().path;
   const onList = path === '/' || /^\/(status|tag|collections\/[^/]+$)/.test(path) || path === '/recent';
+  focusListSearch(); // a list that isn't on screen yet picks this up when it appears
   if (!onList) router.push('/');
-  setTimeout(focusListSearch, onList ? 0 : 60);
 }
 
 /**

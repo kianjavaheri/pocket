@@ -4,6 +4,15 @@
  */
 export const dom = (props: Record<string, unknown>) => props as object;
 
+/**
+ * Pointer handlers that stop the browser's default (to drag without selecting text) also stop it from
+ * moving the focus. Call this there, so a field you were typing in still saves and lets go of the keyboard.
+ */
+export function leaveField() {
+  const el = document.activeElement as HTMLElement | null;
+  if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) el.blur();
+}
+
 /** Marks an element as a window drag handle in the Tauri desktop app (no-op in a browser). */
 export const dragRegion = dom({ dataSet: { tauriDragRegion: '' } });
 

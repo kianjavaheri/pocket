@@ -1,6 +1,6 @@
 import { Plus } from 'lucide-react-native';
 import { useMemo } from 'react';
-import { Platform, ScrollView, View } from 'react-native';
+import { Platform, View } from 'react-native';
 
 import { api } from '@/lib/api';
 import { useLibrary } from '@/stores/library';
@@ -8,6 +8,7 @@ import { ui } from '@/stores/ui';
 import { colors, tints } from '@/theme';
 import { openTagActions } from './actions';
 import { Text, Touchable } from './primitives';
+import { SheetScroll } from './SheetScroll';
 
 const web = Platform.OS === 'web';
 
@@ -32,7 +33,7 @@ function TagManager() {
   }, [tracks]);
   const row = { flexDirection: 'row', alignItems: 'center', gap: web ? 9 : 14, paddingVertical: web ? 6 : 12, paddingHorizontal: web ? 4 : 0 } as const;
   return (
-    <ScrollView style={{ maxHeight: 420 }}>
+    <SheetScroll max={420}>
       <Touchable haptics onPress={createTag} style={row}>
         <Plus size={web ? 15 : 20} color={colors.text} strokeWidth={1.6} />
         <Text variant={web ? 'body' : 'label'}>New tag</Text>
@@ -51,6 +52,6 @@ function TagManager() {
           Tags help you sort ideas — try “Jazz”, “Needs vocals”, or “Send to Leo”.
         </Text>
       ) : null}
-    </ScrollView>
+    </SheetScroll>
   );
 }

@@ -1,6 +1,6 @@
 import { router, Slot, usePathname } from 'expo-router';
 import { ChevronLeft, PanelLeft } from 'lucide-react-native';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 
@@ -110,6 +110,8 @@ const drawerIn = {
 /** Restore last session's tabs, then keep the active tab in step with the URL. */
 function useTabSync(path: string) {
   const [ready, setReady] = useState(false);
+  /** Still on the way from "/" to the restored tab's page: "/" isn't somewhere the tab has been. */
+  const restoring = useRef(false);
   const tracks = useLibrary((s) => s.tracks);
   const stems = useLibrary((s) => s.stems);
   const collections = useLibrary((s) => s.collections);
@@ -120,7 +122,10 @@ function useTabSync(path: string) {
     let alive = true;
     void restoreTabs().then((route) => {
       if (!alive) return;
-      if (route && window.location.pathname === '/') router.replace(route as '/');
+      if (route && window.location.pathname === '/') {
+        restoring.current = true;
+        router.replace(route as '/');
+      }
       setReady(true);
     });
     return () => {
@@ -129,7 +134,9 @@ function useTabSync(path: string) {
   }, []);
 
   useEffect(() => {
-    if (ready) syncTabsToPath(path);
+    if (!ready || (restoring.current && path === '/')) return;
+    restoring.current = false;
+    syncTabsToPath(path);
   }, [path, ready]);
 
   useEffect(() => {
@@ -150,6 +157,8 @@ function useTabSync(path: string) {
 /** ⌘W: close the open dialog, else the active tab (the last one goes back to the library). */
 function closeActiveTab() {
   if (useUi.getState().dialog) return useUi.getState().close();
+  // Settings cover the tab: close those, not a tab you can't see.
+  if (useUi.getState().path === '/profile') return showActiveTab();
   closeTab(useTabs.getState().active);
 }
 
@@ -175,7 +184,7 @@ function useShortcuts() {
       } else if (mod && key === 'g' && !e.shiftKey) {
         e.preventDefault();
         groupShortcut();
-      } else if (e.key === 'Escape' && useTabs.getState().selected.length) {
+      } else if (!typing && e.key === 'Escape' && useTabs.getState().selected.length) {
         useTabs.setState({ selected: [] });
       } else if (mod && key === 'w' && !e.shiftKey) {
         // Windows (the Mac app's menu sends pocket:close-tab instead; a browser keeps ⌘W for itself).
@@ -205,7 +214,7 @@ function useShortcuts() {
       } else if (mod && e.key === ',') {
         e.preventDefault();
         router.push('/profile');
-      } else if (e.key === 'Escape' && useUi.getState().path === '/profile') {
+      } else if (!typing && e.key === 'Escape' && useUi.getState().path === '/profile') {
         showActiveTab();
       } else if (!typing && e.key === ' ') {
         e.preventDefault();
@@ -226,11 +235,12 @@ function useShortcuts() {
         tabForward();
       }
     };
-    window.addEventListener('keydown', onKey);
+    // Capture: text fields keep their key presses to themselves, and ⌘F, ⌘T… have to work while typing too.
+    window.addEventListener('keydown', onKey, true);
     window.addEventListener('mouseup', onMouse);
     window.addEventListener('pocket:close-tab', closeActiveTab);
     return () => {
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('mouseup', onMouse);
       window.removeEventListener('pocket:close-tab', closeActiveTab);
     };

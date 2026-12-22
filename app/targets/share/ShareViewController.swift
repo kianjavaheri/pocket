@@ -24,11 +24,12 @@ final class ShareViewController: UIViewController {
 @MainActor
 final class ShareModel: ObservableObject {
   enum State: Equatable {
-    case reading, uploading(Double), done(String), failed(String)
+    case waiting, reading, uploading(Double), done(String), failed(String)
   }
 
   struct Item: Identifiable {
     let id = UUID()
+    let provider: NSItemProvider
     var name: String
     var state: State
   }
@@ -37,57 +38,76 @@ final class ShareModel: ObservableObject {
   @Published var problem: String?
   var close: () -> Void = {}
   private var task: Task<Void, Never>?
-  private var providers: [NSItemProvider] = []
+  /// Work still going on, and whether the sheet is on its way out.
+  private var busy = false
+  private var closing = false
 
   var finished: Bool { problem != nil || (!items.isEmpty && items.allSatisfy { if case .done = $0.state { true } else if case .failed = $0.state { true } else { false } }) }
   var failed: Bool { items.contains { if case .failed = $0.state { true } else { false } } }
 
   func start(providers: [NSItemProvider]) {
-    self.providers = providers.filter { candidateType(of: $0) != nil }
+    items = providers.filter { candidateType(of: $0) != nil }
+      .map { Item(provider: $0, name: $0.suggestedName ?? "Audio", state: .waiting) }
     run()
   }
 
+  /// Only what failed goes again; the rest is in the library already.
   func retry() {
+    guard finished, !busy else { return }
     problem = nil
     run()
   }
 
   func cancel() {
+    guard !closing else { return }
+    closing = true
     task?.cancel()
-    close()
+    // A moment for the server to hear that the upload is off (close() may suspend this process).
+    Task {
+      for _ in 0..<15 where busy { try? await Task.sleep(nanoseconds: 100_000_000) }
+      close()
+    }
+  }
+
+  private func set(_ id: UUID, _ change: (inout Item) -> Void) {
+    if let i = items.firstIndex(where: { $0.id == id }) { change(&items[i]) }
   }
 
   private func run() {
-    task?.cancel()
-    items = []
+    let todo = items.filter { if case .done = $0.state { false } else { true } }
+    for item in todo { set(item.id) { $0.state = .waiting } }
+    busy = true
     task = Task {
+      defer { busy = false }
       guard let session = Session.load() else { problem = ShareError.signedOut.localizedDescription; return }
-      guard !providers.isEmpty else { problem = "No audio to add."; return }
+      guard !items.isEmpty else { problem = "No audio to add."; return }
       let uploader = Uploader(session: session)
-      for provider in providers {
-        let index = items.count
-        items.append(Item(name: provider.suggestedName ?? "Audio", state: .reading))
+      for item in todo {
+        if Task.isCancelled { return }
+        let id = item.id
+        set(id) { $0.state = .reading }
         do {
-          let (file, name) = try await copy(provider)
+          let (file, name) = try await copy(item.provider)
           defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
-          items[index].name = name
-          items[index].state = .uploading(0)
+          try Task.checkCancellation()
+          set(id) { $0.name = name; $0.state = .uploading(0) }
           let result = try await uploader.upload(file, name: name) { p in
             Task { @MainActor in
-              if case .uploading = self.items[index].state { self.items[index].state = .uploading(p) }
+              self.set(id) { if case .uploading = $0.state { $0.state = .uploading(p) } }
             }
           }
-          items[index].state = .done(summary(result))
-        } catch is CancellationError {
-          return
+          let text = summary(result)
+          set(id) { $0.state = .done(text) }
         } catch {
-          items[index].state = .failed(error.localizedDescription)
+          // (A cancelled request throws URLError, not CancellationError.)
+          if Task.isCancelled { return }
+          set(id) { $0.state = .failed(error.localizedDescription) }
           if case ShareError.signedOut = error { problem = error.localizedDescription; return }
         }
       }
       if !failed {
         try? await Task.sleep(nanoseconds: 1_100_000_000)
-        if !Task.isCancelled { close() }
+        if !Task.isCancelled, !closing { closing = true; close() }
       }
     }
   }
@@ -224,7 +244,7 @@ struct ShareView: View {
               .background(Palette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
           }
           ForEach(model.items) { ItemRow(item: $0) }
-          if model.failed && model.problem == nil {
+          if model.finished && model.failed && model.problem == nil {
             Button("Try again") { model.retry() }
               .font(.system(size: 15, weight: .semibold))
               .foregroundStyle(Color(red: 0.07, green: 0.07, blue: 0.07))
@@ -252,6 +272,8 @@ private struct ItemRow: View {
       VStack(alignment: .leading, spacing: 6) {
         Text(item.name).font(.system(size: 15, weight: .semibold)).foregroundStyle(Palette.text).lineLimit(1)
         switch item.state {
+        case .waiting:
+          Text("Waiting…").font(.system(size: 13)).foregroundStyle(Palette.dim)
         case .reading:
           Text("Preparing…").font(.system(size: 13)).foregroundStyle(Palette.dim)
         case .uploading(let p):

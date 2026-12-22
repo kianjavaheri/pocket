@@ -11,7 +11,7 @@ import { findTrack, useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
 import { type SheetAction, ui, useUi } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
-import { dom, dragRegion } from './dom';
+import { dom, dragRegion, leaveField } from './dom';
 import {
   activateTab,
   addTabsToGroup,
@@ -640,6 +640,7 @@ function GroupChip({ group, count, drop, drag }: { group: TabGroup; count: numbe
         },
         onPointerDown: (e: PointerEvent) => {
           if (e.button === 0) e.preventDefault();
+          leaveField();
           drag.startGroup(e, group.id);
         },
         onContextMenu: (e: MouseEvent) => {
@@ -747,6 +748,7 @@ function Tab({
           },
           onPointerDown: (e: PointerEvent) => {
             if (e.button === 0 && !(e.target as HTMLElement).closest('[role="button"]')) e.preventDefault();
+            leaveField();
             drag.startTab(e, tab.id);
           },
           onMouseEnter: () => setHover(true),

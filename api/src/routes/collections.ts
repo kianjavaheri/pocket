@@ -31,7 +31,11 @@ tags.patch("/:id", async (c) => {
 		.first<{ id: string; name: string; color: string }>();
 	if (!tag) fail(404, "not_found", "Tag not found.");
 	const next = { ...tag, ...input };
-	await c.env.DB.prepare("UPDATE tags SET name = ?, color = ? WHERE id = ?").bind(next.name, next.color, tag.id).run();
+	try {
+		await c.env.DB.prepare("UPDATE tags SET name = ?, color = ? WHERE id = ?").bind(next.name, next.color, tag.id).run();
+	} catch {
+		fail(409, "tag_exists", "A tag with that name already exists.");
+	}
 	return c.json(next);
 });
 
@@ -58,15 +62,19 @@ async function packJson(c: Context<AppEnv>, id: string) {
 	return pack;
 }
 
-async function setPackTracks(c: Context<AppEnv>, packId: string, trackIds: string[]) {
+/** The ids without repeats, once it's sure they're all this user's. (One JSON value: D1 takes at most 100 bound ones.) */
+async function ownedIds(c: Context<AppEnv>, trackIds: string[]): Promise<string[]> {
 	const ids = [...new Set(trackIds)];
+	if (!ids.length) return ids;
+	const owned = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM tracks WHERE user_id = ? AND id IN (SELECT value FROM json_each(?))")
+		.bind(c.get("userId"), JSON.stringify(ids))
+		.first<{ n: number }>();
+	if (owned?.n !== ids.length) fail(400, "bad_tracks", "Unknown track.");
+	return ids;
+}
+
+async function setPackTracks(c: Context<AppEnv>, packId: string, ids: string[]) {
 	const { DB } = c.env;
-	if (ids.length) {
-		const owned = await DB.prepare(`SELECT COUNT(*) AS n FROM tracks WHERE user_id = ? AND id IN (${ids.map(() => "?").join(",")})`)
-			.bind(c.get("userId"), ...ids)
-			.first<{ n: number }>();
-		if (owned?.n !== ids.length) fail(400, "bad_tracks", "Unknown track.");
-	}
 	await DB.batch([
 		DB.prepare("DELETE FROM pack_tracks WHERE pack_id = ?").bind(packId),
 		...ids.map((tid, i) => DB.prepare("INSERT INTO pack_tracks (pack_id, track_id, position) VALUES (?, ?, ?)").bind(packId, tid, i)),
@@ -81,12 +89,13 @@ packs.post("/", async (c) => {
 		c,
 		z.object({ name: z.string().trim().min(1).max(80), description: z.string().trim().max(500).optional(), trackIds: trackIds.optional() }),
 	);
+	const ids = await ownedIds(c, input.trackIds ?? []);
 	const id = newId();
 	const t = now();
 	await c.env.DB.prepare("INSERT INTO packs (id, user_id, name, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
 		.bind(id, c.get("userId"), input.name, input.description ?? "", t, t)
 		.run();
-	if (input.trackIds?.length) await setPackTracks(c, id, input.trackIds);
+	if (ids.length) await setPackTracks(c, id, ids);
 	return c.json(await packJson(c, id), 201);
 });
 
@@ -96,12 +105,13 @@ packs.patch("/:id", async (c) => {
 		c,
 		z.object({ name: z.string().trim().min(1).max(80).optional(), description: z.string().trim().max(500).optional(), trackIds: trackIds.optional() }),
 	);
+	const ids = input.trackIds && (await ownedIds(c, input.trackIds));
 	if (input.name !== undefined || input.description !== undefined) {
 		await c.env.DB.prepare("UPDATE packs SET name = COALESCE(?, name), description = COALESCE(?, description), updated_at = ? WHERE id = ?")
 			.bind(input.name ?? null, input.description ?? null, now(), p.id)
 			.run();
 	}
-	if (input.trackIds) await setPackTracks(c, p.id, input.trackIds);
+	if (ids) await setPackTracks(c, p.id, ids);
 	return c.json(await packJson(c, p.id));
 });
 
@@ -192,10 +202,14 @@ notes.post("/", async (c) => {
 	);
 	const owns = await c.env.DB.prepare("SELECT 1 FROM tracks WHERE id = ? AND user_id = ?").bind(input.trackId, c.get("userId")).first();
 	if (!owns) fail(404, "not_found", "Track not found.");
+	// The version may have been deleted on another device meanwhile; the note is still worth keeping.
+	const version = input.versionId
+		? await c.env.DB.prepare("SELECT id FROM track_versions WHERE id = ? AND user_id = ?").bind(input.versionId, c.get("userId")).first<{ id: string }>()
+		: null;
 	const row: NoteRow = {
 		id: newId(),
 		track_id: input.trackId,
-		version_id: input.versionId ?? null,
+		version_id: version?.id ?? null,
 		kind: input.kind ?? (looksLikeComment(input.body) ? "comment" : "todo"),
 		at_ms: input.atMs,
 		end_ms: input.endMs != null && input.endMs > input.atMs ? input.endMs : null,

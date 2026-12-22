@@ -15,11 +15,24 @@ export const isMacDesktop = isDesktop && isMac;
 /** Shortcut prefix for labels: "⌘" on a Mac, "Ctrl+" elsewhere. */
 export const modKey = isMac ? '⌘' : 'Ctrl+';
 
-const FOLDER_KEY = 'pocket.watch.folder';
+/** Whose folder it is: each account on this computer has its own (their uploads must never mix). */
+let owner = '';
+const FOLDER = 'pocket.watch.folder';
 /** Renders older than this aren't uploaded; 0 = everything in the folder. */
-const SINCE_KEY = 'pocket.watch.since';
-const SEEN_KEY = 'pocket.watch.seen';
+const SINCE = 'pocket.watch.since';
+const SEEN = 'pocket.watch.seen';
+const keyOf = (name: string) => `${name}.${owner}`;
 const MAX_SEEN = 5000;
+
+/** Settings from before they were kept per account go to whoever is signed in first. */
+function adoptOldSettings() {
+  for (const name of [FOLDER, SINCE, SEEN]) {
+    const old = localStorage.getItem(name);
+    if (old === null) continue;
+    if (localStorage.getItem(keyOf(name)) === null) localStorage.setItem(keyOf(name), old);
+    localStorage.removeItem(name);
+  }
+}
 
 export type WatchMode = 'new' | 'all';
 
@@ -32,11 +45,11 @@ interface WatcherState {
   uploadedCount: number;
 }
 
-const modeNow = (): WatchMode => (isDesktop && localStorage.getItem(SINCE_KEY) === '0' ? 'all' : 'new');
+const modeNow = (): WatchMode => (isDesktop && localStorage.getItem(keyOf(SINCE)) === '0' ? 'all' : 'new');
 
 export const useWatcher = create<WatcherState>(() => ({
-  folder: isDesktop ? localStorage.getItem(FOLDER_KEY) : null,
-  mode: modeNow(),
+  folder: null, // read in startWatcher, once it's known who's signed in
+  mode: 'new',
   active: false,
   error: null,
   uploadedCount: 0,
@@ -45,14 +58,14 @@ export const useWatcher = create<WatcherState>(() => ({
 type Seen = Record<string, string>; // path → "size:mtime" of the last uploaded render
 const loadSeen = (): Seen => {
   try {
-    return JSON.parse(localStorage.getItem(SEEN_KEY) ?? '{}');
+    return JSON.parse(localStorage.getItem(keyOf(SEEN)) ?? '{}');
   } catch {
     return {};
   }
 };
 const saveSeen = (seen: Seen) => {
   const entries = Object.entries(seen);
-  localStorage.setItem(SEEN_KEY, JSON.stringify(Object.fromEntries(entries.slice(-MAX_SEEN))));
+  localStorage.setItem(keyOf(SEEN), JSON.stringify(Object.fromEntries(entries.slice(-MAX_SEEN))));
 };
 const markSeen = (files: AudioFile[]) => {
   if (!files.length) return;
@@ -68,6 +81,12 @@ let unwatch: (() => void) | null = null;
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
 /** "path|sig" of files queued for upload but not on the server yet. */
 const inFlight = new Set<string>();
+/** Cancelled by hand: not picked up again by itself until the next launch. */
+const dismissed = new Set<string>();
+/** Some upload from the folder failed: look again when there's a reason to think it would work. */
+let someFailed = false;
+/** Files whose WAV header looked unfinished once. A second look at the same file takes it as it is. */
+const lookedUnfinished = new Set<string>();
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const mimeOf = (name: string) => {
   const ext = name.split('.').pop()?.toLowerCase() ?? '';
@@ -106,14 +125,44 @@ async function listFolder(folder: string): Promise<AudioFile[]> {
   return out;
 }
 
+/** A WAV says how long it is at the start; renderers fill that in (or correct it) when they finish. */
+function unfinishedWav(bytes: Uint8Array): boolean {
+  if (bytes.length < 12 || String.fromCharCode(...bytes.subarray(0, 4)) !== 'RIFF') return false;
+  const says = new DataView(bytes.buffer, bytes.byteOffset).getUint32(4, true);
+  return says === 0 || (says !== 0xffffffff && says + 8 > bytes.length + 1);
+}
+
 /** Reads the file only when its turn in the upload queue comes (a back catalog can be many GB). */
 function fileSource(f: AudioFile, quiet: boolean): UploadSource {
   let file: Promise<File> | null = null;
-  const load = () =>
-    (file ??= import('@tauri-apps/plugin-fs').then(async (fs) => new File([await fs.readFile(f.path)], f.name, { type: mimeOf(f.name), lastModified: f.mtime })));
   const key = `${f.path}|${f.sig}`;
+  const read = async () => {
+    const fs = await import('@tauri-apps/plugin-fs');
+    const bytes = await fs.readFile(f.path);
+    const suspect = unfinishedWav(bytes) && !lookedUnfinished.has(key);
+    // Rendered again (or still being written) since it was queued: drop this one, the finished file goes instead.
+    if (suspect || bytes.length !== f.size || (await statFile(f.path)).sig !== f.sig) {
+      if (suspect) lookedUnfinished.add(key);
+      setTimeout(() => schedule(f.path), suspect ? 5000 : 0);
+      throw Object.assign(new Error('This file changed while it was waiting.'), { name: 'SourceChanged' });
+    }
+    return new File([bytes], f.name, { type: mimeOf(f.name), lastModified: f.mtime });
+  };
+  const load = () => (file ??= read());
   inFlight.add(key);
   return {
+    key: f.path,
+    prepare: async () => {
+      inFlight.add(key); // again, on a retry
+      file = null;
+      await load();
+    },
+    onDropped: (why) => {
+      inFlight.delete(key);
+      file = null;
+      if (why === 'cancelled') dismissed.add(key);
+      else someFailed = true;
+    },
     name: f.name,
     size: f.size,
     mime: mimeOf(f.name),
@@ -123,6 +172,7 @@ function fileSource(f: AudioFile, quiet: boolean): UploadSource {
     analyze: async () => analyzeFile(await load()),
     onUploaded: () => {
       inFlight.delete(key);
+      file = null; // the list keeps finished uploads for a moment; don't hold a whole WAV with them
       markSeen([f]);
       useWatcher.setState((st) => ({ uploadedCount: st.uploadedCount + 1 }));
     },
@@ -139,7 +189,7 @@ async function notInPocket(files: AudioFile[]): Promise<AudioFile[]> {
   for (let i = 0; i < fresh.length; i += 2000) {
     const batch = fresh.slice(i, i + 2000);
     try {
-      const { existing } = await api.checkUploads({ files: batch.map((f) => ({ filename: f.name, sizeBytes: f.size })) });
+      const { existing } = await api.checkUploads({ files: batch.map((f) => ({ filename: f.name, sizeBytes: f.size, modifiedAt: f.mtime || undefined })) });
       existing.forEach((j) => known.push(batch[j]!));
     } catch {
       // Offline or older server: upload anyway; the server still drops exact duplicates.
@@ -160,14 +210,17 @@ function enqueueAll(files: AudioFile[]) {
 /** Wait until the DAW has finished writing (size stable), then upload if it's a new render. */
 async function handle(path: string) {
   try {
-    let prev = -1;
-    for (let i = 0; i < 120; i++) {
+    let prev = '';
+    let still = 0;
+    for (let i = 0; i < 400; i++) {
       const f = await statFile(path);
-      if (f.size > 0 && f.size === prev) {
+      // A heavy render can pause for a moment, so "stopped changing" takes a few looks.
+      still = f.size > 0 && f.sig === prev ? still + 1 : 0;
+      if (still >= 2) {
         if (isPending(f, loadSeen())) enqueueAll([f]);
         return;
       }
-      prev = f.size;
+      prev = f.sig;
       await sleep(1500);
     }
   } catch {
@@ -189,25 +242,52 @@ function schedule(path: string) {
 
 /** Catch renders that happened while the app was closed (or the whole folder, in "all" mode). */
 async function catchUp(folder: string) {
-  const since = Number(localStorage.getItem(SINCE_KEY) ?? Date.now());
-  const files = (await listFolder(folder)).filter((f) => f.mtime > since);
+  someFailed = false;
+  const since = Number(localStorage.getItem(keyOf(SINCE)) ?? Date.now());
+  const files = (await listFolder(folder)).filter((f) => f.mtime > since && !dismissed.has(`${f.path}|${f.sig}`));
   // Anything touched in the last few seconds may still be rendering: let the watcher settle it.
   const settling = files.filter((f) => Date.now() - f.mtime < 15_000);
   settling.forEach((f) => schedule(f.path));
   enqueueAll(await notInPocket(files.filter((f) => !settling.includes(f))));
 }
 
-export async function startWatcher(): Promise<void> {
+export async function startWatcher(userId: string): Promise<void> {
+  if (!isDesktop) return;
+  owner = userId;
+  adoptOldSettings();
+  useWatcher.setState({ folder: localStorage.getItem(keyOf(FOLDER)), mode: modeNow(), error: null, uploadedCount: 0 });
+  installRecovery();
+  await watchFolder();
+}
+
+let recovering = false;
+/** Back online, or back at the computer (a drive plugged in?): pick up what didn't work before. */
+function installRecovery() {
+  if (recovering) return;
+  recovering = true;
+  const again = () => {
+    const { folder, active, error } = useWatcher.getState();
+    if (!owner || !folder) return;
+    if (!active && error) void watchFolder();
+    else if (active && someFailed) void catchUp(folder).catch(() => {});
+  };
+  window.addEventListener('online', again);
+  window.addEventListener('focus', again);
+}
+
+async function watchFolder(): Promise<void> {
   const folder = useWatcher.getState().folder;
-  if (!isDesktop || !folder) return;
-  stopWatcher();
+  if (!folder) return;
+  endWatch();
   try {
     const fs = await import('@tauri-apps/plugin-fs');
     unwatch = await fs.watch(
       folder,
       (event) => {
         const t = event.type;
-        if (typeof t === 'object' && ('create' in t || 'modify' in t)) event.paths.forEach(schedule);
+        // A Finder tag, or just opening an old bounce, changes a file's metadata: that's not a new export.
+        const touched = typeof t === 'object' && 'modify' in t && t.modify.kind === 'metadata';
+        if (typeof t === 'object' && ('create' in t || 'modify' in t) && !touched) event.paths.forEach(schedule);
       },
       { recursive: false, delayMs: 800 },
     );
@@ -218,7 +298,17 @@ export async function startWatcher(): Promise<void> {
   }
 }
 
+/** Signed out: nothing from this folder may go to the next account. */
 export function stopWatcher() {
+  endWatch();
+  owner = '';
+  inFlight.clear();
+  dismissed.clear();
+  someFailed = false;
+  useWatcher.setState({ folder: null, error: null });
+}
+
+function endWatch() {
   unwatch?.();
   unwatch = null;
   timers.forEach(clearTimeout);
@@ -238,7 +328,7 @@ export async function countExisting(): Promise<number> {
  * survives restarts: whatever didn't finish uploading is picked up on the next launch.
  */
 export async function setWatchMode(mode: WatchMode): Promise<void> {
-  localStorage.setItem(SINCE_KEY, mode === 'all' ? '0' : String(Date.now()));
+  localStorage.setItem(keyOf(SINCE), mode === 'all' ? '0' : String(Date.now()));
   useWatcher.setState({ mode });
   const folder = useWatcher.getState().folder;
   if (mode === 'all' && folder) {
@@ -270,18 +360,23 @@ export async function chooseWatchFolder(): Promise<void> {
   const { open } = await import('@tauri-apps/plugin-dialog');
   const dir = await open({ directory: true, multiple: false, title: 'Choose your export folder' });
   if (typeof dir !== 'string') return;
-  localStorage.setItem(FOLDER_KEY, dir);
+  localStorage.setItem(keyOf(FOLDER), dir);
   // Default: only renders from now on. askAboutExisting offers the back catalog.
-  localStorage.setItem(SINCE_KEY, String(Date.now()));
+  localStorage.setItem(keyOf(SINCE), String(Date.now()));
   useWatcher.setState({ folder: dir, mode: 'new', uploadedCount: 0 });
-  await startWatcher();
+  await watchFolder();
   await askAboutExisting();
 }
 
 export function clearWatchFolder() {
-  stopWatcher();
-  localStorage.removeItem(FOLDER_KEY);
+  endWatch();
+  localStorage.removeItem(keyOf(FOLDER));
   useWatcher.setState({ folder: null, error: null });
+}
+
+/** A file Pocket itself saved into the watched folder isn't a new export. */
+export async function markSaved(path: string) {
+  if (owner) markSeen([await statFile(path)]);
 }
 
 // ---------------------------------------------------------------- zoom (⌘+ / ⌘− / ⌘0)

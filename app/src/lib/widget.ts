@@ -31,6 +31,8 @@ export function startWidgetSync(): () => void {
   if (Platform.OS !== 'ios') return () => {};
   let timer: ReturnType<typeof setTimeout> | undefined;
   const push = () => {
+    // Until the to-dos are known, leave the last count up instead of writing 0.
+    if (!useTodos.getState().loaded) return;
     clearTimeout(timer);
     timer = setTimeout(() => setWidgetData(JSON.stringify(snapshot())), 600);
   };
@@ -38,7 +40,7 @@ export function startWidgetSync(): () => void {
     if (s.tracks !== prev.tracks) push();
   });
   const unsubTodos = useTodos.subscribe((s, prev) => {
-    if (s.items !== prev.items) push();
+    if (s.items !== prev.items || s.loaded !== prev.loaded) push();
   });
   // The count needs the to-do list, which otherwise only loads on the To-do tab.
   if (!useTodos.getState().loaded) void useTodos.getState().refresh();

@@ -19,6 +19,7 @@ main{width:100%;max-width:520px}
 .mono{display:grid;place-items:center;font-weight:650;font-size:40px}
 h1{font-size:26px;font-weight:650;letter-spacing:-.02em;line-height:1.15;word-break:break-word}
 .by{color:${colors.textDim};margin-top:4px}
+.now{font-weight:550;margin-top:10px;word-break:break-word}
 .player{display:flex;gap:14px;align-items:center;margin-top:28px}
 .play{all:unset;width:48px;height:48px;border-radius:50%;background:${colors.accent};color:${colors.accentText};display:grid;place-items:center;cursor:pointer;flex:none}
 .play svg{width:18px;height:18px}
@@ -104,13 +105,13 @@ ${p.wrong ? `<div class="err">That password isn't right.</div>` : ""}<button cla
 <div class="line"><input id="cb" maxlength="1000" placeholder="Comment at 0:00"><button class="send" id="cs" type="submit" disabled>Send</button></div>
 <div class="mine" id="mine"></div></form>`
 		: "";
-	const data = JSON.stringify({ tracks: share.tracks, token: p.token, key: p.key }).replace(/</g, "\\u003c");
+	const data = JSON.stringify({ art: multi ? share.tracks.map(art) : [], tracks: share.tracks, token: p.token, key: p.key }).replace(/</g, "\\u003c");
 
 	return page(
 		share.title,
 		`<main>
 <div class="brand">Pocket</div>
-<div class="hero" id="hero">${art(first)}<div><h1 id="ti">${esc(multi ? share.title : first.title)}</h1><div class="by">${esc(sub)}</div></div></div>
+<div class="hero" id="hero">${art(first)}<div><h1>${esc(multi ? share.title : first.title)}</h1><div class="by">${esc(sub)}</div>${multi ? `<div class="now" id="ti">${esc(first.title)}</div>` : ""}</div></div>
 <div class="player"><button class="play" id="pp" aria-label="Play">${PLAY}</button>
 <div class="wave"><canvas id="wf"></canvas><div class="under"><span id="tm">0:00</span><span>${
 			first.downloadUrl ? `<a id="dl" href="${esc(first.downloadUrl)}">Download</a> · ` : ""
@@ -125,7 +126,7 @@ const dur=()=>a.duration||(T[cur].durationMs||0)/1000;
 function sel(i,play){cur=i;a.src=T[i].streamUrl;du.textContent=fmt(dur());
 document.querySelectorAll(".row").forEach((r,j)=>r.classList.toggle("on",j===i));
 const dl=$("dl");if(dl&&T[i].downloadUrl)dl.href=T[i].downloadUrl;
-if(T.length>1)$("ti").textContent=T[i].title;
+if(T.length>1){$("ti").textContent=T[i].title;$("art").outerHTML=D.art[i]}
 if(play)a.play();draw();hint()}
 document.querySelectorAll(".row").forEach(r=>r.onclick=()=>sel(+r.dataset.i,true));
 pp.onclick=()=>a.paused?a.play():a.pause();

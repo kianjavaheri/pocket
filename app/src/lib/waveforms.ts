@@ -27,13 +27,13 @@ export async function backfillLibrary() {
         .tracks.map((t) => ({ trackId: t.id, v: t.currentVersion }))
         .find(({ v }) => {
           if (!v || tried.has(v.id) || (v.peaks && v.analyzed)) return false;
-          if (Platform.OS !== 'web') return !!files[v.id];
+          if (Platform.OS !== 'web') return !!files[v.id] || v.url.startsWith('file:');
           return isDesktop || !v.peaks;
         });
       if (!next?.v) break;
       const v = next.v;
       tried.add(v.id);
-      const a = await backfillAnalysis(Platform.OS === 'web' ? v.url : files[v.id]!, v.filename);
+      const a = await backfillAnalysis(Platform.OS === 'web' ? v.url : (files[v.id] ?? v.url), v.filename);
       const patch = a && patchFrom(v, a);
       if (patch && Object.keys(patch).length) await persistVersionPatch(next.trackId, v.id, patch);
     }

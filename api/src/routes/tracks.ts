@@ -1,10 +1,10 @@
 import type { Context } from "hono";
-import { AUDIO_EXTENSIONS, autoStatus, stripTitleTrailers, titleFromFilename, titleKey } from "../../../shared/types.ts";
+import { AUDIO_EXTENSIONS, autoStatus, stripAudioExt, titleFromFilename, titleKey } from "../../../shared/types.ts";
 import type { CompleteUploadResponse, CreateUploadResponse, UploadCheckResponse } from "../../../shared/types.ts";
 import { type AppEnv, createRouter, fail, newId, now, originOf } from "../context.ts";
 import { randomToken } from "../lib/crypto.ts";
 import { type TrackRow, type VersionRow, deleteObjects, loadLibrary, loadTracks, toVersion } from "../lib/library.ts";
-import { fileAsStem, makeOwnSong, mergeAsVersion, regroup, titleTempoKey } from "../lib/stems.ts";
+import { fileAsStem, makeOwnSong, mergeAsVersion, regroup, sameAudio, titleTempoKey } from "../lib/stems.ts";
 import { body, z } from "../lib/validate.ts";
 
 // R2 multipart: every part except the last must be the same size (min 5 MiB).
@@ -91,9 +91,7 @@ function analysisUpdate(DB: D1Database, versionId: string, a: NonNullable<Analys
 
 /** Old title normalization (before render words/dates were stripped); existing rows still use it. */
 function legacyTitleKey(title: string): string {
-	return title
-		.toLowerCase()
-		.replace(/\.[a-z0-9]{2,5}$/, "")
+	return stripAudioExt(title.toLowerCase())
 		.replace(/[\s_-]*\(\d+\)$/, "")
 		.replace(/[\s_-]+v(er(sion)?)?[\s_-]*\d+$/, "")
 		.replace(/[\s_-]+/g, " ")
@@ -129,7 +127,7 @@ uploads.post("/", async (c) => {
 			title: z.string().trim().min(1).max(200).optional(),
 			trackId: z.string().optional(),
 			forceNewTrack: z.boolean().optional(),
-			exportedAt: z.number().int().min(946_684_800_000).optional(),
+			exportedAt: z.number().int().optional(),
 		}),
 	);
 	const ext = input.filename.split(".").pop()?.toLowerCase() ?? "";
@@ -141,7 +139,8 @@ uploads.post("/", async (c) => {
 	const title = input.title ?? titleFromFilename(input.filename);
 	const key = titleKey(title);
 	// Back-catalog imports carry the render date; everything else is "now".
-	const t = Math.min(now(), input.exportedAt ?? Number.POSITIVE_INFINITY);
+	// (A date before 2000 is a file that lost its date, not an old render.)
+	const t = input.exportedAt && input.exportedAt >= 946_684_800_000 ? Math.min(now(), input.exportedAt) : now();
 
 	let track: TrackRow | null = null;
 	if (input.trackId) track = await ownedTrack(c, input.trackId);
@@ -149,12 +148,10 @@ uploads.post("/", async (c) => {
 		track = await DB.prepare("SELECT * FROM tracks WHERE user_id = ? AND parent_id IS NULL AND title_key IN (?, ?) ORDER BY updated_at DESC LIMIT 1")
 			.bind(userId, key, legacyTitleKey(title))
 			.first<TrackRow>();
-		// Move matched rows onto the current normalization and strip leftover version trailers ("julien_5" → "julien").
+		// Move matched rows onto the current normalization. The title itself is the owner's: never touched here.
 		if (track) {
-			const cleanTitle = stripTitleTrailers(track.title);
-			if (track.title_key !== key || cleanTitle !== track.title) {
-				await DB.prepare("UPDATE tracks SET title = ?, title_key = ? WHERE id = ?").bind(cleanTitle, key, track.id).run();
-				track.title = cleanTitle;
+			if (track.title_key !== key) {
+				await DB.prepare("UPDATE tracks SET title_key = ? WHERE id = ?").bind(key, track.id).run();
 				track.title_key = key;
 			}
 		} else {
@@ -169,7 +166,8 @@ uploads.post("/", async (c) => {
 			if (hit) track = await DB.prepare("SELECT * FROM tracks WHERE id = ?").bind(hit.track_id).first<TrackRow>();
 		}
 	}
-	const isNewTrack = !track;
+	// (One left behind by an upload that never finished has nothing in it yet.)
+	const isNewTrack = !track?.current_version_id;
 	if (!track) {
 		track = { id: newId(), user_id: userId, title, title_key: key, current_version_id: null, cover_key: null, notes: "", status: "idea", status_auto: 1, parent_id: null, suggested_parent_id: null, stem_lock: input.forceNewTrack ? 1 : 0, created_at: t, updated_at: t };
 		// "Upload as a new track" means the owner knows it's its own song: never file it as a stem.
@@ -178,7 +176,8 @@ uploads.post("/", async (c) => {
 			.run();
 	}
 
-	const max = await DB.prepare("SELECT COALESCE(MAX(version_number), 0) AS n FROM track_versions WHERE track_id = ?")
+	// A guess: the real number is given when the upload finishes, so ones that never do leave no gap.
+	const max = await DB.prepare("SELECT COALESCE(MAX(version_number), 0) AS n FROM track_versions WHERE track_id = ? AND status = 'ready'")
 		.bind(track.id)
 		.first<{ n: number }>();
 	const versionId = newId();
@@ -210,12 +209,16 @@ uploads.post("/", async (c) => {
 });
 
 uploads.post("/check", async (c) => {
-	const input = await body(c, z.object({ files: z.array(z.object({ filename: z.string().max(255), sizeBytes: z.number().int() })).max(5000) }));
-	const rows = await c.env.DB.prepare("SELECT filename, size_bytes FROM track_versions WHERE user_id = ? AND status = 'ready'")
+	const input = await body(c, z.object({ files: z.array(z.object({ filename: z.string().max(255), sizeBytes: z.number().int(), modifiedAt: z.number().optional() })).max(5000) }));
+	const rows = await c.env.DB.prepare("SELECT filename, size_bytes, MAX(created_at) AS latest FROM track_versions WHERE user_id = ? AND status = 'ready' GROUP BY size_bytes, LOWER(filename)")
 		.bind(c.get("userId"))
-		.all<{ filename: string; size_bytes: number }>();
-	const have = new Set(rows.results.map((r) => `${r.size_bytes}:${r.filename.toLowerCase()}`));
-	const existing = input.files.flatMap((f, i) => (have.has(`${f.sizeBytes}:${f.filename.toLowerCase()}`) ? [i] : []));
+		.all<{ filename: string; size_bytes: number; latest: number }>();
+	const have = new Map(rows.results.map((r) => [`${r.size_bytes}:${r.filename.toLowerCase()}`, r.latest]));
+	// A re-render at the same length is the same size to the byte. One made after the newest version here is a new mix.
+	const existing = input.files.flatMap((f, i) => {
+		const latest = have.get(`${f.sizeBytes}:${f.filename.toLowerCase()}`);
+		return latest !== undefined && (!f.modifiedAt || latest >= f.modifiedAt - 2000) ? [i] : [];
+	});
 	return c.json({ existing } satisfies UploadCheckResponse);
 });
 
@@ -233,6 +236,8 @@ uploads.put("/:versionId/parts/:partNumber", async (c) => {
 
 uploads.post("/:versionId/complete", async (c) => {
 	const v = await ownedVersion(c, c.req.param("versionId"));
+	// Finished already, and the answer got lost on the way: say it again.
+	if (v.status === "ready") return c.json({ ...(await trackJson(c, v.track_id)), uploadedVersionNumber: v.version_number } satisfies CompleteUploadResponse);
 	if (v.status !== "uploading" || !v.r2_upload_id) fail(409, "not_uploading", "This upload is already finished.");
 	const input = await body(
 		c,
@@ -262,21 +267,26 @@ uploads.post("/:versionId/complete", async (c) => {
 	const slot = newer?.n ?? null;
 
 	// Re-rendering without changing anything (common with an export-folder watcher) shouldn't pile
-	// up identical versions. Only drop it when size, waveform and loudness all match exactly. New
+	// up identical versions. Size and waveform find the likely ones; only the same bytes count. New
 	// renders are compared with the current version (re-exporting an old mix makes it current
 	// again); back-dated imports with every version, so a back catalog doesn't re-add renders.
-	const lufs = input.analysis?.lufs;
-	const same =
-		peaksJson && lufs != null
-			? await DB.prepare(
-					`SELECT v.* FROM track_versions v JOIN tracks t ON t.id = v.track_id
-					 WHERE v.track_id = ?1 AND v.id != ?2 AND v.status = 'ready' AND (?3 OR v.id = t.current_version_id)
-					   AND v.size_bytes = ?4 AND v.peaks = ?5 AND v.lufs IS NOT NULL AND ABS(v.lufs - ?6) < 0.005
-					 ORDER BY v.version_number DESC LIMIT 1`,
-				)
-					.bind(v.track_id, v.id, slot != null ? 1 : 0, size, peaksJson, lufs)
-					.first<VersionRow>()
-			: null;
+	const alike = peaksJson
+		? await DB.prepare(
+				`SELECT v.* FROM track_versions v JOIN tracks t ON t.id = v.track_id
+				 WHERE v.track_id = ?1 AND v.id != ?2 AND v.status = 'ready' AND (?3 OR v.id = t.current_version_id)
+				   AND v.size_bytes = ?4 AND v.peaks = ?5
+				 ORDER BY v.version_number DESC`,
+			)
+				.bind(v.track_id, v.id, slot != null ? 1 : 0, size, peaksJson)
+				.all<VersionRow>()
+		: null;
+	let same: VersionRow | null = null;
+	for (const x of alike?.results ?? []) {
+		if (await sameAudio(c.env.BUCKET, v.r2_key, x.r2_key)) {
+			same = x;
+			break;
+		}
+	}
 	if (same) {
 		// The name may still add something: "flies 156BPM C#m.wav" re-saved from the same render.
 		await DB.batch([...titleTempoKey(DB, { ...same, filename: v.filename }), DB.prepare("DELETE FROM track_versions WHERE id = ?").bind(v.id)]);
@@ -299,6 +309,11 @@ uploads.post("/:versionId/complete", async (c) => {
 		),
 	];
 	if (slot == null) {
+		stmts.push(
+			DB.prepare(
+				"UPDATE track_versions SET version_number = 1 + (SELECT COALESCE(MAX(o.version_number), 0) FROM track_versions o WHERE o.track_id = ?1 AND o.id != ?2 AND o.status = 'ready') WHERE id = ?2",
+			).bind(v.track_id, v.id),
+		);
 		// created_at is when the upload started, or the render date for back-catalog imports.
 		stmts.push(DB.prepare("UPDATE tracks SET current_version_id = ?, updated_at = MAX(updated_at, ?) WHERE id = ?").bind(v.id, v.created_at, v.track_id));
 		// Tempo/key typed in on the previous version carry over (a new mix rarely changes either).
@@ -317,10 +332,16 @@ uploads.post("/:versionId/complete", async (c) => {
 	await refreshStatus(DB, v.track_id, slot == null);
 	// A new song may be a stem of an existing one (or existing tracks may be stems of it).
 	const parent = await DB.prepare("SELECT parent_id FROM tracks WHERE id = ?").bind(v.track_id).first<{ parent_id: string | null }>();
-	if (parent && !parent.parent_id) await regroup(c.env, c.get("userId"), { mergeDuplicates: false, waitUntil: (p) => c.executionCtx.waitUntil(p) });
+	const tidy = parent && !parent.parent_id ? await regroup(c.env, c.get("userId"), { mergeDuplicates: false, waitUntil: (p) => c.executionCtx.waitUntil(p) }) : null;
 	// Filing as a stem can fold this track into an existing stem; answer with wherever the version ended up.
-	const home = await DB.prepare("SELECT track_id FROM track_versions WHERE id = ?").bind(v.id).first<{ track_id: string }>();
-	return c.json((await trackJson(c, home?.track_id ?? v.track_id)) satisfies CompleteUploadResponse);
+	// If that stem already had this exact audio, the new copy is gone and the old one stands for it.
+	const kept = tidy?.replaced.get(v.id);
+	const home = await DB.prepare("SELECT track_id, version_number FROM track_versions WHERE id = ?").bind(kept ?? v.id).first<{ track_id: string; version_number: number }>();
+	return c.json({
+		...(await trackJson(c, home?.track_id ?? v.track_id)),
+		uploadedVersionNumber: home?.version_number,
+		...(kept ? { duplicateOfVersion: home?.version_number } : {}),
+	} satisfies CompleteUploadResponse);
 });
 
 uploads.delete("/:versionId", async (c) => {

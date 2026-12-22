@@ -3,6 +3,7 @@ import { router } from 'expo-router';
 import {
   CloudOff,
   CloudDownload,
+  CloudUpload,
   ImageIcon,
   ArrowUpRight,
   FolderInput,
@@ -20,11 +21,13 @@ import {
   FileDown,
   Plus,
 } from 'lucide-react-native';
-import { Platform, ScrollView, View } from 'react-native';
+import { Platform, View } from 'react-native';
 
 import { api, ApiError } from '@/lib/api';
+import { isLocalId } from '@/lib/localLibrary';
 import { pickAudio } from '@/lib/pick';
 import { saveSongFiles } from '@/lib/saveFile';
+import { thisDevice } from '@/lib/uploadTo';
 import { useDownloads } from '@/stores/downloads';
 import { findTrack, trackById, useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
@@ -32,9 +35,11 @@ import { type SheetAction, ui, useUi } from '@/stores/ui';
 import { useUploads } from '@/stores/uploads';
 import { colors, tints } from '@/theme';
 import { Text, Touchable } from './primitives';
+import { SheetScroll } from './SheetScroll';
 import { openShareSheet } from './ShareSheet';
 import { openSongInfo } from './SongInfo';
 import { openAddToCollection } from './collections';
+import { moveToCloud, offerMoveToCloud } from './localSongs';
 import { makeOwnSong, openMoveToSong, openTrack } from './stems';
 import { closeTrackSheetIfOpen } from './TrackSheet';
 
@@ -46,7 +51,9 @@ const report = (e: unknown) => ui.toast(e instanceof ApiError ? e.message : 'Som
 
 /** The share sheet: link, copy/share, and its options (downloads, comments, password, expiry). */
 export function shareLink(id: string, title: string) {
-  openShareSheet(id, title);
+  const track = trackById(id);
+  if (track && isLocalId(id)) void offerMoveToCloud(track, 'Share this song?');
+  else openShareSheet(id, title);
 }
 
 export function openTrackActions(track: Track, opts: { withPlay?: boolean; extra?: SheetAction[] } = {}) {
@@ -58,7 +65,9 @@ export function openTrackActions(track: Track, opts: { withPlay?: boolean; extra
     actions.push({ label: 'Play', icon: <Play {...ic} />, onPress: () => void usePlayer.getState().playTracks([track.id]) });
   }
   if (opts.extra) actions.push(...opts.extra);
-  if (dl.supported) {
+  if (isLocalId(track.id)) {
+    actions.push({ label: 'Upload to the cloud', icon: <CloudUpload {...ic} />, onPress: () => moveToCloud(track) });
+  } else if (dl.supported) {
     const vid = track.currentVersion?.id;
     const downloaded = vid ? !!dl.files[vid] : false;
     const downloading = vid ? dl.progress[vid] !== undefined || (mode === 'offline' && !dl.failed[vid]) : false;
@@ -111,6 +120,12 @@ export async function saveFiles(tracks: Track[]) {
   }
 }
 
+/** " and its 3 stems" for a delete message: a song takes its stems with it. */
+export function withStems(ids: string[]) {
+  const n = useLibrary.getState().stems.filter((s) => s.parentId && ids.includes(s.parentId) && !ids.includes(s.id)).length;
+  return n ? ` and ${ids.length === 1 ? 'its' : 'their'} ${n === 1 ? 'stem' : `${n} stems`}` : '';
+}
+
 export async function uploadNewVersion(track: Track) {
   const sources = await pickAudio(false);
   if (!sources.length) return;
@@ -137,7 +152,9 @@ export async function renameTrack(track: Track) {
 async function deleteTrack(track: Track) {
   const ok = await ui.confirm({
     title: `Delete “${track.title}”?`,
-    message: `This removes ${track.versionCount > 1 ? `all ${track.versionCount} versions` : 'the file'} from every device. This can't be undone.`,
+    message: isLocalId(track.id)
+      ? `It's only on ${thisDevice}, so this removes the only copy${withStems([track.id])}. This can't be undone.`
+      : `This removes ${track.versionCount > 1 ? `all ${track.versionCount} versions` : 'the file'}${withStems([track.id])} from every device. This can't be undone.`,
     confirmLabel: 'Delete',
     destructive: true,
   });
@@ -193,7 +210,7 @@ function TagPicker({ trackId }: { trackId: string }) {
     }
   };
   return (
-    <ScrollView style={{ maxHeight: 420 }}>
+    <SheetScroll max={420}>
       <Row label="New tag" icon={<Plus {...ic} />} onPress={create} />
       {tags.map((t) => (
         <Row
@@ -204,7 +221,7 @@ function TagPicker({ trackId }: { trackId: string }) {
           onPress={() => toggle(t.id)}
         />
       ))}
-    </ScrollView>
+    </SheetScroll>
   );
 }
 
@@ -218,7 +235,10 @@ function TagEditor({ tagId }: { tagId: string }) {
   if (!tag) return null;
   const setColor = (color: string) => {
     useLibrary.getState().upsertTag({ ...tag, color });
-    api.updateTag(tag.id, { color }).then(useLibrary.getState().upsertTag, report);
+    api.updateTag(tag.id, { color }).then(useLibrary.getState().upsertTag, (e) => {
+      useLibrary.getState().upsertTag(tag);
+      report(e);
+    });
   };
   return (
     <View>

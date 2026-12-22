@@ -10,7 +10,7 @@ import type { EngineLoop, EngineSource } from '@/lib/engine.types';
 import { markPlayed } from '@/lib/history';
 import { patchFrom } from '@/lib/measure';
 import { kv } from '@/lib/storage';
-import { useDownloads } from './downloads';
+import { setInUse, useDownloads } from './downloads';
 import { findTrack, trackById, useLibrary } from './library';
 import { ui } from './ui';
 
@@ -18,6 +18,8 @@ export interface QueueItem {
   trackId: string;
   /** Specific version to play (e.g. comparing an older mix); defaults to the current version. */
   version: TrackVersion;
+  /** Picked by hand (an older mix): stays on it. Otherwise the song's newest version plays when its turn comes. */
+  pinned?: boolean;
 }
 
 export type RepeatMode = 'off' | 'one' | 'all';
@@ -63,6 +65,8 @@ interface PlayerState {
   setLoop(loop: Loop | null, keepPlayhead?: boolean): void;
   /** Keep playback and the queue intact when `oldTrackId` is merged as a version of `merged`. */
   replaceTrack(oldTrackId: string, merged: Track): void;
+  /** Take songs that no longer exist out of the queue (never the one playing). */
+  dropMissing(): void;
 }
 
 export interface Loop {
@@ -181,20 +185,35 @@ export const usePlayer = create<PlayerState>((set, get) => {
     // A loop belongs to one track; starting something else drops it.
     if (get().loop && !queue.some((q) => q.trackId === get().loop?.trackId)) set({ loop: null });
     set({ queue, index, position: atSeconds, duration: (queue[index].version.durationMs ?? 0) / 1000, playing: false, buffering: true });
+    // Next works from here right away, even if this one is slow to load or fails.
+    set({ upNext: pickNext() });
+    const seeksBefore = seeks;
 
     try {
-      await useLibrary.getState().ensureFresh(); // make sure stream URLs haven't expired
+      // Make sure the stream URL hasn't expired. Not needed for a file that's already on this device.
+      const { version } = queue[index];
+      if (/^https?:/.test(version.url) && !engine.localFile(version.id)) await useLibrary.getState().ensureFresh();
       if (my !== token) return;
       // Re-resolve versions after a possible refresh (signed URLs rotate).
       const fresh = queue.map((q) => {
         const t = trackById(q.trackId);
-        return t?.currentVersion?.id === q.version.id ? { ...q, version: t.currentVersion } : q;
+        if (!t?.currentVersion || (q.pinned && t.currentVersion.id !== q.version.id)) return q;
+        return { ...q, version: t.currentVersion };
       });
       const item = fresh[index]!;
       set({ queue: fresh });
-      const duration = await engine.load(sourceOf(item.version), atSeconds, loopFor(item));
+      setInUse(item.version.id);
+      const loopAsked = loopFor(item);
+      const duration = await engine.load(sourceOf(item.version), atSeconds, loopAsked);
       if (my !== token) return;
       loaded = true;
+      // This version ends before the loop starts: there's nothing to loop.
+      const l = get().loop;
+      if (l && l.trackId === item.trackId && l.start >= duration - 0.25) set({ loop: null });
+      // Catch up with a loop or a seek made while it was loading.
+      const loopNow = loopFor(item);
+      if (loopNow?.start !== loopAsked?.start || loopNow?.end !== loopAsked?.end) engine.setLoop(loopNow);
+      if (seeks !== seeksBefore) engine.seek(get().position);
       engine.play();
       set({ duration, playing: true, buffering: false });
       startPolling();
@@ -202,6 +221,17 @@ export const usePlayer = create<PlayerState>((set, get) => {
       onItemStarted(item, duration);
     } catch (e) {
       if (my !== token) return;
+      // Offline with the newest mix not downloaded yet: play the one before it, if it's on this device.
+      const item = get().queue[index]!;
+      const older = useDownloads.getState().olderCopy(item.trackId);
+      if (older && !item.pinned && older.id !== item.version.id) {
+        ui.toast(`v${item.version.versionNumber} isn't on this device yet. Playing v${older.versionNumber}.`);
+        return void load(
+          get().queue.map((q, i) => (i === index ? { ...q, version: older, pinned: true } : q)),
+          index,
+          atSeconds,
+        );
+      }
       set({ buffering: false, playing: false });
       ui.toast((e as Error).message || "Couldn't play this track.");
     }
@@ -227,7 +257,8 @@ export const usePlayer = create<PlayerState>((set, get) => {
     if (repeat === 'one') return replayCurrent();
     // Play through collection/library.
     const nextUnseen = pickNext(false);
-    if (nextUnseen != null) return goTo(nextUnseen);
+    // The one already lined up (and preloaded), not a fresh random pick.
+    if (nextUnseen != null) return goTo(get().upNext ?? nextUnseen);
     if (repeat === 'all') {
       if (queue.length === 1) return replayCurrent();
       if (shuffle) {
@@ -248,6 +279,8 @@ export const usePlayer = create<PlayerState>((set, get) => {
   });
   engine.onRemote(({ command, position }) => {
     const p = get();
+    // Still loading: it will play by itself. Toggling here would cancel it.
+    if (p.buffering && (command === 'play' || command === 'toggle')) return;
     if (command === 'play' && !p.playing) p.toggle();
     else if (command === 'pause' && p.playing) p.toggle();
     else if (command === 'toggle') p.toggle();
@@ -286,7 +319,18 @@ export const usePlayer = create<PlayerState>((set, get) => {
     },
 
     async playVersion(trackId, version, atSeconds) {
-      await load([{ trackId, version }], 0, atSeconds, true);
+      const pinned = trackById(trackId)?.currentVersion?.id !== version.id;
+      const { queue, index } = get();
+      // Comparing versions of the song that's on: swap it in place, the rest of the queue stays.
+      if (queue[index]?.trackId === trackId) {
+        await load(
+          queue.map((q, i) => (i === index ? { trackId, version, pinned } : q)),
+          index,
+          atSeconds,
+        );
+        return;
+      }
+      await load([{ trackId, version, pinned }], 0, atSeconds, true);
     },
 
     toggleShuffle() {
@@ -327,7 +371,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
         set({ buffering: false });
         return;
       }
-      if (!loaded) return goTo(get().index);
+      if (!loaded) return void load(get().queue, get().index, get().position);
       engine.unlock();
       if (get().playing) {
         engine.pause();
@@ -339,7 +383,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       if (ended) {
         ended = false;
         played = [];
-        const first = get().shuffle ? Math.floor(Math.random() * get().queue.length) : 0;
+        const first = get().stayOnTrack ? get().index : get().shuffle ? Math.floor(Math.random() * get().queue.length) : 0;
         if (get().index !== first) return goTo(first);
         engine.seek(0);
       }
@@ -375,6 +419,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       stopPolling();
       engine.stop();
       played = [];
+      setInUse(null);
       set({ queue: [], index: 0, upNext: null, playing: false, buffering: false, position: 0, duration: 0 });
     },
     setVolume(v) {
@@ -415,6 +460,15 @@ export const usePlayer = create<PlayerState>((set, get) => {
       engine.setVolume(muted ? 0 : get().volume);
       void kv.set(VOLUME_KEY, { volume: get().volume, muted });
     },
+    dropMissing() {
+      const { queue, index } = get();
+      const kept = queue.map((_, i) => i).filter((i) => i === index || trackById(queue[i]!.trackId));
+      if (kept.length === queue.length) return;
+      const to = new Map(kept.map((old, i) => [old, i]));
+      played = played.map((i) => to.get(i)).filter((i): i is number => i !== undefined);
+      set({ queue: kept.map((i) => queue[i]!), index: to.get(index)! });
+      armNext();
+    },
     replaceTrack(oldTrackId, merged) {
       const { queue, index, loop } = get();
       const hasTrack = queue.some((q) => q.trackId === oldTrackId);
@@ -439,7 +493,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
         }
         const version = isOld && merged.currentVersion?.id === q.version.id ? merged.currentVersion : q.version;
         indexMap.set(i, nextQueue.length);
-        nextQueue.push(isOld ? { trackId: merged.id, version } : q);
+        nextQueue.push(isOld ? { trackId: merged.id, version, pinned: merged.currentVersion?.id !== version.id } : q);
       });
       const nextIndex = indexMap.get(index) ?? 0;
       played = played.map((i) => indexMap.get(i)).filter((i): i is number => i !== undefined);
@@ -552,7 +606,14 @@ void kv.get<{ volume: number; muted: boolean }>(VOLUME_KEY).then((v) => {
 useLibrary.subscribe((s, prev) => {
   const p = usePlayer.getState();
   const item = p.queue[p.index];
-  if (!item || !loaded) return;
+  if (!item) return;
+  // Deleted here or on another device: stop it if it's on, and drop it from what's coming up.
+  if (s.tracks !== prev.tracks || s.stems !== prev.stems) {
+    const gone = (id: string) => !findTrack(s, id) && !!findTrack(prev, id);
+    if (gone(item.trackId)) return p.stop();
+    if (p.queue.some((q) => gone(q.trackId))) p.dropMissing();
+  }
+  if (!loaded) return;
   const now = findTrack(s, item.trackId);
   const before = findTrack(prev, item.trackId);
   if (!now || (now.title === before?.title && now.artist === before?.artist && now.album === before?.album && now.coverUrl === before?.coverUrl)) return;

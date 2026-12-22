@@ -12,6 +12,7 @@ import { type SheetAction, ui, useUi } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
 import { Cover } from './Cover';
 import { Field, Text, Touchable } from './primitives';
+import { SheetScroll } from './SheetScroll';
 import { openShareSheet } from './ShareSheet';
 import { statusLabel, tempoKeyText } from './trackBits';
 
@@ -48,22 +49,24 @@ export async function createCollection(trackIds: string[] = [], open = true): Pr
   }
 }
 
-async function save(c: Collection, patch: { name?: string; trackIds?: string[] }) {
+/** False when the server said no (already undone and reported). */
+async function save(c: Collection, patch: { name?: string; trackIds?: string[] }): Promise<boolean> {
   // Optimistic: lists and counts update at once.
   useLibrary.getState().upsertCollection({ ...c, ...patch, updatedAt: Date.now() });
   try {
     useLibrary.getState().upsertCollection(await api.updateCollection(c.id, patch));
+    return true;
   } catch (e) {
     useLibrary.getState().upsertCollection(c);
     report(e);
+    return false;
   }
 }
 
 export async function addToCollection(c: Collection, trackIds: string[]) {
   const fresh = trackIds.filter((id) => !c.trackIds.includes(id));
   if (!fresh.length) return ui.toast(`Already in ${c.name}`);
-  await save(c, { trackIds: [...c.trackIds, ...fresh] });
-  ui.toast(`Added to ${c.name}`);
+  if (await save(c, { trackIds: [...c.trackIds, ...fresh] })) ui.toast(`Added to ${c.name}`);
 }
 
 export const removeFromCollection = (c: Collection, trackId: string) => save(c, { trackIds: c.trackIds.filter((id) => id !== trackId) });
@@ -185,8 +188,7 @@ function AddSongs({ collectionId }: { collectionId: string }) {
   const toggle = (id: string) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
   const open = list.filter((t) => !c.trackIds.includes(t.id));
   const allPicked = open.length > 0 && open.every((t) => picked.includes(t.id));
-  const pickAll = () =>
-    setPicked((p) => (allPicked ? p.filter((id) => !open.some((t) => t.id === id)) : [...new Set([...p, ...open.map((t) => t.id)])]));
+  const pickAll = () => setPicked((p) => (allPicked ? p.filter((id) => !open.some((t) => t.id === id)) : [...new Set([...p, ...open.map((t) => t.id)])]));
   const size = web ? 13 : 15;
   const filters = (
     <>
@@ -197,6 +199,56 @@ function AddSongs({ collectionId }: { collectionId: string }) {
       {tags.map((t) => (
         <FilterChip key={t.id} label={t.name} dot={t.color} on={tag === t.id} onPress={() => setTag(tag === t.id ? null : t.id)} />
       ))}
+    </>
+  );
+  const rows = (
+    <>
+      {list.slice(0, 500).map((t) => {
+        const already = c.trackIds.includes(t.id);
+        const isPicked = !already && picked.includes(t.id);
+        const meta = [statusLabel(t.status), tempoKeyText(t.currentVersion)].filter(Boolean).join(' · ');
+        const markSize = web ? 16 : 20;
+        return (
+          <Touchable
+            key={t.id}
+            disabled={already}
+            onPress={() => toggle(t.id)}
+            accessibilityState={{ checked: already || isPicked, disabled: already }}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: web ? 5 : 7, opacity: already ? 0.45 : 1 }}>
+            <Cover title={t.title} url={t.coverUrl} size={web ? 30 : 34} radius={5} />
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text numberOfLines={1} style={{ fontFamily: fonts.medium, fontSize: size, color: colors.text }}>
+                {t.title}
+              </Text>
+              <Text numberOfLines={1} style={{ fontSize: web ? 11 : 12, color: colors.textFaint, marginTop: 1 }}>
+                {already ? `Already in ${c.name}` : meta}
+              </Text>
+            </View>
+            {already ? (
+              <Check size={web ? 15 : 19} color={colors.textDim} strokeWidth={2.2} />
+            ) : isPicked ? (
+              <View
+                style={{
+                  width: markSize,
+                  height: markSize,
+                  borderRadius: markSize / 2,
+                  backgroundColor: colors.accent,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}>
+                <Check size={web ? 11 : 13} color={colors.accentText} strokeWidth={3} />
+              </View>
+            ) : (
+              <Circle size={markSize} color={colors.textFaint} strokeWidth={1.6} />
+            )}
+          </Touchable>
+        );
+      })}
+      {!list.length ? (
+        <Text variant="caption" style={{ paddingVertical: 12 }}>
+          No songs match.
+        </Text>
+      ) : null}
     </>
   );
   return (
@@ -227,61 +279,29 @@ function AddSongs({ collectionId }: { collectionId: string }) {
           </Touchable>
         ) : null}
       </View>
-      <ScrollView
-        style={web ? { flex: 1, minHeight: 120, marginRight: -6 } : { maxHeight: 400 }}
+      {web ? (
         // Room for the scrollbar so it doesn't sit on the checkmarks.
-        contentContainerStyle={web ? { paddingRight: 16 } : undefined}
-        keyboardShouldPersistTaps="handled">
-        {list.slice(0, 500).map((t) => {
-          const already = c.trackIds.includes(t.id);
-          const isPicked = !already && picked.includes(t.id);
-          const meta = [statusLabel(t.status), tempoKeyText(t.currentVersion)].filter(Boolean).join(' · ');
-          const markSize = web ? 16 : 20;
-          return (
-            <Touchable
-              key={t.id}
-              disabled={already}
-              onPress={() => toggle(t.id)}
-              accessibilityState={{ checked: already || isPicked, disabled: already }}
-              style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: web ? 5 : 7, opacity: already ? 0.45 : 1 }}>
-              <Cover title={t.title} url={t.coverUrl} size={web ? 30 : 34} radius={5} />
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <Text numberOfLines={1} style={{ fontFamily: fonts.medium, fontSize: size, color: colors.text }}>
-                  {t.title}
-                </Text>
-                <Text numberOfLines={1} style={{ fontSize: web ? 11 : 12, color: colors.textFaint, marginTop: 1 }}>
-                  {already ? `Already in ${c.name}` : meta}
-                </Text>
-              </View>
-              {already ? (
-                <Check size={web ? 15 : 19} color={colors.textDim} strokeWidth={2.2} />
-              ) : isPicked ? (
-                <View
-                  style={{
-                    width: markSize,
-                    height: markSize,
-                    borderRadius: markSize / 2,
-                    backgroundColor: colors.accent,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}>
-                  <Check size={web ? 11 : 13} color={colors.accentText} strokeWidth={3} />
-                </View>
-              ) : (
-                <Circle size={markSize} color={colors.textFaint} strokeWidth={1.6} />
-              )}
-            </Touchable>
-          );
-        })}
-        {!list.length ? <Text variant="caption" style={{ paddingVertical: 12 }}>No songs match.</Text> : null}
-      </ScrollView>
+        <ScrollView style={{ flex: 1, minHeight: 120, marginRight: -6 }} contentContainerStyle={{ paddingRight: 16 }} keyboardShouldPersistTaps="handled">
+          {rows}
+        </ScrollView>
+      ) : (
+        <SheetScroll max={400} reserve={190}>
+          {rows}
+        </SheetScroll>
+      )}
       <Touchable
         disabled={!picked.length}
         onPress={() => {
           ui.dismiss();
           void addToCollection(c, picked);
         }}
-        style={{ height: web ? 34 : 44, borderRadius: web ? 8 : 22, alignItems: 'center', justifyContent: 'center', backgroundColor: picked.length ? colors.accent : colors.surfaceHigh }}>
+        style={{
+          height: web ? 34 : 44,
+          borderRadius: web ? 8 : 22,
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: picked.length ? colors.accent : colors.surfaceHigh,
+        }}>
         <Text style={{ fontFamily: fonts.semibold, fontSize: size, color: picked.length ? colors.accentText : colors.textDim }}>
           {picked.length ? `Add ${songCount(picked.length)}` : 'Choose songs'}
         </Text>

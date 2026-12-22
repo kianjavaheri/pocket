@@ -193,12 +193,39 @@ const goQuiet = (path: string) => {
   go(path);
 };
 
+/** The browser's own Back or Forward just moved the page. */
+let popped = false;
+if (typeof window !== 'undefined') window.addEventListener('popstate', () => (popped = true));
+
+/** Move the active tab one step through its own history (the page itself is up to the caller). */
+function step(dir: 'back' | 'forward'): string | null {
+  const { tabs, active } = useTabs.getState();
+  const tab = tabs.find((t) => t.id === active);
+  const to = tab?.[dir].at(-1);
+  if (!tab || !to) return null;
+  const other = dir === 'back' ? 'forward' : 'back';
+  const moved = { ...tab, path: to, [dir]: tab[dir].slice(0, -1), [other]: [...tab[other], tab.path].slice(-BACK_LIMIT) };
+  useTabs.setState({ tabs: tabs.map((t) => (t.id === active ? moved : t)) });
+  return to;
+}
+
 /** Called whenever the route changes, so the active tab mirrors what's on screen. */
 export function syncTabsToPath(path: string) {
+  const wasPopped = popped;
+  popped = false;
   if (!isTabPath(path)) return; // settings etc. leave tabs alone
   const { tabs, active } = useTabs.getState();
   const wasQuiet = quiet === path;
   quiet = null;
+  if (wasPopped && !wasQuiet) {
+    // Browser Back lands on this tab's last page, or on the tab you were in before it.
+    const tab = tabs.find((t) => t.id === active);
+    if (tab?.path === path) return;
+    if (tab?.back.at(-1) === path) return void step('back');
+    if (tab?.forward.at(-1) === path) return void step('forward');
+    const other = tabs.find((t) => t.path === path);
+    if (other) return useTabs.setState({ active: other.id });
+  }
   const trackId = trackIdOf(path);
   if (trackId && !wasQuiet) {
     const existing = tabs.find((t) => t.path === path);
@@ -234,34 +261,14 @@ export function activateTab(id: string) {
 
 /** Back within the active tab. */
 export function tabBack() {
-  const { tabs, active } = useTabs.getState();
-  const tab = tabs.find((t) => t.id === active);
-  const prev = tab?.back.at(-1);
-  if (!tab || !prev) return;
-  useTabs.setState({
-    tabs: tabs.map((t) =>
-      t.id === active
-        ? { ...t, path: prev, back: t.back.slice(0, -1), forward: [...t.forward, t.path].slice(-BACK_LIMIT) }
-        : t,
-    ),
-  });
-  goQuiet(prev);
+  const prev = step('back');
+  if (prev) goQuiet(prev);
 }
 
 /** Forward within the active tab. */
 export function tabForward() {
-  const { tabs, active } = useTabs.getState();
-  const tab = tabs.find((t) => t.id === active);
-  const next = tab?.forward.at(-1);
-  if (!tab || !next) return;
-  useTabs.setState({
-    tabs: tabs.map((t) =>
-      t.id === active
-        ? { ...t, path: next, forward: t.forward.slice(0, -1), back: [...t.back, t.path].slice(-BACK_LIMIT) }
-        : t,
-    ),
-  });
-  goQuiet(next);
+  const next = step('forward');
+  if (next) goQuiet(next);
 }
 
 /** Open a path in a new tab at the right end of the strip (after any groups and tabs). */
@@ -342,7 +349,9 @@ export function closeTab(id: string, animate = true) {
     return;
   }
   const target = next.tabs[Math.min(i, next.tabs.length - 1)]!;
-  useTabs.setState({ ...next, closing: nextClosing, active: target.id, selected });
+  // Landing in a folded group opens it, so the tab you're on is always visible.
+  const nextGroups = groups.map((g) => (g.id === target.groupId && g.collapsed ? { ...g, collapsed: false } : g));
+  useTabs.setState({ ...next, groups: nextGroups, closing: nextClosing, active: target.id, selected });
   goQuiet(target.path);
 }
 
@@ -437,6 +446,7 @@ export function addTabsToGroup(tabIds: string[], groupId: string, beforeTabId: s
   const ids = new Set(tabIds);
   const moving = tabs.filter((t) => ids.has(t.id)).map((t) => ({ ...t, groupId }));
   if (!moving.length) return;
+  if (beforeTabId && ids.has(beforeTabId)) return; // dropped back on itself: it's already there
   const rest = tabs.filter((t) => !ids.has(t.id));
   let at: number;
   if (beforeTabId) {

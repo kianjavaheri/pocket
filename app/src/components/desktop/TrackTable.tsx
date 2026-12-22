@@ -11,6 +11,7 @@ import { openTrackActions } from '@/components/actions';
 import { bulkDelete, bulkPlay, openBulkMenu, openBulkStatus, openBulkTags } from '@/components/bulk';
 import { openAddToCollection } from '@/components/collections';
 import { Cover } from '@/components/Cover';
+import { DownloadBadge } from '@/components/DownloadControl';
 import { Field, IconButton, Text } from '@/components/primitives';
 import { ShuffleButton } from '@/components/ShuffleButton';
 import { stemCountLabel } from '@/components/stems';
@@ -32,7 +33,12 @@ type ListSort = Sort | 'manual';
 
 /** Sort for the library-style lists, remembered across pages; ⌘F asks the visible list to focus search. */
 const useTableUi = create<{ sort: Sort; focusNonce: number }>(() => ({ sort: 'recent', focusNonce: 0 }));
-export const focusListSearch = () => useTableUi.setState((s) => ({ focusNonce: s.focusNonce + 1 }));
+/** When search was last asked for and no list has answered yet. */
+let searchAsked = 0;
+export const focusListSearch = () => {
+  searchAsked = Date.now();
+  useTableUi.setState((s) => ({ focusNonce: s.focusNonce + 1 }));
+};
 
 const ic = { size: 20, color: colors.text, strokeWidth: 1.6 };
 
@@ -87,11 +93,21 @@ export function TrackTable({ title, icon, subtitle, tracks, manual, rowActions, 
   const [anchor, setAnchor] = useState<string | null>(null);
 
   const openSearch = () => {
+    searchAsked = 0;
     setSearchOpen(true);
+    searchRef.current?.focus(); // now, so letters typed right after ⌘F land in it
     setTimeout(() => searchRef.current?.focus(), 0);
   };
   // ⌘F
-  useEffect(() => useTableUi.subscribe((s, prev) => s.focusNonce !== prev.focusNonce && openSearch()), []);
+  useEffect(() => {
+    // Asked for on the way here (⌘F on a track page).
+    const late = Date.now() - searchAsked < 3000 ? setTimeout(openSearch, 0) : undefined;
+    const unsub = useTableUi.subscribe((s, prev) => s.focusNonce !== prev.focusNonce && openSearch());
+    return () => {
+      clearTimeout(late);
+      unsub();
+    };
+  }, []);
 
   const visible = useMemo(() => filterTracks(tracks, { query, sort, bpm, musicalKey }, files), [tracks, query, sort, bpm, musicalKey, files]);
   const stemCounts = useMemo(() => {
@@ -163,7 +179,10 @@ export function TrackTable({ title, icon, subtitle, tracks, manual, rowActions, 
           e.preventDefault();
           setPicked(visible.map((t) => t.id));
         }
-      } else if (e.key === 'Enter') router.push(`/track/${selected}`);
+      } else if (e.key === 'Enter') {
+        // Not one that was deleted or filtered away since you picked it.
+        if (visible.some((t) => t.id === selected)) router.push(`/track/${selected}`);
+      }
       else if (e.key === 'Escape') setSelected(null);
     };
     window.addEventListener('keydown', onKey);
@@ -441,6 +460,7 @@ const Row = memo(function Row({
             <Text numberOfLines={1} style={{ flexShrink: 1, fontFamily: fonts.medium, fontSize: 13, color: isCurrent ? colors.accent : colors.text }}>
               {track.title}
             </Text>
+            <DownloadBadge track={track} size={12} />
             {stemCount ? (
               <View style={styles.chip}>
                 <Layers size={10} color={colors.textDim} strokeWidth={2} />

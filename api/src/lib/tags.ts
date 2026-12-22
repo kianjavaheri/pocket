@@ -3,7 +3,8 @@
 // "id3 " chunk plus a LIST/INFO chunk at the end. Other formats are served as they are.
 //
 // The audio itself is never copied or re-encoded: the response is the new header bytes followed by
-// the stored object streamed straight from R2.
+// the stored object streamed straight from R2. Details already in the file that Pocket has nothing
+// better for (a comment, the composer, a cover when the song has none) stay.
 
 export interface SongTags {
 	title: string;
@@ -17,6 +18,8 @@ export interface SongTags {
 /** Everything is small except the audio; a WAV header or tail bigger than this is unusual enough to leave alone. */
 const HEAD_BYTES = 256 * 1024;
 const TAIL_BYTES = 4 * 1024 * 1024;
+/** An old MP3 tag up to this big (they hold cover pictures) is read to keep what's in it. */
+const OLD_TAG_BYTES = 16 * 1024 * 1024;
 
 const ascii = (s: string) => Uint8Array.from(s, (ch) => ch.charCodeAt(0));
 const utf8 = (s: string) => new TextEncoder().encode(s);
@@ -54,7 +57,75 @@ function id3Text(s: string): Uint8Array {
 
 const frame = (id: string, body: Uint8Array) => concat([ascii(id), u32be(body.length), Uint8Array.of(0, 0), body]);
 
-export function id3v2(tags: SongTags): Uint8Array {
+/** Text of an ID3 string in any of its encodings (0 Latin-1, 1 UTF-16 with BOM, 2 UTF-16BE, 3 UTF-8), split at its NULs. */
+function id3Strings(encoding: number, b: Uint8Array): string[] {
+	if (encoding === 0) return Array.from(b, (c) => String.fromCharCode(c)).join("").split("\0");
+	if (encoding === 3) return new TextDecoder().decode(b).split("\0");
+	let little = encoding === 1 && b[0] === 0xff && b[1] === 0xfe;
+	let out = "";
+	for (let i = 0; i + 1 < b.length; i += 2) {
+		const c = little ? b[i]! | (b[i + 1]! << 8) : (b[i]! << 8) | b[i + 1]!;
+		if (c === 0xfeff) continue;
+		if (c === 0xfffe) little = !little;
+		else out += String.fromCharCode(c);
+	}
+	return out.split("\0");
+}
+
+/** Two strings in one frame (description + value) share an encoding. */
+function id3Pair(prefix: Uint8Array, description: string, value: string): Uint8Array {
+	const wide = !/^[\x00-\xff]*$/.test(description + value);
+	const text = (s: string) => (wide ? id3Text(`${s}\u0100`).slice(1, -2) : id3Text(s).slice(1));
+	return concat([Uint8Array.of(wide ? 1 : 0), prefix, text(description), new Uint8Array(wide ? 2 : 1), text(value)]);
+}
+
+/** A v2.4 frame's content as v2.3 readers expect it, or null when v2.3 has no such thing. */
+function from24(id: string, body: Uint8Array): { id: string; body: Uint8Array } | null {
+	const encoding = body[0]!;
+	if (id === "TDRC") return { id: "TYER", body: id3Text(id3Strings(encoding, body.slice(1))[0]!.slice(0, 4)) };
+	if (/^(TD(EN|OR|RL|TG)|TIPL|TMCL|TMOO|TPRO|TSST|RVA2|EQU2|ASPI|SEEK|SIGN)$/.test(id)) return null;
+	if (id === "TXXX") {
+		const [description = "", ...value] = id3Strings(encoding, body.slice(1));
+		return { id, body: id3Pair(new Uint8Array(0), description, value.filter(Boolean).join("/")) };
+	}
+	if (id === "COMM" || id === "USLT") {
+		const [description = "", ...value] = id3Strings(encoding, body.slice(4));
+		return { id, body: id3Pair(body.slice(1, 4), description, value.join("")) };
+	}
+	if (id[0] === "T") return { id, body: id3Text(id3Strings(encoding, body.slice(1)).filter(Boolean).join("/")) };
+	if (id === "APIC" || id === "GEOB" || id === "WXXX") {
+		if (encoding === 2) return null;
+		return { id, body: encoding === 3 ? concat([Uint8Array.of(0), body.slice(1)]) : body };
+	}
+	return { id, body };
+}
+
+/** The frames of an existing v2.3/v2.4 tag. Anything compressed, encrypted or otherwise unusual is left out. */
+export function id3Frames(tag: Uint8Array): { id: string; body: Uint8Array }[] {
+	if (tag.length < 10 || tag[0] !== 0x49 || tag[1] !== 0x44 || tag[2] !== 0x33) return [];
+	const major = tag[3]!;
+	const unsafe = (at: number) => ((tag[at]! & 127) << 21) | ((tag[at + 1]! & 127) << 14) | ((tag[at + 2]! & 127) << 7) | (tag[at + 3]! & 127);
+	const plain = (at: number) => ((tag[at]! << 24) | (tag[at + 1]! << 16) | (tag[at + 2]! << 8) | tag[at + 3]!) >>> 0;
+	if ((major !== 3 && major !== 4) || tag[5]! & 0x80) return [];
+	const end = Math.min(tag.length, 10 + unsafe(6));
+	let at = 10;
+	if (tag[5]! & 0x40) at += major === 4 ? unsafe(10) : 4 + plain(10);
+	const out: { id: string; body: Uint8Array }[] = [];
+	while (at + 10 <= end) {
+		const id = fourcc(tag, at);
+		const size = major === 4 ? unsafe(at + 4) : plain(at + 4);
+		if (!/^[A-Z][A-Z0-9]{3}$/.test(id) || size === 0 || at + 10 + size > end) break;
+		const body = tag.slice(at + 10, at + 10 + size);
+		if (tag[at + 9] === 0) {
+			const f = major === 4 ? from24(id, body) : { id, body };
+			if (f) out.push(f);
+		}
+		at += 10 + size;
+	}
+	return out;
+}
+
+export function id3v2(tags: SongTags, old: { id: string; body: Uint8Array }[] = []): Uint8Array {
 	const frames: Uint8Array[] = [frame("TIT2", id3Text(tags.title))];
 	if (tags.artist) frames.push(frame("TPE1", id3Text(tags.artist)));
 	if (tags.album) frames.push(frame("TALB", id3Text(tags.album)));
@@ -64,6 +135,10 @@ export function id3v2(tags: SongTags): Uint8Array {
 		// Encoding, MIME, picture type 3 (front cover), empty description, image.
 		frames.push(frame("APIC", concat([Uint8Array.of(0), ascii(tags.cover.mime), Uint8Array.of(0, 3, 0), tags.cover.data])));
 	}
+	const ours = new Set(["TIT2", ...(tags.artist ? ["TPE1"] : []), ...(tags.album ? ["TALB"] : []), ...(tags.genre ? ["TCON"] : [])]);
+	if (tags.year) for (const id of ["TYER", "TDAT", "TIME", "TRDA"]) ours.add(id);
+	if (tags.cover) ours.add("APIC");
+	for (const f of old) if (!ours.has(f.id)) frames.push(frame(f.id, f.body));
 	const body = concat(frames);
 	return concat([ascii("ID3"), Uint8Array.of(3, 0, 0), syncsafe(body.length), body]);
 }
@@ -83,8 +158,11 @@ export function id3Length(head: Uint8Array): number {
 
 const chunk = (id: string, body: Uint8Array) => concat([ascii(id), u32le(body.length), body, body.length % 2 ? Uint8Array.of(0) : new Uint8Array(0)]);
 
-function infoList(tags: SongTags): Uint8Array {
+/** `old` is the file's own LIST/INFO chunk; its fields stay unless we have something for them. */
+function infoList(tags: SongTags, old?: Uint8Array): Uint8Array {
 	const field = (id: string, value: string | number | null) => (value ? [chunk(id, concat([utf8(String(value)), Uint8Array.of(0)]))] : []);
+	const ours: Record<string, unknown> = { INAM: tags.title, IART: tags.artist, IPRD: tags.album, IGNR: tags.genre, ICRD: tags.year };
+	const rest = old ? walk(old, 0, 12).chunks.filter((c) => !ours[c.id] && c.start + c.length <= old.length) : [];
 	return chunk(
 		"LIST",
 		concat([
@@ -94,6 +172,7 @@ function infoList(tags: SongTags): Uint8Array {
 			...field("IPRD", tags.album),
 			...field("IGNR", tags.genre),
 			...field("ICRD", tags.year),
+			...rest.map((c) => old!.slice(c.start, c.start + c.length)),
 		]),
 	);
 }
@@ -174,7 +253,8 @@ export async function taggedDownload(bucket: R2Bucket, key: string, tags: SongTa
 	if (ext === "mp3") {
 		const skip = id3Length(head);
 		if (skip > size) return null;
-		return stream(bucket, key, [id3v2(tags), { offset: skip, length: size - skip }], headers);
+		const old = skip <= head.length ? head.slice(0, skip) : skip <= OLD_TAG_BYTES ? await range(bucket, key, 0, skip) : null;
+		return stream(bucket, key, [id3v2(tags, old ? id3Frames(old) : []), { offset: skip, length: size - skip }], headers);
 	}
 
 	if (ext === "wav" && head.length >= 12 && fourcc(head, 0) === "RIFF" && fourcc(head, 8) === "WAVE") {
@@ -182,8 +262,8 @@ export async function taggedDownload(bucket: R2Bucket, key: string, tags: SongTa
 		const data = front.data;
 		if (!data) return null;
 		const dataEnd = data.start + 8 + data.size + (data.size % 2);
-		// 0xFFFFFFFF sizes (streamed or RF64-style files) and truncated files are left alone.
-		if (data.size === 0xffffffff || dataEnd > size || size - dataEnd > TAIL_BYTES) return null;
+		// 0 and 0xFFFFFFFF sizes (never finished, streamed or RF64-style files) and truncated files are left alone.
+		if (data.size === 0 || data.size === 0xffffffff || dataEnd > size || size - dataEnd > TAIL_BYTES) return null;
 		const tailBytes = await range(bucket, key, dataEnd, size - dataEnd);
 		if (!tailBytes) return null;
 		const tail = walk(tailBytes, dataEnd, 0).chunks;
@@ -196,7 +276,13 @@ export async function taggedDownload(bucket: R2Bucket, key: string, tags: SongTa
 			before.push(bytes);
 		}
 		const after = tail.filter(keep).map((c) => tailBytes.slice(c.start - dataEnd, c.start - dataEnd + c.length));
-		const added = [infoList(tags), chunk("id3 ", id3v2(tags))];
+		const olds = [
+			...front.chunks.filter(isOldTag).map(slice),
+			...tail.filter((c) => isOldTag(c) && c.start + c.length <= size).map((c) => tailBytes.slice(c.start - dataEnd, c.start - dataEnd + c.length)),
+		].filter((b) => b !== null);
+		const oldInfo = olds.find((b) => fourcc(b, 0) === "LIST");
+		const oldId3 = olds.find((b) => fourcc(b, 0) !== "LIST");
+		const added = [infoList(tags, oldInfo), chunk("id3 ", id3v2(tags, oldId3 ? id3Frames(oldId3.slice(8)) : []))];
 		const dataLength = dataEnd - data.start;
 		const riffSize = 4 + [...before, ...after, ...added].reduce((n, b) => n + b.length, 0) + dataLength;
 		return stream(

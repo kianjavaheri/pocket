@@ -12,6 +12,8 @@ import { Field, IconButton, Text, Touchable } from './primitives';
 
 const web = Platform.OS === 'web';
 const SAVE_AFTER_MS = 700;
+/** Points shown on the phone before you tap to see them all. */
+const MAX_BULLETS = 12;
 const report = (e: unknown) => ui.toast(e instanceof ApiError ? e.message : 'Could not save notes.');
 const PLACEHOLDER = 'Lyrics, mix to-dos, ideas… anything not tied to a moment in the track.';
 
@@ -86,12 +88,12 @@ function InlineNotes({ track, title }: { track: Track; title: string }) {
     current.current = { text, style };
   });
 
-  // Take edits from other devices, unless you're mid-edit here.
+  // Take edits from other devices, unless there's something here that isn't saved yet. (Just having
+  // the cursor in the box doesn't count: saving later would write the old text over the new one.)
   useEffect(() => {
-    if (!focused.current && !dirty.current) {
-      setText(track.notes ?? '');
-      setStyle(track.notesStyle ?? 'text');
-    }
+    if (dirty.current) return;
+    setText(track.notes ?? '');
+    setStyle(track.notesStyle ?? 'text');
   }, [track.notes, track.notesStyle]);
 
   const flush = async (patch: { notes?: string; notesStyle?: NotesStyle }) => {
@@ -140,12 +142,30 @@ function InlineNotes({ track, title }: { track: Track; title: string }) {
     void flush({ notes: next, notesStyle: to });
   };
 
-  useEffect(
-    () => () => {
+  // Leaving the page (or closing the window) mid-sentence saves what's there.
+  useEffect(() => {
+    const saveNow = () => {
       if (timer.current) clearTimeout(timer.current);
-    },
-    [],
-  );
+      timer.current = null;
+      if (!dirty.current) return;
+      dirty.current = false;
+      const { text: notes, style: notesStyle } = current.current;
+      save(track, { notes, notesStyle }).catch((e) => {
+        dirty.current = true;
+        report(e);
+      });
+    };
+    window.addEventListener('pagehide', saveNow);
+    // Couldn't save while offline: try again as soon as there's a connection.
+    window.addEventListener('online', saveNow);
+    return () => {
+      window.removeEventListener('pagehide', saveNow);
+      window.removeEventListener('online', saveNow);
+      saveNow();
+    };
+    // Only the ids matter, and the editor is keyed by track.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Undo/redo while you're working in the notes (typing in them, or just clicked in them).
   useEffect(() => {
@@ -406,6 +426,7 @@ function TapToEditNotes({ track, title }: { track: Track; title: string }) {
       placeholder: 'Lyrics, mix to-dos, ideas…',
       confirmLabel: 'Save',
       multiline: true,
+      allowEmpty: true,
     });
     if (next === null || next === notes) return;
     try {
@@ -425,12 +446,13 @@ function TapToEditNotes({ track, title }: { track: Track; title: string }) {
       <Touchable onPress={() => void edit()} style={styles.card} accessibilityLabel="Edit notes">
         {style === 'list' && bullets.length ? (
           <View style={{ gap: 6 }}>
-            {bullets.slice(0, 12).map((b, i) => (
+            {bullets.slice(0, MAX_BULLETS).map((b, i) => (
               <View key={i} style={styles.bulletRow}>
                 <View style={[styles.dot, { marginTop: 8 }]} />
                 <Text style={[styles.body, { flex: 1 }]}>{b}</Text>
               </View>
             ))}
+            {bullets.length > MAX_BULLETS ? <Text style={[styles.body, { color: colors.textDim, paddingLeft: 14 }]}>+{bullets.length - MAX_BULLETS} more</Text> : null}
           </View>
         ) : notes && style === 'text' ? (
           <Text style={styles.body} numberOfLines={12}>

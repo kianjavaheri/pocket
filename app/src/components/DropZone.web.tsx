@@ -3,15 +3,18 @@ import { useEffect, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import { fromBrowserFile } from '@/lib/source';
+import { thisDevice, useUploadTo } from '@/lib/uploadTo';
 import { useAuth } from '@/stores/auth';
 import { ui } from '@/stores/ui';
-import { isAudioFile, useUploads } from '@/stores/uploads';
+import { isAudioFile } from '@/stores/uploads';
 import { colors, fonts } from '@/theme';
+import { addSongs } from './localSongs';
 import { Text } from './primitives';
 
 /** Drop audio files anywhere on the window to upload them. */
 export function DropZone() {
   const [over, setOver] = useState(false);
+  const device = useUploadTo((s) => s.to === 'device');
   const signedIn = useAuth((s) => s.status === 'signedIn');
 
   useEffect(() => {
@@ -45,7 +48,7 @@ export function DropZone() {
         ui.toast('Drop WAV, MP3, M4A, FLAC or AIFF files');
         return;
       }
-      useUploads.getState().enqueue(audio.map(fromBrowserFile));
+      addSongs(audio.map(fromBrowserFile));
       if (audio.length < files.length) ui.toast(`Skipped ${files.length - audio.length} non-audio file(s)`);
     };
     window.addEventListener('dragenter', enter);
@@ -65,7 +68,7 @@ export function DropZone() {
     <View pointerEvents="none" style={styles.overlay}>
       <View style={styles.box}>
         <Upload size={40} color={colors.accent} strokeWidth={1.4} />
-        <Text style={{ fontFamily: fonts.semibold, fontSize: 22, letterSpacing: -0.5 }}>Drop to upload</Text>
+        <Text style={{ fontFamily: fonts.semibold, fontSize: 22, letterSpacing: -0.5 }}>{device ? `Drop to keep on ${thisDevice}` : 'Drop to upload'}</Text>
         <Text variant="caption">Same-name re-exports are saved as new versions</Text>
       </View>
     </View>

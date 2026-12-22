@@ -1,6 +1,6 @@
 // Stem detection: "chowa_8 synth", "chowa bass", "Chowa-808 C" are parts of the song "chowa".
 
-import { splitTempoKey, titleKey } from "./types";
+import { splitTempoKey, stripAudioExt, titleKey } from "./types";
 
 /** Words that make "<song> <words>" clearly a stem rather than a different song. */
 const STEM_WORDS = new Set([
@@ -32,7 +32,6 @@ export interface StemMatch {
 }
 
 const tokens = (s: string) => s.toLowerCase().split(/[^a-z0-9#]+/).filter(Boolean);
-const stripExt = (s: string) => s.replace(/\.[a-z0-9]{2,5}$/i, "").trim();
 
 /** Edit distance, capped: returns >max as soon as it's exceeded. */
 function distance(a: string, b: string, max: number): number {
@@ -57,7 +56,11 @@ function restAfter(title: string, count: number): string {
 	let m: RegExpExecArray | null;
 	let seen = 0;
 	while ((m = re.exec(title))) {
-		if (++seen === count) return title.slice(m.index + m[0].length).replace(/^[^a-z0-9#]+/i, "").trim();
+		if (++seen === count) {
+			const rest = title.slice(m.index + m[0].length).replace(/^[^a-z0-9#]+/i, "").trim();
+			// "chowa [drums]": the bracket opened before the rest, so its closing half goes too.
+			return /[([]/.test(rest) ? rest : rest.replace(/[)\]]+$/, "").trim();
+		}
 	}
 	return "";
 }
@@ -81,7 +84,7 @@ export class StemMatcher {
 	/** Is `title` a stem of one of the songs? Picks the longest song name that fits. */
 	match(rawTitle: string, excludeId?: string): StemMatch | null {
 		// A tempo/key tag isn't a part name: "flies 156bpm C#m" is flies itself, "chowa drums 140bpm" is "drums".
-		const title = splitTempoKey(stripExt(rawTitle).replace(/(?<=\S)_\d{1,2}$/, "")).base;
+		const title = splitTempoKey(stripAudioExt(rawTitle).replace(/(?<=\S)_\d{1,2}$/, "")).base;
 		const t = tokens(title);
 		if (t.length < 2) return null;
 

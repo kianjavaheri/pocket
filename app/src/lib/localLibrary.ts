@@ -1,0 +1,442 @@
+// Songs kept only on this device. Answers the same calls the server does for its songs (api.ts sends
+// anything with a "local-" id here), so every screen works the same for both.
+import { StemMatcher } from '@shared/stems';
+import { autoStatus, looksLikeComment, type Note, type NoteKind, tempoKeyFromFilename, titleFromFilename, titleKey, type Track, type TrackVersion } from '@shared/types';
+
+import type { TrackPatch, VersionPatch } from './api';
+import { ApiError } from './apiError';
+import { deleteRecord, loadRecords, putAudio, putImage, readAudio, readImage, releaseUrl, removeFile, saveRecord, urlOf } from './localFiles';
+import type { LocalRecord, LocalVersion } from './localFiles.types';
+import type { LocalAnalysis, UploadSource } from './source';
+
+const PREFIX = 'local-';
+const DONE_KEEP_MS = 14 * 24 * 3600_000;
+
+/** Ids of songs, versions and notes that only exist on this device. */
+export const isLocalId = (id: string | null | undefined): boolean => !!id && id.startsWith(PREFIX);
+
+/** `filed`: songs that turned out to be (maybe) stems of the one just added. */
+type Added = { track: Track; versionNumber: number; duplicateOfVersion?: number; filed?: Track[] };
+
+let owner: string | null = null;
+const recs = new Map<string, LocalRecord>();
+/** File name → playable URL. */
+const urls = new Map<string, string>();
+
+const newId = () => PREFIX + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+const extOf = (filename: string) => (filename.split('.').pop() ?? 'wav').toLowerCase();
+
+async function attach(name: string) {
+  if (!urls.has(name)) urls.set(name, await urlOf(name));
+}
+async function discard(name: string) {
+  const url = urls.get(name);
+  urls.delete(name);
+  if (url) releaseUrl(url);
+  await removeFile(name).catch(() => {});
+}
+
+function need(id: string): LocalRecord {
+  const rec = recs.get(id);
+  if (!rec) throw new ApiError(404, 'not_found', 'Track not found.');
+  return rec;
+}
+
+/** Saves the new state first, so a full disk leaves both the screen and storage as they were. */
+async function commit(rec: LocalRecord) {
+  const mine = owner;
+  await saveRecord(rec);
+  if (mine === owner) recs.set(rec.id, rec);
+}
+
+const toVersion = ({ file, ...v }: LocalVersion): TrackVersion => ({ ...v, url: urls.get(file) ?? '' });
+const byNewest = (a: { versionNumber: number }, b: { versionNumber: number }) => b.versionNumber - a.versionNumber;
+
+function toTrack(rec: LocalRecord): Track {
+  const current = rec.versions.find((v) => v.id === rec.currentVersionId) ?? [...rec.versions].sort(byNewest)[0];
+  return {
+    ...rec.track,
+    id: rec.id,
+    status: rec.track.statusAuto ? autoStatus(rec.versions.length) : rec.track.status,
+    currentVersion: current ? toVersion(current) : null,
+    versionCount: rec.versions.length,
+    coverUrl: rec.cover ? (urls.get(rec.cover) ?? null) : null,
+  };
+}
+
+const namesOf = (r: LocalRecord) => [r.track.title, ...r.versions.map((v) => titleFromFilename(v.filename))].map(titleKey);
+
+/** The song on this device that a name is a stem of ("chowa drums" → chowa), like the server does for cloud songs. */
+function stemOf(title: string) {
+  const songs = [...recs.values()].filter((r) => !r.track.parentId);
+  // Titles before file names: a song actually called that wins.
+  const names = [...songs.map((r) => ({ id: r.id, key: titleKey(r.track.title) })), ...songs.flatMap((r) => namesOf(r).map((key) => ({ id: r.id, key })))];
+  return new StemMatcher(names).match(title);
+}
+
+/** One file at a time, so a song and its stems dropped together find each other. */
+let adding: Promise<unknown> = Promise.resolve();
+
+async function sameBytes(a: UploadSource, b: UploadSource): Promise<boolean> {
+  const STEP = 4 * 1024 * 1024;
+  const bytes = async (s: UploadSource, from: number) => {
+    const c = await s.readChunk(from, Math.min(s.size, from + STEP));
+    return c instanceof Uint8Array ? c : new Uint8Array(await c.arrayBuffer());
+  };
+  if (a.size !== b.size) return false;
+  for (let at = 0; at < a.size; at += STEP) {
+    const [x, y] = await Promise.all([bytes(a, at), bytes(b, at)]);
+    if (x.length !== y.length || x.some((v, i) => v !== y[i])) return false;
+  }
+  return true;
+}
+
+const cloudOnly = (what: string) => new ApiError(400, 'local_only', `${what} Upload it to the cloud first.`);
+
+export const local = {
+  async load(userId: string) {
+    if (owner === userId) return;
+    local.reset();
+    const loaded = await loadRecords(userId);
+    const files = loaded.flatMap((r) => [...r.versions.map((v) => v.file), ...(r.cover ? [r.cover] : [])]);
+    await Promise.all(files.map((f) => attach(f).catch(() => {})));
+    owner = userId;
+    for (const r of loaded) recs.set(r.id, r);
+  },
+
+  reset() {
+    owner = null;
+    recs.clear();
+    urls.forEach(releaseUrl);
+    urls.clear();
+  },
+
+  /** `tagIds`: the tags that still exist (others are dropped from what's shown). */
+  tracks(tagIds?: Set<string>): Track[] {
+    return [...recs.values()].map(toTrack).map((t) => (tagIds ? { ...t, tagIds: t.tagIds.filter((x) => tagIds.has(x)) } : t));
+  },
+
+  /** Adds a file: a new song, a stem of one here, or a new version of one with the same name (or of `trackId`). */
+  add(source: UploadSource, a: LocalAnalysis | null, trackId?: string): Promise<Added> {
+    const run = adding.then(() => local.addNow(source, a, trackId));
+    adding = run.catch(() => {});
+    return run;
+  },
+
+  async addNow(source: UploadSource, a: LocalAnalysis | null, trackId?: string): Promise<Added> {
+    if (!owner) throw new ApiError(401, 'signed_out', 'Sign in first.');
+    const title = titleFromFilename(source.name);
+    const key = titleKey(title);
+    let rec = trackId ? need(trackId) : [...recs.values()].find((r) => !r.track.parentId && namesOf(r).includes(key));
+    const stem = rec ? null : stemOf(title);
+    if (stem?.sure) {
+      rec = [...recs.values()].find(
+        (r) => r.track.parentId === stem.songId && (titleKey(r.track.title) === stem.stemKey || r.versions.some((v) => titleKey(titleFromFilename(v.filename)) === key)),
+      );
+    }
+    const prev = rec?.versions.find((v) => v.id === rec.currentVersionId);
+    const lufs = a?.analysis?.lufs ?? null;
+    if (rec && prev && a?.peaks && lufs != null && prev.sizeBytes === source.size && prev.lufs === lufs && JSON.stringify(prev.peaks) === JSON.stringify(a.peaks)) {
+      // Size, waveform and loudness match, but a small change on a loud master looks the same to those: compare the files.
+      if (await sameBytes(await readAudio(prev.file, prev.filename, prev.mime, prev.sizeBytes), source)) {
+        return { track: toTrack(rec), versionNumber: prev.versionNumber, duplicateOfVersion: prev.versionNumber };
+      }
+    }
+
+    const id = rec?.id ?? newId();
+    const versionId = newId();
+    const file = `${versionId}.${extOf(source.name)}`;
+    const now = Date.now();
+    // Tempo/key in the file name beat what was typed on the last version, which beats detection.
+    const named = tempoKeyFromFilename(source.name);
+    const bpm = named.bpm ?? (prev?.bpmManual ? prev.bpm : null);
+    const musicalKey = named.keys.length === 1 ? named.keys[0]! : prev?.keyManual ? prev.key : null;
+    const version: LocalVersion = {
+      id: versionId,
+      trackId: id,
+      versionNumber: Math.max(0, ...(rec?.versions ?? []).map((v) => v.versionNumber)) + 1,
+      filename: source.name,
+      mime: source.mime,
+      sizeBytes: source.size,
+      durationMs: a?.durationMs ?? null,
+      peaks: a?.peaks ?? null,
+      bpm: bpm ?? a?.analysis?.bpm ?? null,
+      key: musicalKey ?? a?.analysis?.key ?? null,
+      lufs,
+      peakDb: a?.analysis?.peakDb ?? null,
+      sampleRate: a?.analysis?.sampleRate ?? null,
+      channels: a?.analysis?.channels ?? null,
+      analyzed: !!a?.analysis,
+      bpmManual: bpm != null,
+      keyManual: musicalKey != null,
+      createdAt: now,
+      file,
+    };
+    await putAudio(file, source);
+    try {
+      await attach(file);
+      // The song may have changed while the file was copied; build on what's there now.
+      const base = rec ? need(rec.id) : null;
+      const next: LocalRecord = base
+        ? {
+            ...base,
+            versions: [...base.versions, version],
+            currentVersionId: versionId,
+            track: { ...base.track, updatedAt: now, status: !base.track.statusAuto && base.track.status === 'done' ? 'refining' : base.track.status },
+          }
+        : {
+            id,
+            userId: owner,
+            versions: [version],
+            currentVersionId: versionId,
+            notes: [],
+            cover: null,
+            track: {
+              title: stem?.sure ? stem.stemTitle : title,
+              status: 'idea',
+              statusAuto: true,
+              tagIds: [],
+              notes: '',
+              notesStyle: 'text',
+              artist: null,
+              album: null,
+              genre: null,
+              year: null,
+              parentId: stem?.sure ? stem.songId : null,
+              suggestedParentId: stem && !stem.sure ? stem.songId : null,
+              createdAt: now,
+              updatedAt: now,
+            },
+          };
+      await commit(next);
+      return { track: toTrack(next), versionNumber: version.versionNumber, filed: rec || stem?.sure ? [] : await local.adoptStems(id) };
+    } catch (e) {
+      await discard(file);
+      throw e;
+    }
+  },
+
+  /** Stems added before their song move under it once it arrives. */
+  async adoptStems(songId: string): Promise<Track[]> {
+    const filed: Track[] = [];
+    const parents = new Set([...recs.values()].map((r) => r.track.parentId));
+    const matcher = new StemMatcher(namesOf(need(songId)).map((key) => ({ id: songId, key })));
+    for (const r of [...recs.values()]) {
+      if (r.id === songId || r.track.parentId || r.ownSong || parents.has(r.id)) continue;
+      const m = matcher.match(r.track.title);
+      if (!m) continue;
+      const next = { ...r, track: { ...r.track, ...(m.sure ? { parentId: songId, suggestedParentId: null, title: m.stemTitle } : { suggestedParentId: songId }) } };
+      await commit(next);
+      filed.push(toTrack(next));
+    }
+    return filed;
+  },
+
+  async update(id: string, p: TrackPatch): Promise<Track> {
+    const rec = need(id);
+    const track = { ...rec.track };
+    if (p.title !== undefined) track.title = p.title.trim() || track.title;
+    if (p.tagIds) track.tagIds = [...new Set(p.tagIds)];
+    if (p.notes !== undefined) track.notes = p.notes;
+    if (p.notesStyle) track.notesStyle = p.notesStyle;
+    if (p.status === 'auto') track.statusAuto = true;
+    else if (p.status) Object.assign(track, { status: p.status, statusAuto: false });
+    for (const k of ['artist', 'album', 'genre'] as const) if (p[k] !== undefined) track[k] = p[k]?.trim() || null;
+    if (p.year !== undefined) track.year = p.year;
+    if (p.title !== undefined || p.tagIds) track.updatedAt = Date.now();
+    const next = { ...rec, track };
+    await commit(next);
+    return toTrack(next);
+  },
+
+  track: async (id: string) => toTrack(need(id)),
+  versions: async (id: string) => [...need(id).versions].sort(byNewest).map(toVersion),
+
+  /** The song and any stems filed under it. */
+  async remove(id: string) {
+    need(id);
+    for (const rec of [...recs.values()].filter((r) => r.id === id || r.track.parentId === id)) {
+      await deleteRecord(rec.id);
+      recs.delete(rec.id);
+      for (const f of [...rec.versions.map((v) => v.file), ...(rec.cover ? [rec.cover] : [])]) await discard(f);
+    }
+  },
+
+  async setCurrent(id: string, versionId: string) {
+    const rec = need(id);
+    if (!rec.versions.some((v) => v.id === versionId)) throw new ApiError(404, 'not_found', 'Version not found.');
+    const next = { ...rec, currentVersionId: versionId, track: { ...rec.track, updatedAt: Date.now() } };
+    await commit(next);
+    return toTrack(next);
+  },
+
+  /** Undefined when that was the only version, so the song is gone. */
+  async deleteVersion(id: string, versionId: string): Promise<Track | undefined> {
+    const rec = need(id);
+    const gone = rec.versions.find((v) => v.id === versionId);
+    if (!gone) throw new ApiError(404, 'not_found', 'Version not found.');
+    const versions = rec.versions.filter((v) => v.id !== versionId);
+    if (!versions.length) {
+      await local.remove(id);
+      return undefined;
+    }
+    const next = {
+      ...rec,
+      versions,
+      currentVersionId: rec.currentVersionId === versionId ? [...versions].sort(byNewest)[0]!.id : rec.currentVersionId,
+      notes: rec.notes.map((n) => (n.versionId === versionId ? { ...n, versionId: null } : n)),
+      track: { ...rec.track, updatedAt: Date.now() },
+    };
+    await commit(next);
+    await discard(gone.file);
+    return toTrack(next);
+  },
+
+  async patchVersion(id: string, versionId: string, p: VersionPatch): Promise<TrackVersion> {
+    const rec = need(id);
+    const v = rec.versions.find((x) => x.id === versionId);
+    if (!v) throw new ApiError(404, 'not_found', 'Version not found.');
+    const next: LocalVersion = { ...v, durationMs: p.durationMs ?? v.durationMs, peaks: p.peaks ?? v.peaks };
+    if (p.analysis) {
+      const a = p.analysis;
+      if (!v.bpmManual) next.bpm = a.bpm ?? null;
+      if (!v.keyManual) next.key = a.key ?? null;
+      Object.assign(next, { lufs: a.lufs ?? null, peakDb: a.peakDb ?? null, sampleRate: a.sampleRate ?? v.sampleRate, channels: a.channels ?? v.channels, analyzed: true });
+    }
+    // Typed values stick; clearing one asks for it to be detected again.
+    if (p.bpm !== undefined) Object.assign(next, p.bpm === null ? { bpm: null, bpmManual: false, analyzed: false } : { bpm: Math.round(p.bpm * 10) / 10, bpmManual: true });
+    if (p.key !== undefined) Object.assign(next, p.key ? { key: p.key, keyManual: true } : { key: null, keyManual: false, analyzed: false });
+    await commit({ ...rec, versions: rec.versions.map((x) => (x.id === versionId ? next : x)) });
+    return toVersion(next);
+  },
+
+  async setCover(id: string, body: Blob | Uint8Array, type: string) {
+    const old = need(id).cover;
+    const name = `${newId()}.${type === 'image/png' ? 'png' : type === 'image/webp' ? 'webp' : type === 'image/heic' ? 'heic' : 'jpg'}`;
+    await putImage(name, body);
+    await attach(name);
+    const rec = need(id);
+    const next = { ...rec, cover: name, track: { ...rec.track, updatedAt: Date.now() } };
+    await commit(next);
+    if (old) await discard(old);
+    return toTrack(next);
+  },
+  async removeCover(id: string) {
+    const rec = need(id);
+    const next = { ...rec, cover: null };
+    await commit(next);
+    if (rec.cover) await discard(rec.cover);
+    return toTrack(next);
+  },
+
+  notes: async (trackId: string) => [...need(trackId).notes].sort((a, b) => a.atMs - b.atMs),
+  todos: () => [...recs.values()].flatMap((r) => r.notes).filter((n) => n.kind === 'todo' && (n.doneAt == null || n.doneAt > Date.now() - DONE_KEEP_MS)),
+  async addNote(input: { trackId: string; versionId: string | null; atMs: number; endMs?: number | null; kind?: NoteKind; body: string }): Promise<Note> {
+    const rec = need(input.trackId);
+    const note: Note = {
+      id: newId(),
+      trackId: rec.id,
+      versionId: input.versionId,
+      kind: input.kind ?? (looksLikeComment(input.body) ? 'comment' : 'todo'),
+      atMs: input.atMs,
+      endMs: input.endMs != null && input.endMs > input.atMs ? input.endMs : null,
+      body: input.body.trim(),
+      doneAt: null,
+      doneVersionId: null,
+      authorName: null,
+      createdAt: Date.now(),
+    };
+    await commit({ ...rec, notes: [...rec.notes, note] });
+    return note;
+  },
+  async updateNote(id: string, p: { body?: string; atMs?: number; endMs?: number | null; kind?: NoteKind; done?: boolean }): Promise<Note> {
+    const rec = [...recs.values()].find((r) => r.notes.some((n) => n.id === id));
+    const n = rec?.notes.find((x) => x.id === id);
+    if (!rec || !n) throw new ApiError(404, 'not_found', 'Note not found.');
+    const next: Note = { ...n, body: p.body?.trim() || n.body, atMs: p.atMs ?? n.atMs, endMs: p.endMs !== undefined ? p.endMs : n.endMs, kind: p.kind ?? n.kind };
+    if (next.endMs != null && next.endMs <= next.atMs) next.endMs = null;
+    if (p.done === true && n.doneAt == null) Object.assign(next, { doneAt: Date.now(), doneVersionId: rec.currentVersionId });
+    else if (p.done === false) Object.assign(next, { doneAt: null, doneVersionId: null });
+    await commit({ ...rec, notes: rec.notes.map((x) => (x.id === id ? next : x)) });
+    return next;
+  },
+  async deleteNote(id: string) {
+    const rec = [...recs.values()].find((r) => r.notes.some((n) => n.id === id));
+    if (rec) await commit({ ...rec, notes: rec.notes.filter((n) => n.id !== id) });
+  },
+
+  /** File under another song on this device as a stem, or null for its own song. */
+  async setParent(id: string, parentId: string | null): Promise<Track> {
+    const rec = need(id);
+    if (parentId) {
+      if (!isLocalId(parentId)) throw cloudOnly('This song is only on this device.');
+      const parent = need(parentId);
+      if (parentId === id || parent.track.parentId || [...recs.values()].some((r) => r.track.parentId === id)) throw new ApiError(400, 'bad_parent', "That song can't hold stems.");
+    }
+    // Named by its part under a song, by its file on its own (the server does the same).
+    const current = rec.versions.find((v) => v.id === rec.currentVersionId);
+    const title = parentId
+      ? (new StemMatcher(namesOf(need(parentId)).map((key) => ({ id: parentId, key }))).match(rec.track.title)?.stemTitle ?? rec.track.title)
+      : rec.track.parentId && current
+        ? titleFromFilename(current.filename)
+        : rec.track.title;
+    const next = { ...rec, ownSong: !parentId, track: { ...rec.track, title, parentId, suggestedParentId: null } };
+    await commit(next);
+    return toTrack(next);
+  },
+
+  /** Fold a song into another one on this device as its versions; returns that song. */
+  async merge(id: string, songId: string, title?: string): Promise<Track> {
+    const from = need(id);
+    if (!isLocalId(songId)) throw cloudOnly('This song is only on this device.');
+    const into = need(songId);
+    if (id === songId) throw new ApiError(400, 'bad_target', "Can't merge into that song.");
+    const versions = [...into.versions, ...from.versions.map((v) => ({ ...v, trackId: songId }))]
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .map((v, i) => ({ ...v, versionNumber: i + 1 }));
+    const a = into.track;
+    const b = from.track;
+    const next: LocalRecord = {
+      ...into,
+      versions,
+      currentVersionId: versions[versions.length - 1]!.id,
+      notes: [...into.notes, ...from.notes.map((n) => ({ ...n, trackId: songId }))],
+      cover: into.cover ?? from.cover,
+      track: {
+        ...a,
+        title: title?.trim() || a.title,
+        notes: [a.notes.trim(), b.notes.trim()].filter(Boolean).join('\n\n'),
+        tagIds: [...new Set([...a.tagIds, ...b.tagIds])],
+        artist: a.artist ?? b.artist,
+        album: a.album ?? b.album,
+        genre: a.genre ?? b.genre,
+        year: a.year ?? b.year,
+        updatedAt: Date.now(),
+      },
+    };
+    await commit(next);
+    for (const s of [...recs.values()].filter((r) => r.track.parentId === id)) await commit({ ...s, track: { ...s.track, parentId: songId } });
+    await deleteRecord(id);
+    recs.delete(id);
+    if (from.cover && next.cover !== from.cover) await discard(from.cover);
+    return toTrack(next);
+  },
+
+  /** Everything needed to upload a song: its versions oldest first, cover and notes. */
+  async exportSong(id: string) {
+    const rec = need(id);
+    return {
+      track: toTrack(rec),
+      notes: rec.notes,
+      versions: [...rec.versions]
+        .sort((a, b) => a.versionNumber - b.versionNumber)
+        .map((v) => ({ version: toVersion(v), read: () => readAudio(v.file, v.filename, v.mime, v.sizeBytes) })),
+      cover: rec.cover
+        ? {
+            body: await readImage(rec.cover),
+            type: rec.cover.endsWith('.png') ? 'image/png' : rec.cover.endsWith('.webp') ? 'image/webp' : rec.cover.endsWith('.heic') ? 'image/heic' : 'image/jpeg',
+          }
+        : null,
+    };
+  },
+};
