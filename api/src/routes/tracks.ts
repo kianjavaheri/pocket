@@ -1,10 +1,11 @@
 import type { Context } from "hono";
 import { AUDIO_EXTENSIONS, autoStatus, stripAudioExt, titleFromFilename, titleKey } from "../../../shared/types.ts";
-import type { CompleteUploadResponse, CreateUploadResponse, SplitVersionResponse, UploadCheckResponse } from "../../../shared/types.ts";
+import type { BarInfo, CompleteUploadResponse, CreateUploadResponse, SplitVersionResponse, UploadCheckResponse } from "../../../shared/types.ts";
+import { carryBars, MAX_MARKER_NAME, MAX_MARKERS, roundBpm, sameLength, tidyMarkers } from "../../../shared/bars.ts";
 import { type AppEnv, createRouter, fail, newId, now, originOf } from "../context.ts";
 import { randomToken } from "../lib/crypto.ts";
 import { type TrackRow, type VersionRow, deleteObjects, loadLibrary, loadTracks, toVersion } from "../lib/library.ts";
-import { fileAsStem, makeOwnSong, mergeAsVersion, regroup, sameAudio, splitVersion, titleTempoKey } from "../lib/stems.ts";
+import { fileAsStem, makeOwnSong, mergeAsVersion, regroup, splitVersion, titleTempoKey } from "../lib/stems.ts";
 import { purge, trashTrack, trashVersion } from "../lib/trash.ts";
 import { body, z } from "../lib/validate.ts";
 
@@ -84,18 +85,36 @@ const analysis = z
 	})
 	.nullable()
 	.optional();
+const DAY_MS = 24 * 3600_000;
+const bars = z
+	.object({
+		bpm: z.number().min(10).max(999).nullable(),
+		beats: z.number().min(0.25).max(64),
+		startMs: z.number().min(-DAY_MS).max(DAY_MS).nullable(),
+		markers: z
+			.array(z.object({ atMs: z.number().min(0).max(DAY_MS), name: z.string().trim().max(MAX_MARKER_NAME * 2) }))
+			.max(MAX_MARKERS)
+			.transform(tidyMarkers),
+		manual: z.boolean().optional(),
+	})
+	.nullable()
+	.optional();
 type Analysis = z.infer<typeof analysis>;
 
-/** Save measured audio facts. Tempo/key the owner typed in are never overwritten. */
+/** Save measured audio facts. Tempo/key the owner typed in are never overwritten, and a tempo written in the file beats a detected one. */
 function analysisUpdate(DB: D1Database, versionId: string, a: NonNullable<Analysis>) {
 	return DB.prepare(
 		`UPDATE track_versions SET
-		   bpm = CASE WHEN bpm_manual = 1 THEN bpm ELSE ? END,
+		   bpm = CASE WHEN bpm_manual = 1 THEN bpm ELSE COALESCE(json_extract(bars, '$.bpm'), ?) END,
 		   musical_key = CASE WHEN key_manual = 1 THEN musical_key ELSE ? END,
 		   lufs = ?, peak_db = ?, sample_rate = COALESCE(?, sample_rate), channels = COALESCE(?, channels), analyzed_at = ?
 		 WHERE id = ?`,
 	).bind(a.bpm ?? null, a.key ?? null, a.lufs ?? null, a.peakDb ?? null, a.sampleRate ?? null, a.channels ?? null, now(), versionId);
 }
+
+/** Save where the bars are, and the tempo that comes with them. */
+const barsUpdate = (DB: D1Database, versionId: string, b: BarInfo) =>
+	DB.prepare("UPDATE track_versions SET bars = ?1, bpm = CASE WHEN bpm_manual = 1 THEN bpm ELSE COALESCE(?2, bpm) END WHERE id = ?3").bind(JSON.stringify(b), b.bpm, versionId);
 
 /** Old title normalization (before render words/dates were stripped); existing rows still use it. */
 function legacyTitleKey(title: string): string {
@@ -254,6 +273,7 @@ uploads.post("/:versionId/complete", async (c) => {
 			durationMs,
 			peaks,
 			analysis,
+			bars,
 		}),
 	);
 	const parts = [...input.parts].sort((a, b) => a.partNumber - b.partNumber);
@@ -275,29 +295,25 @@ uploads.post("/:versionId/complete", async (c) => {
 	const slot = newer?.n ?? null;
 
 	// Re-rendering without changing anything (common with an export-folder watcher) shouldn't pile
-	// up identical versions. Size and waveform find the likely ones; only the same bytes count. New
-	// renders are compared with the current version (re-exporting an old mix makes it current
-	// again); back-dated imports with every version, so a back catalog doesn't re-add renders.
-	const alike = peaksJson
-		? await DB.prepare(
-				`SELECT v.* FROM track_versions v JOIN tracks t ON t.id = v.track_id
-				 WHERE v.track_id = ?1 AND v.id != ?2 AND v.status = 'ready' AND (?3 OR v.id = t.current_version_id)
-				   AND v.size_bytes = ?4 AND v.peaks = ?5
-				 ORDER BY v.version_number DESC`,
-			)
-				.bind(v.track_id, v.id, slot != null ? 1 : 0, size, peaksJson)
-				.all<VersionRow>()
-		: null;
-	let same: VersionRow | null = null;
-	for (const x of alike?.results ?? []) {
-		if (await sameAudio(c.env.BUCKET, v.r2_key, x.r2_key)) {
-			same = x;
-			break;
-		}
-	}
+	// up identical versions. Only the same bytes count: every upload is sent in parts of the same
+	// size, so equal files have equal etags (waveforms differ a little between devices).
+	// - The current version, or any version of the same file name: it's that file again, even if
+	//   moving or copying it gave it a new date. An old one must not replace a newer version.
+	// - An old mix under a new name ("song_15" sounding like "song_13"): going back to it on
+	//   purpose, so it becomes current. Unless it's back-dated: then it's a back catalog.
+	const alike = await DB.prepare(
+		`SELECT v.* FROM track_versions v JOIN tracks t ON t.id = v.track_id
+		 WHERE v.track_id = ?1 AND v.id != ?2 AND v.status = 'ready' AND v.size_bytes = ?4
+		   AND (?3 OR v.id = t.current_version_id OR LOWER(v.filename) = LOWER(?5))
+		 ORDER BY v.version_number DESC`,
+	)
+		.bind(v.track_id, v.id, slot != null ? 1 : 0, size, v.filename)
+		.all<VersionRow>();
+	const heads = head ? await Promise.all(alike.results.map((x) => c.env.BUCKET.head(x.r2_key))) : [];
+	const same = alike.results.find((_, i) => heads[i]?.size === size && heads[i]?.etag === head?.etag) ?? null;
 	if (same) {
 		// The name may still add something: "flies 156BPM C#m.wav" re-saved from the same render.
-		await DB.batch([...titleTempoKey(DB, { ...same, filename: v.filename }), DB.prepare("DELETE FROM track_versions WHERE id = ?").bind(v.id)]);
+		await DB.batch([...(input.bars && !same.bars ? [barsUpdate(DB, same.id, input.bars)] : []), ...titleTempoKey(DB, { ...same, filename: v.filename }), DB.prepare("DELETE FROM track_versions WHERE id = ?").bind(v.id)]);
 		c.executionCtx.waitUntil(deleteObjects(c.env.BUCKET, [v.r2_key]));
 		return c.json({ ...(await trackJson(c, v.track_id)), duplicateOfVersion: same.version_number } satisfies CompleteUploadResponse);
 	}
@@ -325,7 +341,8 @@ uploads.post("/:versionId/complete", async (c) => {
 		// created_at is when the upload started, or the render date for back-catalog imports.
 		stmts.push(DB.prepare("UPDATE tracks SET current_version_id = ?, updated_at = MAX(updated_at, ?) WHERE id = ?").bind(v.id, v.created_at, v.track_id));
 		// Tempo/key typed in on the previous version carry over (a new mix rarely changes either).
-		if (prev?.bpm_manual) stmts.push(DB.prepare("UPDATE track_versions SET bpm = ?, bpm_manual = 1 WHERE id = ?").bind(prev.bpm, v.id));
+		// But not a tempo when the new file states its own.
+		if (prev?.bpm_manual && !input.bars?.bpm) stmts.push(DB.prepare("UPDATE track_versions SET bpm = ?, bpm_manual = 1 WHERE id = ?").bind(prev.bpm, v.id));
 		if (prev?.key_manual) stmts.push(DB.prepare("UPDATE track_versions SET musical_key = ?, key_manual = 1 WHERE id = ?").bind(prev.musical_key, v.id));
 	} else {
 		stmts.push(
@@ -333,6 +350,8 @@ uploads.post("/:versionId/complete", async (c) => {
 			DB.prepare("UPDATE track_versions SET version_number = ? WHERE id = ?").bind(slot, v.id),
 		);
 	}
+	const grid = slot == null && prev?.bars ? carryBars(input.bars ?? null, JSON.parse(prev.bars) as BarInfo, sameLength(prev.duration_ms, input.durationMs)) : input.bars;
+	if (grid) stmts.push(barsUpdate(DB, v.id, grid));
 	if (input.analysis) stmts.push(analysisUpdate(DB, v.id, input.analysis));
 	// Tempo/key in the file name beat detection (and a value carried over from the last version).
 	stmts.push(...titleTempoKey(DB, { ...v, bpm_manual: 0, key_manual: 0 }));
@@ -478,12 +497,13 @@ tracks.get("/:id/versions", async (c) => {
 /**
  * Backfill waveform/duration/analysis (computed later by a client that could decode the file), or
  * set tempo/key by hand (`bpm`/`key`: a value pins it, null hands it back to detection).
+ * `fileBars` is what a client read from the file; `bars` is set by hand (null: read the file again).
  */
 tracks.patch("/:id/versions/:versionId", async (c) => {
 	const t = await ownedTrack(c, c.req.param("id"));
 	const v = await ownedVersion(c, c.req.param("versionId"));
 	if (v.track_id !== t.id) fail(404, "not_found", "Version not found.");
-	const input = await body(c, z.object({ durationMs, peaks, analysis, bpm, key: musicalKey }));
+	const input = await body(c, z.object({ durationMs, peaks, analysis, bpm, key: musicalKey, bars, fileBars: bars }));
 	const { DB } = c.env;
 	const stmts = [
 		DB.prepare("UPDATE track_versions SET duration_ms = COALESCE(?, duration_ms), peaks = COALESCE(?, peaks) WHERE id = ?").bind(
@@ -492,13 +512,16 @@ tracks.patch("/:id/versions/:versionId", async (c) => {
 			v.id,
 		),
 	];
+	// Another device may have read or set them meanwhile.
+	if (input.fileBars && !v.bars) stmts.push(barsUpdate(DB, v.id, input.fileBars));
+	if (input.bars !== undefined) stmts.push(input.bars ? barsUpdate(DB, v.id, input.bars) : DB.prepare("UPDATE track_versions SET bars = NULL WHERE id = ?").bind(v.id));
 	if (input.analysis) stmts.push(analysisUpdate(DB, v.id, input.analysis));
 	if (input.bpm !== undefined) {
 		// Clearing a typed tempo also clears analyzed_at so a client re-detects it.
 		stmts.push(
 			input.bpm === null
-				? DB.prepare("UPDATE track_versions SET bpm = NULL, bpm_manual = 0, analyzed_at = NULL WHERE id = ?").bind(v.id)
-				: DB.prepare("UPDATE track_versions SET bpm = ?, bpm_manual = 1 WHERE id = ?").bind(Math.round(input.bpm * 10) / 10, v.id),
+				? DB.prepare("UPDATE track_versions SET bpm = json_extract(bars, '$.bpm'), bpm_manual = 0, analyzed_at = NULL WHERE id = ?").bind(v.id)
+				: DB.prepare("UPDATE track_versions SET bpm = ?, bpm_manual = 1 WHERE id = ?").bind(roundBpm(input.bpm), v.id),
 		);
 	}
 	if (input.key !== undefined) {

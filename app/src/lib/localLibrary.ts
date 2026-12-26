@@ -1,5 +1,6 @@
 // Songs kept only on this device. Answers the same calls the server does for its songs (api.ts sends
 // anything with a "local-" id here), so every screen works the same for both.
+import { carryBars, roundBpm, sameLength } from '@shared/bars';
 import { StemMatcher } from '@shared/stems';
 import { autoStatus, type Note, type NoteKind, tempoKeyFromFilename, titleFromFilename, titleKey, type SplitVersionResponse, type Track, type TrackVersion, TRASH_DAYS, type TrashItem } from '@shared/types';
 
@@ -7,7 +8,7 @@ import type { TrackPatch, VersionPatch } from './api';
 import { ApiError } from './apiError';
 import { deleteRecord, loadRecords, putAudio, putImage, readAudio, readImage, releaseUrl, removeFile, saveRecord, urlOf } from './localFiles';
 import type { LocalRecord, LocalVersion } from './localFiles.types';
-import type { LocalAnalysis, UploadSource } from './source';
+import type { Measured, UploadSource } from './source';
 
 const PREFIX = 'local-';
 const DONE_KEEP_MS = 14 * 24 * 3600_000;
@@ -132,18 +133,18 @@ export const local = {
   },
 
   /** Adds a file: a new song, a stem of one here, or a new version of one with the same name (or of `trackId`). */
-  add(source: UploadSource, a: LocalAnalysis | null, trackId?: string): Promise<Added> {
+  add(source: UploadSource, a: Measured | null, trackId?: string): Promise<Added> {
     const run = adding.then(() => local.addNow(source, a, trackId));
     adding = run.catch(() => {});
     return run;
   },
 
-  async addNow(source: UploadSource, a: LocalAnalysis | null, trackId?: string): Promise<Added> {
+  async addNow(source: UploadSource, a: Measured | null, trackId?: string): Promise<Added> {
     if (!owner) throw new ApiError(401, 'signed_out', 'Sign in first.');
-    const title = titleFromFilename(source.name);
+    const title = source.newSong ?? titleFromFilename(source.name);
     const key = titleKey(title);
-    let rec = trackId ? need(trackId) : [...recs.values()].find((r) => !r.track.parentId && namesOf(r).includes(key));
-    const stem = rec ? null : stemOf(title);
+    let rec = trackId ? need(trackId) : source.newSong ? undefined : [...recs.values()].find((r) => !r.track.parentId && namesOf(r).includes(key));
+    const stem = rec || source.newSong ? null : stemOf(title);
     if (stem?.sure) {
       rec = [...recs.values()].find(
         (r) => r.track.parentId === stem.songId && (titleKey(r.track.title) === stem.stemKey || r.versions.some((v) => titleKey(titleFromFilename(v.filename)) === key)),
@@ -164,8 +165,9 @@ export const local = {
     const now = Date.now();
     // Tempo/key in the file name beat what was typed on the last version, which beats detection.
     const named = tempoKeyFromFilename(source.name);
-    const bpm = named.bpm ?? (prev?.bpmManual ? prev.bpm : null);
+    const bpm = named.bpm ?? (prev?.bpmManual && !a?.bars?.bpm ? prev.bpm : null);
     const musicalKey = named.keys.length === 1 ? named.keys[0]! : prev?.keyManual ? prev.key : null;
+    const bars = carryBars(a?.bars ?? null, prev?.bars ?? null, sameLength(prev?.durationMs, a?.durationMs));
     const version: LocalVersion = {
       id: versionId,
       trackId: id,
@@ -175,7 +177,7 @@ export const local = {
       sizeBytes: source.size,
       durationMs: a?.durationMs ?? null,
       peaks: a?.peaks ?? null,
-      bpm: bpm ?? a?.analysis?.bpm ?? null,
+      bpm: bpm ?? bars?.bpm ?? a?.analysis?.bpm ?? null,
       key: musicalKey ?? a?.analysis?.key ?? null,
       lufs,
       peakDb: a?.analysis?.peakDb ?? null,
@@ -184,6 +186,7 @@ export const local = {
       analyzed: !!a?.analysis,
       bpmManual: bpm != null,
       keyManual: musicalKey != null,
+      bars,
       createdAt: now,
       file,
     };
@@ -206,6 +209,7 @@ export const local = {
             currentVersionId: versionId,
             notes: [],
             cover: null,
+            ...(source.newSong ? { ownSong: true } : {}),
             track: {
               title: stem?.sure ? stem.stemTitle : title,
               status: 'idea',
@@ -224,7 +228,7 @@ export const local = {
             },
           };
       await commit(next);
-      return { track: toTrack(next), versionNumber: version.versionNumber, filed: rec || stem?.sure ? [] : await local.adoptStems(id) };
+      return { track: toTrack(next), versionNumber: version.versionNumber, filed: rec || stem?.sure || source.newSong ? [] : await local.adoptStems(id) };
     } catch (e) {
       await discard(file);
       throw e;
@@ -418,14 +422,19 @@ export const local = {
     const v = rec.versions.find((x) => x.id === versionId);
     if (!v) throw new ApiError(404, 'not_found', 'Version not found.');
     const next: LocalVersion = { ...v, durationMs: p.durationMs ?? v.durationMs, peaks: p.peaks ?? v.peaks };
+    const bars = p.bars !== undefined ? p.bars : !v.bars && p.fileBars ? p.fileBars : undefined;
+    if (bars !== undefined) {
+      next.bars = bars;
+      if (bars?.bpm && !v.bpmManual) next.bpm = bars.bpm;
+    }
     if (p.analysis) {
       const a = p.analysis;
-      if (!v.bpmManual) next.bpm = a.bpm ?? null;
+      if (!v.bpmManual) next.bpm = next.bars?.bpm ?? a.bpm ?? null;
       if (!v.keyManual) next.key = a.key ?? null;
       Object.assign(next, { lufs: a.lufs ?? null, peakDb: a.peakDb ?? null, sampleRate: a.sampleRate ?? v.sampleRate, channels: a.channels ?? v.channels, analyzed: true });
     }
     // Typed values stick; clearing one asks for it to be detected again.
-    if (p.bpm !== undefined) Object.assign(next, p.bpm === null ? { bpm: null, bpmManual: false, analyzed: false } : { bpm: Math.round(p.bpm * 10) / 10, bpmManual: true });
+    if (p.bpm !== undefined) Object.assign(next, p.bpm === null ? { bpm: next.bars?.bpm ?? null, bpmManual: false, analyzed: false } : { bpm: roundBpm(p.bpm), bpmManual: true });
     if (p.key !== undefined) Object.assign(next, p.key ? { key: p.key, keyManual: true } : { key: null, keyManual: false, analyzed: false });
     await commit({ ...rec, versions: rec.versions.map((x) => (x.id === versionId ? next : x)) });
     return toVersion(next);

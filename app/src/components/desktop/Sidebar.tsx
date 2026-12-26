@@ -1,6 +1,6 @@
 import { STATUS_COLORS, TRACK_STATUSES, type Collection } from '@shared/types';
 import { router } from 'expo-router';
-import { FolderSync, History, Layers, Library, ListTodo, PanelLeft, Plus, Search, Settings } from 'lucide-react-native';
+import { FolderSync, History, Layers, Library, ListTodo, PanelLeft, Plus, Scissors, Search, Settings } from 'lucide-react-native';
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 
@@ -10,6 +10,7 @@ import { Avatar } from '@/components/Cover';
 import { addSongs } from '@/components/localSongs';
 import { IconButton, Text } from '@/components/primitives';
 import { createTag } from '@/components/TagManager';
+import { BetaTag } from '@/components/tools/shared';
 import { UploadTray } from '@/components/UploadTray';
 import { chooseWatchFolder, isDesktop, isMacDesktop, modKey, useWatcher } from '@/lib/desktop';
 import { pickAudio } from '@/lib/pick';
@@ -141,6 +142,9 @@ export function Sidebar({ style, onNavigate, hideToggle }: { style?: object; onN
           <CollectionRow key={c.id} collection={c} onPress={nav(`/collections/${c.id}`)} />
         ))}
         {!collections.length ? <Hint label="New collection" sub="A pack for an artist, or a playlist" onPress={() => void createCollection()} /> : null}
+
+        <SectionHead title="Extras" />
+        <NavRow path="/tools" under icon={ic(Scissors)} label="Tools" tag={<BetaTag />} onPress={nav('/tools')} />
       </ScrollView>
 
       <View style={{ paddingHorizontal: 8 }}>
@@ -195,6 +199,8 @@ function NavRow({
   countColor,
   onPress,
   onMenu,
+  tag,
+  under,
 }: {
   path: string;
   icon: ReactNode;
@@ -203,8 +209,11 @@ function NavRow({
   countColor?: string;
   onPress: (newTab?: boolean) => void;
   onMenu?: () => void;
+  tag?: ReactNode;
+  /** Also lit up on the pages under it. */
+  under?: boolean;
 }) {
-  const active = useUi((s) => s.path === path);
+  const active = useUi((s) => s.path === path || (!!under && s.path.startsWith(`${path}/`)));
   const [hover, hoverProps] = useHover();
   return (
     <View
@@ -214,6 +223,7 @@ function NavRow({
       <Text numberOfLines={1} style={{ flex: 1, fontSize: 13, color: colors.text }}>
         {label}
       </Text>
+      {tag}
       {count ? <Text style={[styles.count, countColor ? { color: countColor } : null]}>{count}</Text> : null}
     </View>
   );

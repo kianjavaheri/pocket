@@ -2,7 +2,11 @@ import type { AudioAnalysis } from '@shared/types';
 import { requireOptionalNativeModule } from 'expo-modules-core';
 
 type Result = { durationMs: number; peaks: number[]; analysis?: AudioAnalysis };
-type Native = { analyze(uri: string, ext: string, count: number): Promise<Result> };
+type Native = {
+  analyze(uri: string, ext: string, count: number): Promise<Result>;
+  /** Missing from older native builds. */
+  toWav?(source: string, dest: string, bits: number): Promise<void>;
+};
 
 // Optional so a JS bundle that's newer than the installed native build degrades to "no waveform".
 const native = requireOptionalNativeModule<Native>('PocketAnalysis');
@@ -20,4 +24,10 @@ export async function analyzeAudio(uri: string, ext: string, count: number): Pro
   } catch {
     return null;
   }
+}
+
+/** Writes the sound of an audio or video file on this device as a WAV at `dest`. */
+export async function convertToWav(source: string, dest: string, bits: 16 | 24): Promise<void> {
+  if (!native?.toWav) throw new Error('Update Pocket on this iPhone to do that.');
+  await native.toWav(source, dest, bits);
 }

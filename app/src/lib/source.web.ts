@@ -63,3 +63,12 @@ export function computePeaks(audio: AudioBuffer, count = PEAK_COUNT): number[] {
 export function fromUri(): UploadSource {
   throw new Error('File URIs are only used on native');
 }
+
+/** Bytes [start, end) of a file on this device (blob:) or a stream URL. */
+export async function bytesOf(url: string, start: number, end: number): Promise<Uint8Array> {
+  if (!/^https?:/.test(url)) return new Uint8Array(await (await (await fetch(url)).blob()).slice(start, end).arrayBuffer());
+  const res = await fetch(url, { headers: { Range: `bytes=${start}-${end - 1}` } });
+  // Anything else would be the whole song.
+  if (res.status !== 206) throw new Error('No partial content');
+  return new Uint8Array(await res.arrayBuffer());
+}

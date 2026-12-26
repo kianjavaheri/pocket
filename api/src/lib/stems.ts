@@ -95,15 +95,15 @@ export async function sameAudio(bucket: R2Bucket, a: string, b: string): Promise
 	return !!x && !!y && x.size === y.size && x.etag === y.etag;
 }
 
-type VersionLite = { id: string; r2_key: string; bpm: number | null; bpm_manual: number; musical_key: string | null; key_manual: number; size_bytes: number; peaks: string };
+type VersionLite = { id: string; r2_key: string; bpm: number | null; bpm_manual: number; musical_key: string | null; key_manual: number; size_bytes: number; peaks: string; bars: string | null };
 
 /**
  * Delete versions of a track whose audio is identical to an earlier version, keeping the earlier one.
- * Tempo/key someone pinned on the dropped copy moves to the kept one. Returns dropped id → kept id.
+ * Tempo, key and bars someone set on the dropped copy move to the kept one. Returns dropped id → kept id.
  */
 async function dropDuplicateVersions(DB: D1Database, trackId: string, waitUntil: (p: Promise<unknown>) => void, bucket: R2Bucket): Promise<Map<string, string>> {
 	const { results } = await DB.prepare(
-		`SELECT id, r2_key, bpm, bpm_manual, musical_key, key_manual, size_bytes, peaks FROM track_versions
+		`SELECT id, r2_key, bpm, bpm_manual, musical_key, key_manual, size_bytes, peaks, bars FROM track_versions
 		 WHERE track_id = ? AND status = 'ready' AND peaks IS NOT NULL ORDER BY created_at, id`,
 	)
 		.bind(trackId)
@@ -127,6 +127,7 @@ async function dropDuplicateVersions(DB: D1Database, trackId: string, waitUntil:
 		const keep = d.keep_id;
 		if (d.bpm_manual) stmts.push(DB.prepare("UPDATE track_versions SET bpm = ?, bpm_manual = 1 WHERE id = ? AND bpm_manual = 0").bind(d.bpm, keep));
 		if (d.key_manual) stmts.push(DB.prepare("UPDATE track_versions SET musical_key = ?, key_manual = 1 WHERE id = ? AND key_manual = 0").bind(d.musical_key, keep));
+		if (d.bars) stmts.push(DB.prepare("UPDATE track_versions SET bars = ?1 WHERE id = ?2 AND (bars IS NULL OR (json_extract(?1, '$.manual') = 1 AND json_extract(bars, '$.manual') IS NULL))").bind(d.bars, keep));
 		stmts.push(
 			DB.prepare("UPDATE notes SET version_id = ?1 WHERE version_id = ?2").bind(keep, d.id),
 			DB.prepare("UPDATE notes SET done_version_id = ?1 WHERE done_version_id = ?2").bind(keep, d.id),

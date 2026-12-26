@@ -9,6 +9,7 @@ import Animated from 'react-native-reanimated';
 import { AppIconPicker } from '@/components/AppIconPicker';
 import { Avatar } from '@/components/Cover';
 import { UPLOAD_TO_LABELS } from '@/components/localSongs';
+import { openPassword, passwordLabel } from '@/components/PasswordSheet';
 import { Button, Field, IconButton, Text } from '@/components/primitives';
 import { useSeekStyle } from '@/components/seekStyle';
 import { askToSignOut, fmtBytes, renameMe, REPEAT_OPTIONS, storageOf } from '@/components/settingsActions';
@@ -266,6 +267,12 @@ function useSections(): Section[] {
             words: 'display name email rename',
             icon: <Avatar name={user?.displayName ?? ''} size={36} />,
             control: <Button title="Rename" variant="secondary" onPress={() => void renameMe()} />,
+          },
+          {
+            label: 'Password',
+            description: user?.hasPassword === false ? 'You sign in with Apple' : undefined,
+            words: 'change reset forgot security',
+            control: <Button title={passwordLabel(user?.hasPassword)} variant="secondary" onPress={openPassword} />,
           },
         ],
       },

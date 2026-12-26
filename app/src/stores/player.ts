@@ -1,11 +1,13 @@
 import type { Track, TrackVersion } from '@shared/types';
 import { useEffect, useRef } from 'react';
 import { Platform } from 'react-native';
+import { mapLoop } from '@shared/bars';
 import { create } from 'zustand';
 
 import { api, type VersionPatch } from '@/lib/api';
 import { backfillAnalysis } from '@/lib/backfill';
 import { engine } from '@/lib/engine';
+import { fillBars } from '@/lib/fileBars';
 import type { EngineLoop, EngineSource } from '@/lib/engine.types';
 import { markPlayed } from '@/lib/history';
 import { patchFrom } from '@/lib/measure';
@@ -34,7 +36,7 @@ interface PlayerState {
   duration: number; // seconds
   volume: number; // 0..1
   muted: boolean;
-  /** A/B loop on one track (seconds). Survives switching versions of that track. */
+  /** A/B loop on one track (seconds). Switching versions of that track keeps it on the same bars. */
   loop: Loop | null;
   /** Next picks a random song from the queue that hasn't played yet (a toggle, like Spotify's). */
   shuffle: boolean;
@@ -66,6 +68,8 @@ interface PlayerState {
   setLoop(loop: Loop | null, keepPlayhead?: boolean): void;
   /** Keep playback and the queue intact when `oldTrackId` is merged as a version of `merged`. */
   replaceTrack(oldTrackId: string, merged: Track): void;
+  /** Put back what was on when Pocket was closed, paused. Nothing loads until play is pressed. */
+  restore(queue: QueueItem[], index: number, position: number, duration: number, loop: Loop | null): void;
   /** Take songs that no longer exist out of the queue (never the one playing). */
   dropMissing(): void;
 }
@@ -98,6 +102,12 @@ const patched = new Set<string>();
 let played: number[] = [];
 
 const randomOf = (xs: number[]) => xs[Math.floor(Math.random() * xs.length)];
+
+/** Links to the audio say when they stop working. */
+const linkExpired = (url: string) => {
+  const exp = /[?&]exp=(\d+)/.exec(url)?.[1];
+  return !!exp && Number(exp) < Date.now() + 60_000;
+};
 
 const sourceOf = (v: TrackVersion): EngineSource => ({ id: v.id, url: v.url, filename: v.filename });
 
@@ -201,7 +211,13 @@ export const usePlayer = create<PlayerState>((set, get) => {
         if (!t?.currentVersion || (q.pinned && t.currentVersion.id !== q.version.id)) return q;
         return { ...q, version: t.currentVersion };
       });
-      const item = fresh[index]!;
+      let item = fresh[index]!;
+      // A mix picked by hand isn't in the library, so its link isn't renewed with it.
+      if (item.pinned && linkExpired(item.version.url) && !engine.localFile(item.version.id)) {
+        const renewed = (await api.versions(item.trackId).catch(() => [])).find((v) => v.id === item.version.id);
+        if (my !== token) return;
+        if (renewed) fresh[index] = item = { ...item, version: renewed };
+      }
       set({ queue: fresh });
       setInUse(item.version.id);
       const loopAsked = loopFor(item);
@@ -324,6 +340,8 @@ export const usePlayer = create<PlayerState>((set, get) => {
       const { queue, index } = get();
       // Comparing versions of the song that's on: swap it in place, the rest of the queue stays.
       if (queue[index]?.trackId === trackId) {
+        const loop = get().loop;
+        if (loop?.trackId === trackId) set({ loop: mapLoop(loop, queue[index].version, version) });
         await load(
           queue.map((q, i) => (i === index ? { trackId, version, pinned } : q)),
           index,
@@ -332,6 +350,16 @@ export const usePlayer = create<PlayerState>((set, get) => {
         return;
       }
       await load([{ trackId, version, pinned }], 0, atSeconds, true);
+    },
+
+    restore(queue, index, position, duration, loop) {
+      const item = queue[index];
+      if (!item || get().queue.length) return;
+      const length = item.version.durationMs ? item.version.durationMs / 1000 : duration;
+      played = [index];
+      // A newer mix may have come in meanwhile, and be shorter.
+      set({ queue, index, position: length && position >= length ? 0 : position, duration: length, loop: loop?.trackId === item.trackId ? loop : null });
+      set({ upNext: pickNext() });
     },
 
     toggleShuffle() {
@@ -536,6 +564,8 @@ function onItemStarted(item: QueueItem, duration: number) {
     patched.add(item.version.id);
     void persistVersionPatch(item.trackId, item.version.id, { durationMs: Math.round(duration * 1000) });
   }
+  // Tempo and sections written in the file (songs from before Pocket read them).
+  void fillBars(item.trackId, item.version).then((v) => v && keepVersion(item.trackId, v));
   if ((item.version.peaks && item.version.analyzed) || patched.has(`measure:${item.version.id}`)) return;
   // The phone now has the file locally (downloaded or cached for playback); web analyzes the stream.
   const local = engine.localFile(item.version.id) ?? useDownloads.getState().localUri(item.version.id);
@@ -546,13 +576,18 @@ function onItemStarted(item: QueueItem, duration: number) {
   });
 }
 
+/** Show a version's new details everywhere it's in use. */
+export function keepVersion(trackId: string, v: TrackVersion) {
+  const t = trackById(trackId);
+  if (t?.currentVersion?.id === v.id) useLibrary.getState().upsertTrack({ ...t, currentVersion: v });
+  const q = usePlayer.getState().queue;
+  usePlayer.setState({ queue: q.map((i) => (i.version.id === v.id ? { ...i, version: { ...i.version, ...v, url: i.version.url } } : i)) });
+}
+
 export async function persistVersionPatch(trackId: string, versionId: string, patch: VersionPatch) {
   try {
     const v = await api.patchVersion(trackId, versionId, patch);
-    const t = trackById(trackId);
-    if (t?.currentVersion?.id === versionId) useLibrary.getState().upsertTrack({ ...t, currentVersion: v });
-    const q = usePlayer.getState().queue;
-    usePlayer.setState({ queue: q.map((i) => (i.version.id === versionId ? { ...i, version: { ...i.version, ...v, url: i.version.url } } : i)) });
+    keepVersion(trackId, v);
     return v;
   } catch {
     // Best-effort; another client will fill it in.

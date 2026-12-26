@@ -1,4 +1,4 @@
-import type { Library, Pack, Tag, Track, TrackStatus, TrackVersion } from "../../../shared/types.ts";
+import type { BarInfo, Library, Pack, Tag, Track, TrackStatus, TrackVersion } from "../../../shared/types.ts";
 import { signMediaUrl } from "./media.ts";
 
 export interface Ctx {
@@ -28,6 +28,8 @@ export interface VersionRow {
 	analyzed_at: number | null;
 	bpm_manual: number;
 	key_manual: number;
+	/** JSON (BarInfo). */
+	bars: string | null;
 	created_at: number;
 }
 
@@ -73,6 +75,7 @@ export async function toVersion(ctx: Ctx, v: VersionRow): Promise<TrackVersion> 
 		analyzed: v.analyzed_at != null,
 		bpmManual: !!v.bpm_manual,
 		keyManual: !!v.key_manual,
+		bars: v.bars ? (JSON.parse(v.bars) as BarInfo) : null,
 		createdAt: v.created_at,
 	};
 }

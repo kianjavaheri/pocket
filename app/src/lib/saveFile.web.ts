@@ -4,6 +4,7 @@ import type { Track } from '@shared/types';
 import { trackById, useLibrary } from '@/stores/library';
 import { isDesktop, markSaved } from './desktop';
 import { isLocalId } from './localLibrary';
+import type { UploadSource } from './source';
 
 export const canSaveMany = true;
 
@@ -51,20 +52,60 @@ export async function saveSongFiles(picked: Track[]): Promise<number> {
   }
   const folder = await dialog.open({ directory: true, defaultPath: await path.downloadDir(), title: `Save ${tracks.length} songs to…` });
   if (typeof folder !== 'string') return 0;
-  /** Never over a file that's already there (two songs can share a file name, or this is the export folder). */
-  const freeName = async (name: string) => {
-    const dot = name.lastIndexOf('.');
-    const [stem, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
-    for (let n = 1; ; n++) {
-      const target = await path.join(folder, n === 1 ? name : `${stem} (${n})${ext}`);
-      if (!(await fs.exists(target))) return target;
-    }
-  };
   for (const t of tracks) {
     const bytes = await fetchBytes(t);
-    const target = await freeName(safeName(t.currentVersion!.filename));
+    const target = await freeName(folder, safeName(t.currentVersion!.filename));
     await fs.writeFile(target, bytes);
     await markSaved(target).catch(() => {});
   }
   return tracks.length;
+}
+
+/** Never over a file that's already there (two songs can share a file name, or this is the export folder). */
+async function freeName(folder: string, name: string) {
+  const { exists } = await import('@tauri-apps/plugin-fs');
+  const { join } = await import('@tauri-apps/api/path');
+  const dot = name.lastIndexOf('.');
+  const [stem, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
+  for (let n = 1; ; n++) {
+    const target = await join(folder, n === 1 ? name : `${stem} (${n})${ext}`);
+    if (!(await exists(target))) return target;
+  }
+}
+
+/** Files made here (cut pieces): one gets a Save dialog, several a folder. Resolves with how many were saved. */
+export async function saveMade(files: UploadSource[]): Promise<number> {
+  const bytes = async (f: UploadSource) => (await f.readChunk(0, f.size)) as Blob;
+  if (!files.length) return 0;
+  if (!isDesktop) {
+    for (const f of files) {
+      const url = URL.createObjectURL(await bytes(f));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = safeName(f.name);
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      if (files.length > 1) await new Promise((r) => setTimeout(r, 400)); // browsers drop rapid-fire downloads
+    }
+    return files.length;
+  }
+  const dialog = await import('@tauri-apps/plugin-dialog');
+  const fs = await import('@tauri-apps/plugin-fs');
+  const path = await import('@tauri-apps/api/path');
+  const write = async (target: string, f: UploadSource) => {
+    await fs.writeFile(target, new Uint8Array(await (await bytes(f)).arrayBuffer()));
+    await markSaved(target).catch(() => {});
+  };
+  if (files.length === 1) {
+    const target = await dialog.save({ defaultPath: await path.join(await path.downloadDir(), safeName(files[0]!.name)) });
+    if (!target) return 0;
+    await write(target, files[0]!);
+    return 1;
+  }
+  const folder = await dialog.open({ directory: true, defaultPath: await path.downloadDir(), title: `Save ${files.length} files to…` });
+  if (typeof folder !== 'string') return 0;
+  for (const f of files) await write(await freeName(folder, safeName(f.name)), f);
+  return files.length;
 }

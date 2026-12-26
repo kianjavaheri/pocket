@@ -47,7 +47,7 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "Pick a photo to use as a song's cover.",
+          "photosPermission": "Pick a photo for a song's cover, or a video to take the sound from.",
           "cameraPermission": false,
           "microphonePermission": false
         }

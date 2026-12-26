@@ -9,9 +9,15 @@ import { api, ApiError } from '@/lib/api';
 import { deviceName, useAuth } from '@/stores/auth';
 import { colors, fonts } from '@/theme';
 
+/** 'forgot' asks for the address, 'reset' for the code that was sent to it. */
+type Mode = 'login' | 'signup' | 'forgot' | 'reset';
+const SUBMIT: Record<Mode, string> = { login: 'Sign in', signup: 'Create account', forgot: 'Email me a code', reset: 'Save and sign in' };
+
 export default function SignIn() {
   const insets = useSafeAreaInsets();
-  const [mode, setMode] = useState<'login' | 'signup'>('login');
+  const [mode, setMode] = useState<Mode>('login');
+  const [code, setCode] = useState('');
+  const [note, setNote] = useState<string | null>(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -22,10 +28,28 @@ export default function SignIn() {
     if (Platform.OS === 'ios') void AppleAuthentication.isAvailableAsync().then(setAppleAvailable);
   }, []);
 
+  const go = (to: Mode) => {
+    setMode(to);
+    setError(null);
+    setNote(null);
+    setPassword('');
+    setCode('');
+  };
+  const newPassword = mode === 'signup' || mode === 'reset';
+  const ready = !!email && (mode === 'forgot' || !!password) && (mode !== 'reset' || !!code.trim());
+
   const submit = async () => {
+    if (!ready || busy) return;
     setError(null);
     setBusy(true);
     try {
+      if (mode === 'forgot') {
+        await api.forgotPassword(email.trim());
+        go('reset');
+        setNote(`If ${email.trim()} has a Pocket account, a code is on its way. It works for 15 minutes.`);
+        return;
+      }
+      if (mode === 'reset') return await useAuth.getState().signedIn(await api.resetPassword(email.trim(), code, password, deviceName()));
       const res = mode === 'login' ? await api.login(email, password, deviceName()) : await api.signup(email, password, deviceName());
       await useAuth.getState().signedIn(res);
     } catch (e) {
@@ -96,22 +120,40 @@ export default function SignIn() {
             autoComplete="email"
             keyboardType="email-address"
             textContentType="emailAddress"
+            editable={mode !== 'reset'}
+            onSubmitEditing={mode === 'forgot' ? submit : undefined}
           />
-          <Field
-            value={password}
-            onChangeText={setPassword}
-            placeholder={mode === 'signup' ? 'Password (8+ characters)' : 'Password'}
-            secureTextEntry
-            autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
-            textContentType={mode === 'signup' ? 'newPassword' : 'password'}
-            onSubmitEditing={submit}
-            returnKeyType="go"
-          />
+          {mode === 'reset' ? (
+            <Field value={code} onChangeText={setCode} placeholder="Code from the email" autoComplete="one-time-code" textContentType="oneTimeCode" keyboardType="number-pad" autoFocus />
+          ) : null}
+          {mode === 'forgot' ? null : (
+            <Field
+              value={password}
+              onChangeText={setPassword}
+              placeholder={mode === 'reset' ? 'New password (8+ characters)' : mode === 'signup' ? 'Password (8+ characters)' : 'Password'}
+              secureTextEntry
+              autoComplete={newPassword ? 'new-password' : 'current-password'}
+              textContentType={newPassword ? 'newPassword' : 'password'}
+              onSubmitEditing={submit}
+              returnKeyType="go"
+            />
+          )}
+          {note ? <Text variant="caption">{note}</Text> : null}
           {error ? <Text style={{ color: colors.danger, fontSize: 14 }}>{error}</Text> : null}
-          <Button title={mode === 'login' ? 'Sign in' : 'Create account'} onPress={submit} loading={busy} disabled={!email || !password} />
-          <Touchable onPress={() => setMode(mode === 'login' ? 'signup' : 'login')} style={{ alignItems: 'center', paddingVertical: 10 }}>
+          <Button title={SUBMIT[mode]} onPress={submit} loading={busy} disabled={!ready} />
+          {mode === 'login' ? (
+            <Touchable onPress={() => go('forgot')} style={{ alignItems: 'center', paddingTop: 6 }}>
+              <Text variant="caption">Forgot password?</Text>
+            </Touchable>
+          ) : null}
+          {mode === 'reset' ? (
+            <Touchable onPress={() => go('forgot')} style={{ alignItems: 'center', paddingTop: 6 }}>
+              <Text variant="caption">Send a new code</Text>
+            </Touchable>
+          ) : null}
+          <Touchable onPress={() => go(mode === 'login' ? 'signup' : 'login')} style={{ alignItems: 'center', paddingVertical: 10 }}>
             <Text variant="caption">
-              {mode === 'login' ? 'New here? ' : 'Have an account? '}
+              {mode === 'login' ? 'New here? ' : mode === 'signup' ? 'Have an account? ' : 'Remembered it? '}
               <Text style={{ color: colors.text, fontFamily: fonts.semibold }}>{mode === 'login' ? 'Create an account' : 'Sign in'}</Text>
             </Text>
           </Touchable>

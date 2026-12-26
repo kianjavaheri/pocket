@@ -78,6 +78,15 @@ assert(!t.duplicateOfVersion && t.currentVersion.filename === "Song_4.wav" && t.
 t = await upload("Song_5.wav", 1);
 assert(t.duplicateOfVersion === 4, `unchanged re-export dropped: ${t.duplicateOfVersion}`);
 
+// Moving an old file into the export folder can give it a new date: still the version it was, whatever the waveform.
+r = await api("POST", "/api/uploads/check", { files: [{ filename: "Song_2.wav", sizeBytes: 3000, modifiedAt: now - 5 * DAY }] });
+assert(JSON.stringify(r.json.existing) === "[0]", `moved file known: ${JSON.stringify(r.json)}`);
+t = await upload("song_2.WAV", 2, { exportedAt: Date.now(), seed: 2.01 });
+assert(t.duplicateOfVersion === 2 && t.versionCount === 4 && t.currentVersion.filename === "Song_4.wav", `re-dated old file dropped: ${t.duplicateOfVersion} ${t.versionCount} ${t.currentVersion.filename}`);
+// The same name with other audio is a new render.
+t = await upload("Song_2.wav", 7);
+assert(!t.duplicateOfVersion && t.versionCount === 5 && t.currentVersion.versionNumber === 5, "same name, new audio: new version");
+
 // A song that only exists in the back catalog keeps its render date for "Recent".
 t = await upload("Old Idea.wav", 9, { exportedAt: now - 30 * DAY });
 assert(Math.abs(t.updatedAt - (now - 30 * DAY)) < 2000 && Math.abs(t.currentVersion.createdAt - (now - 30 * DAY)) < 2000, `back-dated track dates: ${new Date(t.updatedAt).toISOString()}`);

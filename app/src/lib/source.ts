@@ -1,7 +1,8 @@
 // Native upload sources: files picked from the iOS Files app / share sheet.
+import { fetch } from 'expo/fetch';
 import { File, FileMode } from 'expo-file-system';
 
-import type { AudioAnalysis } from '@shared/types';
+import type { AudioAnalysis, BarInfo } from '@shared/types';
 
 import { analyzeAudio } from '../../modules/pocket-analysis';
 
@@ -11,6 +12,9 @@ export interface LocalAnalysis {
   /** Tempo, key, loudness, format — absent when the platform couldn't measure them. */
   analysis?: AudioAnalysis | null;
 }
+
+/** Everything a file says about itself that could be read here. */
+export type Measured = Partial<LocalAnalysis> & { bars?: BarInfo | null };
 
 export interface UploadSource {
   name: string;
@@ -34,6 +38,10 @@ export interface UploadSource {
   key?: string;
   /** Deletes the temporary copy it reads from, once it's no longer needed. */
   dispose?: () => void;
+  /** Bars and sections, when whoever made the file knows them (a piece cut from a song). */
+  bars?: BarInfo | null;
+  /** A new song with this title, even when the name looks like another song's version or stem. */
+  newSong?: string;
   /** Part of a big batch: no per-file toasts. */
   quiet?: boolean;
 }
@@ -65,4 +73,13 @@ export function fromUri(uri: string, name: string, mime: string | undefined, siz
 
 export function fromBrowserFile(_file: unknown): UploadSource {
   throw new Error('Browser files are only available on web');
+}
+
+/** Bytes [start, end) of a file on this device or a stream URL. */
+export async function bytesOf(url: string, start: number, end: number): Promise<Uint8Array> {
+  if (!/^https?:/.test(url)) return (await fromUri(url, '', undefined).readChunk(start, end)) as Uint8Array;
+  const res = await fetch(url, { headers: { Range: `bytes=${start}-${end - 1}` } });
+  // Anything else would be the whole song.
+  if (res.status !== 206) throw new Error('No partial content');
+  return new Uint8Array(await res.arrayBuffer());
 }

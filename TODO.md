@@ -2,10 +2,9 @@
 
 Ideas we've agreed to build, but not yet.
 
-## Audio tools
-- **Audio from video.** Import a video (screen recording, phone clip, downloaded video) and keep just its audio as a new song (MP3 or WAV).
-- **Trim.** Cut silence or extra material off the start and end of a version. Save it as a new version so the original stays.
-- **Chop.** Split a version at the playhead, or export just a selection (the loop region is a natural starting point).
+## Tools (beta), what's left
+- Audio from video, Trim and Chop are built (Tools in the sidebar, or Profile on the iPhone). They save WAV only; MP3 would need an encoder.
+- Fades, and a zoomed-in view for exact edits.
 
 ## Feedback still to come
 - A friend is going to list what bothered them in other music apps they've used. Add those here when they arrive.
@@ -21,7 +20,7 @@ Ideas we've agreed to build, but not yet.
 
 Gaps worth closing first:
 - **Device-only songs, the rest of it.** The iPhone share sheet and the desktop export folder still always upload; device-only songs can't go in collections; there's no way to take a cloud song back to one device.
-- **Change or reset a password.** Neither exists.
+- **Emailed password codes.** Built, but off until there's a domain to send from (README, "Password emails").
 - **Export folder on an external or network drive.** Pocket can lose access to it after a restart until the folder is chosen again.
 
 Nice to have:

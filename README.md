@@ -50,6 +50,12 @@ shared/   Dependency-free TS shared by api/ and app/: wire types, design tokens,
   only” (per track, per device). Playback prefers the local file.
 - **Auth**: email/password (PBKDF2) and Sign in with Apple; opaque bearer session tokens
   (hashed in D1, 180-day sliding expiry).
+- **Passwords**: changing one takes the current password, or signing in with Apple again (iPhone).
+  It signs out every other device. Forgotten ones use an emailed code (see “Password emails”).
+- **Tools (beta)**: audio from video, trim and chop. `shared/wav.ts` cuts WAVs without re-encoding and
+  `shared/mp4.ts` finds the sound in MP4/MOV without reading the picture. Other formats are decoded first
+  (`app/src/lib/wavFiles.web.ts`; on the iPhone `modules/pocket-analysis/ios/AudioConverter.swift`).
+  Results are always new versions, songs or files.
 - **Share links**: `/s/<token>` is a standalone player page; links can be revoked.
 
 ## Develop
@@ -61,10 +67,17 @@ cf d1 migrations apply 71fe079c-8020-4bf8-b58d-569288f3c0f5 --local
 cf dev --port 8788
 node scripts/smoke.mjs                 # 48 end-to-end checks
 node scripts/smoke-trash.mjs http://localhost:8788          # Recently deleted (local server only)
+node scripts/smoke-bars.mjs http://localhost:8788           # bars and sections
+node scripts/smoke-passwords.mjs http://localhost:8788       # changing and resetting a password (local server only)
+node ../app/test/editing.mjs          # trim, chop, sound from videos (needs ffmpeg)
+sh ../app/modules/pocket-analysis/test/run.sh     # the iPhone's converter, run on the Mac
 node ../app/test/outbox.mjs           # offline edits
 node ../app/test/local-trash.mjs      # Recently deleted, device-only songs
 node ../app/test/phone-start.mjs      # every iPhone screen loads (no browser-only code on start)
 node ../app/test/web-audio.mjs        # desktop playback after sitting idle or asleep
+node ../app/test/export-folder.mjs    # what the desktop export folder uploads
+node ../app/test/bars.mjs             # tempo and markers from WAVs, bar counting (add a .wav path to see what one says)
+node ../app/test/resume.mjs           # opens where you left off
 node ../app/modules/pocket-uploads/test/run.mjs   # iPhone background uploads, run on the Mac against :8788
 
 # App — web against local API
@@ -79,7 +92,18 @@ EXPO_PUBLIC_API_URL=http://localhost:8788 npx expo start --web
 ```sh
 cd app && npm run build:web        # exports app/dist (served as Worker static assets)
 cd ../api && cf deploy             # API + web app
-cf d1 migrations apply 71fe079c-8020-4bf8-b58d-569288f3c0f5   # when migrations change
+cf d1 migrations apply 71fe079c-8020-4bf8-b58d-569288f3c0f5   # when migrations change: run this BEFORE cf deploy
+```
+
+### Password emails
+
+Off until Pocket has a domain: “Forgot password?” says so, and everything else works. To turn it on,
+add a domain to Cloudflare, enable Email Sending for it, then add these to `env` in
+`api/cloudflare.config.ts` and deploy:
+
+```ts
+EMAIL: bindings.sendEmail(),
+EMAIL_FROM: bindings.text("pocket@your-domain"),
 ```
 
 ## iOS (Xcode)

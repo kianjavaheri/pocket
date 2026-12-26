@@ -6,7 +6,8 @@ import { api, API_URL, ApiError, direct } from '@/lib/api';
 import { isLocalId, local } from '@/lib/localLibrary';
 import { outbox } from '@/lib/outbox';
 import { sendPart } from '@/lib/sendPart';
-import type { LocalAnalysis, UploadSource } from '@/lib/source';
+import { measureFile } from '@/lib/measure';
+import type { Measured, UploadSource } from '@/lib/source';
 import { useDownloads } from './downloads';
 import { findTrack, useLibrary } from './library';
 import { ui } from './ui';
@@ -62,6 +63,8 @@ export const setOnMoved = (fn: Moved) => void (onMoved = fn);
 
 const PART_CONCURRENCY = 3;
 
+const body = (a: Measured) => ({ durationMs: a.durationMs ?? null, peaks: a.peaks ?? null, analysis: a.analysis ?? null, bars: a.bars ?? null });
+
 /** Runs a call to the server, trying again when the connection (not the server's answer) was the problem. */
 async function sturdy<T>(signal: AbortSignal, call: () => Promise<T>): Promise<T> {
   for (let attempt = 0; ; attempt++) {
@@ -102,7 +105,7 @@ export const useUploads = create<UploadsState>((set, get) => {
     job: Job,
     source: UploadSource,
     req: Pick<CreateUploadRequest, 'trackId' | 'title' | 'forceNewTrack' | 'exportedAt'>,
-    analysis: Promise<LocalAnalysis | null>,
+    analysis: Promise<Measured>,
     onSent: (bytes: number) => void,
     onFinishing: () => void,
   ): Promise<{ done: CompleteUploadResponse; versionId: string; versionNumber: number }> {
@@ -140,9 +143,9 @@ export const useUploads = create<UploadsState>((set, get) => {
     await Promise.all(Array.from({ length: Math.min(PART_CONCURRENCY, init.partCount) }, worker));
 
     onFinishing();
-    const a = await analysis;
+    const a = body(await analysis);
     const done = await sturdy(ctrl.signal, () =>
-      api.completeUpload(init.versionId, { parts, durationMs: a?.durationMs ?? null, peaks: a?.peaks ?? null, analysis: a?.analysis ?? null }),
+      api.completeUpload(init.versionId, { parts, ...a }),
     );
     job.versionId = undefined;
     return { done, versionId: init.versionId, versionNumber: init.versionNumber };
@@ -156,15 +159,16 @@ export const useUploads = create<UploadsState>((set, get) => {
         patch(id, { status: 'uploading' });
         await source.prepare?.();
         // Decode for waveform, duration, tempo/key/loudness in parallel with the upload.
-        const analysis = source.analyze().catch(() => null);
+        const analysis = measureFile(source);
+        const req = { trackId, exportedAt: source.exportedAt, ...(source.newSong && !trackId ? { title: source.newSong, forceNewTrack: true } : {}) };
         if (nativeUploads && source.uri) {
-          await handOver(id, job, source, { trackId, exportedAt: source.exportedAt }, analysis);
+          await handOver(id, job, source, req, analysis);
           return 'handed over';
         }
         const { done, versionNumber } = await send(
           job,
           source,
-          { trackId, exportedAt: source.exportedAt },
+          req,
           analysis,
           (sent) => patch(id, { sent }),
           () => patch(id, { status: 'finishing', sent: source.size }),
@@ -193,16 +197,16 @@ export const useUploads = create<UploadsState>((set, get) => {
   /** Uploads iOS has, by item id, with their id on the server. */
   const handed = new Map<string, string>();
 
-  async function handOver(id: string, job: Job, source: UploadSource, req: Pick<CreateUploadRequest, 'trackId' | 'exportedAt'>, analysis: Promise<LocalAnalysis | null>) {
+  async function handOver(id: string, job: Job, source: UploadSource, req: Pick<CreateUploadRequest, 'trackId' | 'title' | 'forceNewTrack' | 'exportedAt'>, analysis: Promise<Measured>) {
     const { signal } = job.ctrl;
     const init = await sturdy(signal, () => api.createUpload({ filename: source.name, sizeBytes: source.size, mime: source.mime, ...req }));
     job.versionId = init.versionId;
     const a = await analysis;
     stopIfCancelled(signal);
-    const body = JSON.stringify({ durationMs: a?.durationMs ?? null, peaks: a?.peaks ?? null, analysis: a?.analysis ?? null });
+    const complete = JSON.stringify(body(a));
     handed.set(id, init.versionId);
     try {
-      await nativeUploads!.start(id, init.versionId, source.name, source.uri!, init.partSize, API_URL, body, JSON.stringify({ versionNumber: init.versionNumber }));
+      await nativeUploads!.start(id, init.versionId, source.name, source.uri!, init.partSize, API_URL, complete, JSON.stringify({ versionNumber: init.versionNumber }));
     } catch (e) {
       handed.delete(id);
       throw e;
@@ -247,7 +251,7 @@ export const useUploads = create<UploadsState>((set, get) => {
     ctrl: new AbortController(),
     async run(id) {
       patch(id, { status: 'finishing' });
-      const { track, versionNumber, duplicateOfVersion, filed } = await local.add(source, await source.analyze().catch(() => null), trackId);
+      const { track, versionNumber, duplicateOfVersion, filed } = await local.add(source, await measureFile(source), trackId);
       [track, ...(filed ?? [])].forEach(useLibrary.getState().upsertTrack);
       if (duplicateOfVersion) ui.toast(`Same audio as v${duplicateOfVersion}, skipped`);
       patch(id, { status: 'done', trackId: track.id, versionNumber });
@@ -269,20 +273,20 @@ export const useUploads = create<UploadsState>((set, get) => {
             stopIfCancelled(job.ctrl.signal);
             const source = await read();
             const { bpm, key, lufs, peakDb, sampleRate, channels } = v;
-            const measured: LocalAnalysis = { durationMs: v.durationMs ?? 0, peaks: v.peaks ?? [], analysis: v.analyzed ? { bpm, key, lufs, peakDb, sampleRate, channels } : null };
+            const measured: Measured = { durationMs: v.durationMs ?? 0, peaks: v.peaks ?? [], analysis: v.analyzed ? { bpm, key, lufs, peakDb, sampleRate, channels } : null, bars: v.bars };
             const { done, versionId } = await send(
               job,
               source,
               // Always its own song: joining one that's already in the cloud would mix up their notes and details.
               { ...(cloudId ? { trackId: cloudId } : { title: song.track.title, forceNewTrack: true }), exportedAt: v.createdAt },
-              v.peaks && v.durationMs ? Promise.resolve(measured) : source.analyze().catch(() => null),
+              v.peaks && v.durationMs ? Promise.resolve(measured) : measureFile(source),
               (sent) => patch(id, { sent: before + sent }),
               () => {},
             );
             cloudId = done.id;
             before += v.sizeBytes;
             newIds.set(v.id, done.duplicateOfVersion ? done.currentVersion!.id : versionId);
-            if (v.bpmManual || v.keyManual) await direct.patchVersion(cloudId, newIds.get(v.id)!, { ...(v.bpmManual ? { bpm } : {}), ...(v.keyManual ? { key } : {}) });
+            if (v.bpmManual || v.keyManual || v.bars) await direct.patchVersion(cloudId, newIds.get(v.id)!, { ...(v.bpmManual ? { bpm } : {}), ...(v.keyManual ? { key } : {}), ...(v.bars ? { bars: v.bars } : {}) });
           }
           if (!cloudId) throw new Error('This song has no file.');
           stopIfCancelled(job.ctrl.signal);

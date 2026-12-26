@@ -8,7 +8,7 @@ export type AppEnv = {
 
 export const createRouter = () => new Hono<AppEnv>();
 
-export function fail(status: 400 | 401 | 403 | 404 | 409 | 413 | 429 | 500, error: string, message: string): never {
+export function fail(status: 400 | 401 | 403 | 404 | 409 | 413 | 429 | 500 | 503, error: string, message: string): never {
 	throw new HTTPException(status, {
 		res: Response.json({ error, message }, { status }),
 	});

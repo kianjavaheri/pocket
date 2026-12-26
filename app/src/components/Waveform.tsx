@@ -4,6 +4,8 @@ import { GestureDetector, type LongPressGesture, usePanGesture } from 'react-nat
 import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
 
 import { colors } from '@/theme';
+import { type Grid, barStart } from '@shared/bars';
+import { barsToShow } from './BarRuler';
 import { useSeekStyle } from './seekStyle';
 
 const BAR = 3;
@@ -36,6 +38,7 @@ export function Waveform({
   onScrub,
   height: waveHeight = 72,
   marks = [],
+  bars: grid,
   loop,
   onLoopChange,
   holdGesture,
@@ -48,6 +51,8 @@ export function Waveform({
   height?: number;
   /** Notes: dots, or short bars for ranges. */
   marks?: WaveMark[];
+  /** Bar lines (thinned out to fit) and where sections start, in seconds of `duration`. */
+  bars?: { grid: Grid | null; sections: number[]; duration: number };
   /** Loop region as fractions. */
   loop?: { start: number; end: number } | null;
   onLoopChange?: (start: number, end: number, final: boolean) => void;
@@ -144,6 +149,8 @@ export function Waveform({
     });
   }, [peaks, width]);
 
+  const lines = useMemo(() => (grid?.grid ? barsToShow(grid.grid, grid.duration, width, 11).map((n) => barStart(grid.grid!, n) / grid.duration) : []), [grid, width]);
+
   const shown = drag ?? progress;
   const frac = (e: GestureResponderEvent) => clamp01((e.nativeEvent.pageX - x0.current) / Math.max(1, width));
 
@@ -183,6 +190,14 @@ export function Waveform({
           );
         })}
       </View>
+      {lines.map((f, i) => (
+        <View key={`b${i}`} pointerEvents="none" style={{ position: 'absolute', left: f * width, top: line ? 10 : 0, bottom: line ? 10 : 0, width: 1, backgroundColor: 'rgba(242,239,230,0.13)' }} />
+      ))}
+      {width > 0 && grid
+        ? grid.sections.map((s) => (
+            <View key={`s${s}`} pointerEvents="none" style={{ position: 'absolute', left: (s / grid.duration) * width, top: line ? 4 : -4, bottom: -4, width: 1.5, backgroundColor: 'rgba(242,239,230,0.55)' }} />
+          ))
+        : null}
       {width > 0 &&
         marks.map((m, i) =>
           m.end != null && m.end > m.at ? (

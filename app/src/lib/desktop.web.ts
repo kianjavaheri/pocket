@@ -217,7 +217,11 @@ async function handle(path: string) {
       // A heavy render can pause for a moment, so "stopped changing" takes a few looks.
       still = f.size > 0 && f.sig === prev ? still + 1 : 0;
       if (still >= 2) {
-        if (isPending(f, loadSeen())) enqueueAll([f]);
+        if (!isPending(f, loadSeen())) return;
+        // A file moved in here may have been uploaded from somewhere else before.
+        const fresh = await notInPocket([f]);
+        if (!fresh.length) ui.toast(`${f.name} is already in Pocket`);
+        else if (isPending(f, loadSeen())) enqueueAll(fresh); // (still: another look at it may have been quicker)
         return;
       }
       prev = f.sig;

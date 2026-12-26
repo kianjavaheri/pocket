@@ -1,7 +1,8 @@
+import { barAt, barText, gridOf, mapTime, snapLoop } from '@shared/bars';
 import type { Note, NoteKind, Track, TrackVersion } from '@shared/types';
 import { router, useLocalSearchParams } from 'expo-router';
-import { ArrowUpRight, CalendarDays, Check, ChevronDown, CloudDownload, Layers, Link2, ListTodo, MessageCircle, MessageSquarePlus, MoreHorizontal, Pause, Pencil, Play, Plus, Share, SkipBack, SkipForward, Tag as TagIcon, Trash2, Upload } from 'lucide-react-native';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { ArrowUpRight, CalendarDays, Check, ChevronDown, CloudDownload, Layers, Link2, ListTodo, MessageCircle, Metronome, MessageSquarePlus, MoreHorizontal, Pause, Pencil, Play, Plus, Share, SkipBack, SkipForward, Tag as TagIcon, Trash2, Upload } from 'lucide-react-native';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, ScrollView, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
 import { GestureDetector, type LongPressGesture, ScrollView as GHScrollView } from 'react-native-gesture-handler';
 import Animated from 'react-native-reanimated';
@@ -9,6 +10,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { openStemActions, openTagPicker, openTrackActions, renameTrack, saveTrackTitle, shareLink, uploadNewVersion, withStems } from '@/components/actions';
 import { Chip } from '@/components/Chip';
+import { BarRuler } from '@/components/BarRuler';
 import { DownloadButton } from '@/components/DownloadControl';
 import { GeneralNotes } from '@/components/GeneralNotes';
 import { Avatar, Cover } from '@/components/Cover';
@@ -20,15 +22,16 @@ import { dom } from '@/components/desktop/dom';
 import { followTrackInActiveTab } from '@/components/desktop/tabs';
 import { Button, Field, haptic, IconButton, Text, Touchable } from '@/components/primitives';
 import { openTrack, playStems, splitVersion } from '@/components/stems';
-import { ABPill, InfoButton, LoopButton, StatusPill, TempoKey } from '@/components/trackBits';
+import { ABPill, InfoButton, LoopButton, openTempoKeyMenu, StatusPill, TempoKey } from '@/components/trackBits';
 import { KEPT, toastDeleted } from '@/components/trash';
 import { type WaveMark, Waveform } from '@/components/Waveform';
 import { api, ApiError } from '@/lib/api';
+import { fillBars } from '@/lib/fileBars';
 import { useLive } from '@/lib/live';
 import { isLocalId } from '@/lib/localLibrary';
 import { useAuth } from '@/stores/auth';
 import { findTrack, useLibrary, useStems, useTrackById } from '@/stores/library';
-import { prefetchVersion, useFollowPlayback, usePlayer } from '@/stores/player';
+import { keepVersion, prefetchVersion, useFollowPlayback, usePlayer } from '@/stores/player';
 import { useTodos } from '@/stores/todos';
 import { ui } from '@/stores/ui';
 import { colors, fonts, formatDuration } from '@/theme';
@@ -54,7 +57,8 @@ export default function TrackScreen() {
     return usePlayer.subscribe((s, prev) => {
       const now = s.queue[s.index]?.trackId;
       const before = prev.queue[prev.index]?.trackId;
-      if (now && now !== before && now !== id) followTrackInActiveTab(now);
+      // Not when the last song is put back as Pocket opens: that isn't playing.
+      if (now && now !== before && now !== id && (s.playing || s.buffering)) followTrackInActiveTab(now);
     });
   }, [followPlayback, id]);
   if (!t.track) {
@@ -132,9 +136,35 @@ function useTrack(id: string, onDeleted?: () => void) {
 
   // Offline (or still loading): at least the version we know about.
   const versions = allVersions.length || !track?.currentVersion ? allVersions : [track.currentVersion];
-  const notes = allNotes.filter((n) => n.trackId === id);
+
+  // Tempo and sections written in the files, for every version: switching needs both sides.
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      for (const v of allVersions) {
+        if (!alive) return;
+        const read = await fillBars(id, v);
+        if (!read) continue;
+        keepVersion(id, read);
+        setVersions((p) => p.map((x) => (x.id === read.id ? { ...x, bars: read.bars, bpm: read.bpm } : x)));
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [id, allVersions]);
 
   const playingVersion = item?.version ?? track?.currentVersion ?? undefined;
+  const grid = useMemo(() => gridOf(playingVersion), [playingVersion]);
+  // A note made on another version sits at the same bar in this one.
+  const noteAt = (n: Note, ms: number) => {
+    const from = n.versionId && n.versionId !== playingVersion?.id ? versions.find((v) => v.id === n.versionId) : undefined;
+    return from ? Math.round(mapTime(ms / 1000, from, playingVersion) * 1000) : ms;
+  };
+  const notes = allNotes
+    .filter((n) => n.trackId === id)
+    .map((n) => ({ ...n, atMs: noteAt(n, n.atMs), endMs: n.endMs != null ? noteAt(n, n.endMs) : null }))
+    .sort((a, b) => a.atMs - b.atMs);
   const duration = playerDuration || (playingVersion?.durationMs ?? 0) / 1000;
   const progress = duration ? position / duration : 0;
 
@@ -150,11 +180,11 @@ function useTrack(id: string, onDeleted?: () => void) {
     else if (track.currentVersion) void usePlayer.getState().playVersion(track.id, track.currentVersion, f * ((track.currentVersion.durationMs ?? 0) / 1000));
   };
 
-  // Keep the playhead when switching versions — makes A/B-ing two mixes easy.
+  // Keep the playhead when switching versions (on the same bar, if the intro changed) — makes A/B-ing two mixes easy.
   const playVersion = (v: TrackVersion) => {
     if (!track) return;
     if (playingVersion && playingVersion.id !== v.id) setPartnerId(playingVersion.id);
-    void usePlayer.getState().playVersion(track.id, v, item ? position : 0);
+    void usePlayer.getState().playVersion(track.id, v, item ? mapTime(position, playingVersion, v) : 0);
   };
 
   const sorted = [...versions].sort((a, b) => a.versionNumber - b.versionNumber);
@@ -186,12 +216,16 @@ function useTrack(id: string, onDeleted?: () => void) {
     }
   };
 
-  const patchNote = async (n: Note, patch: { done?: boolean; kind?: NoteKind }) => {
+  /** The note as it's saved: the ones on screen may be moved to this version's bars. */
+  const saved = (n: Note) => allNotes.find((x) => x.id === n.id) ?? n;
+
+  const patchNote = async (shown: Note, patch: { done?: boolean; kind?: NoteKind }) => {
+    const n = saved(shown);
     const optimistic = { ...n, ...(patch.kind ? { kind: patch.kind } : {}), ...(patch.done !== undefined ? { doneAt: patch.done ? Date.now() : null } : {}) };
     setNotes((p) => p.map((x) => (x.id === n.id ? optimistic : x)));
     try {
-      const saved = await api.updateNote(n.id, patch);
-      setNotes((p) => p.map((x) => (x.id === n.id ? saved : x)));
+      const now = await api.updateNote(n.id, patch);
+      setNotes((p) => p.map((x) => (x.id === n.id ? now : x)));
       syncTodos();
     } catch (e) {
       setNotes((p) => p.map((x) => (x.id === n.id ? n : x)));
@@ -206,10 +240,20 @@ function useTrack(id: string, onDeleted?: () => void) {
     ? notes.map((n) => ({ at: n.atMs / 1000 / duration, end: n.endMs != null ? n.endMs / 1000 / duration : null, color: n.kind === 'todo' ? TODO_COLOR : COMMENT_COLOR, dim: isDone(n) }))
     : [];
   const loopFrac = loop && duration ? { start: loop.start / duration, end: Math.min(1, loop.end / duration) } : null;
-  const onLoopChange = (start: number, end: number, final: boolean) =>
-    track && usePlayer.getState().setLoop({ trackId: track.id, start: start * duration, end: end * duration }, !final);
+  const onLoopChange = (start: number, end: number, final: boolean) => {
+    if (!track) return;
+    const at = { start: start * duration, end: end * duration };
+    const moved = loop && Math.abs(at.start - loop.start) > Math.abs(at.end - loop.end) ? 'start' : 'end';
+    usePlayer.getState().setLoop({ trackId: track.id, ...(grid ? snapLoop(grid, at, duration, moved) : at) }, !final);
+  };
+  const markers = playingVersion?.bars?.markers;
+  const bars = useMemo(() => ({ grid, sections: (markers ?? []).map((m) => m.atMs / 1000).filter((s) => s < duration), duration }), [grid, markers, duration]);
+  /** "bar 33" when the bars are known, else "1:04". */
+  const spanText = (atMs: number, endMs: number | null) => (grid ? barText(grid, atMs / 1000, endMs != null ? endMs / 1000 : null) : timeText(atMs, endMs));
+  const noteTime = (n: Note) => spanText(n.atMs, n.endMs);
 
-  const deleteNote = async (n: Note) => {
+  const deleteNote = async (shown: Note) => {
+    const n = saved(shown);
     const ok = await ui.confirm({ title: 'Delete note?', message: n.body, confirmLabel: 'Delete', destructive: true });
     if (!ok) return;
     setEditing(null);
@@ -220,7 +264,8 @@ function useTrack(id: string, onDeleted?: () => void) {
     });
   };
 
-  const editNote = async (n: Note, body: string) => {
+  const editNote = async (shown: Note, body: string) => {
+    const n = saved(shown);
     const next = body.trim();
     if (!next || next === n.body) return;
     setNotes((p) => p.map((x) => (x.id === n.id ? { ...x, body: next } : x)));
@@ -276,6 +321,7 @@ function useTrack(id: string, onDeleted?: () => void) {
       subtitle: `${v.filename} · ${fmtSize(v.sizeBytes)}`,
       actions: [
         { label: 'Play this version', icon: <Play {...ic} />, onPress: () => playVersion(v) },
+        { label: 'Tempo, key and bars', icon: <Metronome {...ic} />, onPress: () => openTempoKeyMenu(track.id, v, onVersionChanged) },
         ...(isCurrent
           ? []
           : [
@@ -332,6 +378,7 @@ function useTrack(id: string, onDeleted?: () => void) {
   return {
     track, item, playing, buffering, position, duration, progress, versions, notes, playingVersion, playPause, seek, playVersion, saveNote, deleteNote, editNote,
     promptEditNote, noteMenu, noteMenuDesktop, editing, setEditing, versionMenu, abPartner, loop, noteSpot, toggleDone, onVersionChanged, marks, loopFrac, onLoopChange,
+    grid, bars, spanText, noteTime,
   };
 }
 
@@ -373,7 +420,7 @@ function MobileTrack(
       },
     });
     const kind = () => (todo ? 'todo' : 'comment');
-    const body = await ui.prompt({ title: `Note at ${spanText(spot.atMs, spot.endMs)}`, placeholder: 'e.g. kick too loud, love this part…', confirmLabel: 'Add', multiline: true, toggle: toggle() });
+    const body = await ui.prompt({ title: `Note at ${d.spanText(spot.atMs, spot.endMs)}`, placeholder: 'e.g. kick too loud, love this part…', confirmLabel: 'Add', multiline: true, toggle: toggle() });
     if (!body || (await d.saveNote(body, kind(), spot))) return;
     // Not saved (offline?): hand the words back instead of losing them.
     const again = await ui.prompt({ title: 'Not saved yet', initial: body, confirmLabel: 'Try again', multiline: true, toggle: toggle() });
@@ -516,7 +563,7 @@ function MobileTrack(
             {notes.map((n) => (
               <Touchable key={n.id} onPress={() => d.seek(duration ? n.atMs / 1000 / duration : 0)} onLongPress={() => d.noteMenu(n)} style={styles.noteRow}>
                 <NoteMark note={n} onToggle={() => d.toggleDone(n)} />
-                <Text numberOfLines={1} style={[styles.noteTime, n.endMs != null && { width: 'auto', minWidth: 44 }]}>{noteTime(n)}</Text>
+                <Text numberOfLines={1} style={[styles.noteTime, (d.grid || n.endMs != null) && { width: 'auto', minWidth: d.grid ? 54 : 44 }]}>{d.noteTime(n)}</Text>
                 <View style={{ flex: 1 }}>
                   <Text style={[{ fontSize: 15, lineHeight: 20, color: colors.text }, isDone(n) && styles.doneText]}>{n.body}</Text>
                   <NoteCaption note={n} track={track} versions={versions} />
@@ -554,17 +601,19 @@ function MobileSeek({ d, hold }: { d: TrackData; hold: LongPressGesture }) {
             onSeek={d.seek}
             onScrub={setScrub}
             marks={d.marks}
+            bars={d.bars}
             loop={d.loopFrac}
             onLoopChange={d.onLoopChange}
             holdGesture={hold}
           />
         </View>
       </GestureDetector>
+      <BarRuler grid={d.grid} sections={playingVersion?.bars?.markers ?? []} duration={duration} onSeek={d.seek} />
       <View style={styles.times}>
         <Text style={[styles.time, scrub != null && { color: colors.text }]}>{formatDuration((scrub != null ? scrub * duration : position) * 1000)}</Text>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 18 }}>
           <ShuffleButton size={32} iconSize={16} />
-          <LoopButton trackId={track.id} position={position} duration={duration} bpm={playingVersion?.bpm} size={16} />
+          <LoopButton trackId={track.id} position={position} duration={duration} version={playingVersion} size={16} />
           <InfoButton version={playingVersion} size={16} />
         </View>
         <Text style={styles.time}>{formatDuration(duration * 1000)}</Text>
@@ -605,10 +654,11 @@ function DesktopSeek({ d }: { d: TrackData }) {
           </>
         ) : null}
         <View style={{ flex: 1 }} />
-        <LoopButton trackId={track.id} position={position} duration={duration} bpm={playingVersion?.bpm} />
+        <LoopButton trackId={track.id} position={position} duration={duration} version={playingVersion} />
         <View style={{ width: 8 }} />
         <InfoButton version={playingVersion} />
         <Text style={[styles.time, { color: colors.textDim, marginLeft: 8 }]}>
+          {d.grid ? `Bar ${barAt(d.grid, scrub != null ? scrub * duration : position)}  ·  ` : ''}
           {formatDuration((scrub != null ? scrub * duration : position) * 1000)} / {formatDuration(duration * 1000)}
         </Text>
       </View>
@@ -619,9 +669,11 @@ function DesktopSeek({ d }: { d: TrackData }) {
         onSeek={d.seek}
         onScrub={setScrub}
         marks={d.marks}
+        bars={d.bars}
         loop={d.loopFrac}
         onLoopChange={d.onLoopChange}
       />
+      <BarRuler grid={d.grid} sections={playingVersion?.bars?.markers ?? []} duration={duration} onSeek={d.seek} />
     </View>
   );
 }
@@ -742,7 +794,7 @@ function DesktopTrack(d: TrackData) {
                 onSubmitEditing={() => void submitNote()}
                 // Keeps the cursor here after Enter. (The browser version only knows this older name for it.)
                 blurOnSubmit={false}
-                placeholder={`${asTodo ? 'To-do' : 'Quick note'} at ${spanText(spot.atMs, spot.endMs)}…`}
+                placeholder={`${asTodo ? 'To-do' : 'Quick note'} at ${d.spanText(spot.atMs, spot.endMs)}…`}
                 returnKeyType="done"
                 style={{ flex: 1, minWidth: 0, height: 30, fontSize: 12.5 }}
               />
@@ -761,7 +813,7 @@ function DesktopTrack(d: TrackData) {
             </View>
             {notes.map((n) =>
               d.editing === n.id ? (
-                <NoteEditor key={n.id} note={n} onDone={(body) => { d.setEditing(null); if (body !== null) void d.editNote(n, body); }} />
+                <NoteEditor key={n.id} note={n} time={d.noteTime(n)} onDone={(body) => { d.setEditing(null); if (body !== null) void d.editNote(n, body); }} />
               ) : (
                 <HoverRow
                   key={n.id}
@@ -780,7 +832,7 @@ function DesktopTrack(d: TrackData) {
                     </View>
                   }>
                   <NoteMark note={n} onToggle={() => d.toggleDone(n)} />
-                  <Text numberOfLines={1} style={[styles.noteTime, { fontSize: 12, width: n.endMs != null ? 'auto' : 40, minWidth: 40 }]}>{noteTime(n)}</Text>
+                  <Text numberOfLines={1} style={[styles.noteTime, { fontSize: 12, width: d.grid || n.endMs != null ? 'auto' : 40, minWidth: d.grid ? 46 : 40 }]}>{d.noteTime(n)}</Text>
                   <View style={{ flex: 1 }}>
                     <Text style={[{ fontSize: 13, lineHeight: 19, color: colors.text }, isDone(n) && styles.doneText]}>{n.body}</Text>
                     <NoteCaption note={n} track={track} versions={versions} />
@@ -824,10 +876,9 @@ const enter = {
 
 const TODO_COLOR = '#F2B880';
 const COMMENT_COLOR = '#8E8C88';
-const spanText = (atMs: number, endMs: number | null) => (endMs != null ? `${formatDuration(atMs)}–${formatDuration(endMs)}` : formatDuration(atMs) || '0:00');
+const timeText = (atMs: number, endMs: number | null) => (endMs != null ? `${formatDuration(atMs)}–${formatDuration(endMs)}` : formatDuration(atMs) || '0:00');
 /** Crossed out. (A plain note never is, even if it was a finished to-do before.) */
 const isDone = (n: Note) => n.kind === 'todo' && n.doneAt != null;
-const noteTime = (n: Note) => spanText(n.atMs, n.endMs);
 
 /** To-dos get a checkbox; plain notes get a quiet bubble so they read as "not a task". */
 function NoteMark({ note, onToggle }: { note: Note; onToggle: () => void }) {
@@ -1070,7 +1121,7 @@ function DesktopTitleEditor({ initial, size, onDone }: { initial: string; size: 
 }
 
 /** Inline note editor (desktop): Enter saves, Shift+Enter for a newline, Escape cancels. */
-function NoteEditor({ note, onDone }: { note: Note; onDone: (body: string | null) => void }) {
+function NoteEditor({ note, time, onDone }: { note: Note; time: string; onDone: (body: string | null) => void }) {
   const [text, setText] = useState(note.body);
   // Enter/Escape unmount the editor, which also fires blur — only report the first outcome.
   const done = useRef(false);
@@ -1081,7 +1132,7 @@ function NoteEditor({ note, onDone }: { note: Note; onDone: (body: string | null
   };
   return (
     <View style={[styles.dNote, { alignItems: 'flex-start' }]}>
-      <Text style={[styles.noteTime, { fontSize: 12, minWidth: 40, paddingTop: 9 }]}>{noteTime(note)}</Text>
+      <Text style={[styles.noteTime, { fontSize: 12, width: 'auto', minWidth: 40, paddingTop: 9 }]}>{time}</Text>
       <View style={{ flex: 1 }}>
         <Field
           autoFocus

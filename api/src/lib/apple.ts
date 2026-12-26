@@ -13,6 +13,7 @@ export interface AppleClaims {
 	aud: string;
 	iss: string;
 	exp: number;
+	iat: number;
 }
 
 let jwksCache: { keys: AppleJwk[]; fetchedAt: number } | null = null;

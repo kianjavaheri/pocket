@@ -1,11 +1,13 @@
 import { router } from 'expo-router';
-import { LogOut, Pencil, Settings, Trash2 } from 'lucide-react-native';
+import { KeyRound, LogOut, Pencil, Scissors, Settings, Trash2 } from 'lucide-react-native';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useBottomChrome } from '@/components/bottomChrome';
 import { Avatar } from '@/components/Cover';
+import { openPassword, passwordLabel } from '@/components/PasswordSheet';
 import { IconButton, Text, Touchable } from '@/components/primitives';
+import { BetaTag } from '@/components/tools/shared';
 import { askToSignOut, fmtBytes, renameMe, storageOf } from '@/components/settingsActions';
 import { Group, LinkRow, Row } from '@/components/settingsRows';
 import { useOutbox } from '@/lib/outbox';
@@ -66,7 +68,12 @@ export default function Profile() {
         <LinkRow label="Recently deleted" icon={<Trash2 {...ic} />} onPress={() => router.push('/deleted')} />
       </Group>
 
+      <Group title="Extras">
+        <Row label="Tools" icon={<Scissors {...ic} />} right={<BetaTag />} onPress={() => router.push('/tools')} />
+      </Group>
+
       <Group>
+        <Row label={passwordLabel(user?.hasPassword)} icon={<KeyRound {...ic} />} onPress={openPassword} />
         <LinkRow label="Settings" icon={<Settings {...ic} />} onPress={openSettings} />
         <Row label="Sign out" icon={<LogOut {...ic} />} onPress={() => void askToSignOut()} />
       </Group>

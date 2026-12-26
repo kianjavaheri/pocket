@@ -1,12 +1,14 @@
 // Small pieces of the track page: status, tempo/key, file info, A/B and loop controls.
-import { autoStatus, parseKey, shortKey, STATUS_COLORS, TRACK_STATUSES, type Track, type TrackStatus, type TrackVersion } from '@shared/types';
+import { barAt, barStart, barText, gridOf, loopFrom, MAX_MARKER_NAME, NO_BARS, roundBpm, tempoOf, tidyMarkers } from '@shared/bars';
+import { autoStatus, type BarInfo, parseKey, shortKey, STATUS_COLORS, TRACK_STATUSES, type Track, type TrackStatus, type TrackVersion } from '@shared/types';
 import { ArrowLeftRight, Info, CircleDashed } from 'lucide-react-native';
 import { Platform, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 
 import { api, ApiError } from '@/lib/api';
+import { fillBars } from '@/lib/fileBars';
 import { trackById, useLibrary } from '@/stores/library';
-import { persistVersionPatch, usePlayer } from '@/stores/player';
+import { keepVersion, persistVersionPatch, usePlayer } from '@/stores/player';
 import { type MenuDialog, ui } from '@/stores/ui';
 import { colors, fonts, formatDuration } from '@/theme';
 import { Text, Touchable } from './primitives';
@@ -94,14 +96,22 @@ export function TempoKey({ trackId, version, onChanged, style }: { trackId: stri
 }
 
 export function openTempoKeyMenu(trackId: string, v: TrackVersion, onChanged?: (v: TrackVersion) => void) {
-  const save = async (patch: { bpm?: number | null; key?: string | null }) => {
+  const save = async (patch: { bpm?: number | null; key?: string | null; bars?: BarInfo | null }) => {
     const next = await persistVersionPatch(trackId, v.id, patch);
     if (next) onChanged?.(next);
     else ui.toast('Could not save.');
+    return next;
   };
+  const bars = v.bars ?? NO_BARS;
+  const saveBars = (patch: Partial<BarInfo>) => save({ bars: { ...bars, ...patch, manual: true } });
+  const grid = gridOf(v);
+  const player = usePlayer.getState();
+  /** The playhead, if it's on this version. */
+  const here = player.queue[player.index]?.version.id === v.id ? player.position : 0;
+  const bpm = tempoOf(v);
   ui.actions({
     title: tempoKeyText(v) || 'Tempo & key',
-    subtitle: v.bpmManual || v.keyManual ? 'Edited by you' : 'Detected',
+    subtitle: v.bpmManual || v.keyManual ? 'Edited by you' : bars.bpm ? 'Tempo from the file' : 'Detected',
     actions: [
       {
         label: 'Edit BPM',
@@ -111,7 +121,7 @@ export function openTempoKeyMenu(trackId: string, v: TrackVersion, onChanged?: (
           const n = Number(s.replace(',', '.'));
           if (!s.trim()) return void save({ bpm: null });
           if (!(n >= 30 && n <= 300)) return ui.toast('BPM should be between 30 and 300.');
-          void save({ bpm: Math.round(n * 10) / 10 });
+          void save({ bpm: roundBpm(n) });
         },
       },
       {
@@ -125,10 +135,87 @@ export function openTempoKeyMenu(trackId: string, v: TrackVersion, onChanged?: (
           void save({ key });
         },
       },
+      {
+        label: grid ? 'Move bar 1' : 'Set where bar 1 starts',
+        separatorBefore: true,
+        onPress: async () => {
+          if (!bpm) return ui.toast('Set the BPM first.');
+          const s = await ui.prompt({ title: 'Bar 1 starts at (seconds)', initial: String(bars.startMs != null ? bars.startMs / 1000 : 0), placeholder: '0 if the song starts right away', confirmLabel: 'Save' });
+          if (s == null) return;
+          const n = Number(s.replace(',', '.'));
+          if (!s.trim() || !(Math.abs(n) <= 3600)) return ui.toast('Try a number of seconds, like 0 or 1.25.');
+          void saveBars({ startMs: Math.round(n * 1000) });
+        },
+      },
+      {
+        label: `Number the bar at ${formatDuration(here * 1000) || '0:00'}`,
+        onPress: async () => {
+          if (!bpm) return ui.toast('Set the BPM first.');
+          const s = await ui.prompt({ title: 'This bar is number', initial: String(grid ? barAt(grid, here) : 1), placeholder: 'As FL Studio shows it', confirmLabel: 'Save', numeric: true });
+          if (s == null) return;
+          const n = Number(s);
+          if (!Number.isInteger(n) || n < 1 || n > 9999) return ui.toast('Try a bar number, like 33.');
+          // With bars in place already, only the count changes: the lines stay where they are.
+          const at = grid ? barStart(grid, barAt(grid, here)) : here;
+          void saveBars({ startMs: Math.round((at - ((n - 1) * bars.beats * 60) / bpm) * 1000) });
+        },
+      },
+      {
+        label: `Beats in a bar: ${bars.beats}`,
+        onPress: async () => {
+          const s = await ui.prompt({ title: 'Beats in a bar', initial: String(bars.beats), placeholder: '4, or 3 for 3/4', confirmLabel: 'Save' });
+          if (s == null) return;
+          const n = Number(s.replace(',', '.'));
+          if (!(n >= 1 && n <= 32)) return ui.toast('Try something like 4 or 3.');
+          void saveBars({ beats: n });
+        },
+      },
+      {
+        label: `Add a section at ${grid ? barText(grid, here) : formatDuration(here * 1000) || '0:00'}`,
+        onPress: async () => {
+          const name = (await ui.prompt({ title: 'Section name', placeholder: 'e.g. Verse, Drop', confirmLabel: 'Add' }))?.trim();
+          if (!name) return;
+          const at = Math.max(0, grid ? barStart(grid, barAt(grid, here)) : here);
+          void saveBars({ markers: tidyMarkers([...bars.markers, { atMs: Math.round(at * 1000), name: name.slice(0, MAX_MARKER_NAME) }]) });
+        },
+      },
+      ...(bars.markers.length ? [{ label: 'Edit sections', onPress: () => openSections(v, bars, saveBars) }] : []),
+      ...(bars.manual
+        ? [
+            {
+              label: 'Undo my bars and sections',
+              separatorBefore: true,
+              onPress: async () => {
+                const next = await save({ bars: null });
+                const read = next && (await fillBars(trackId, next));
+                if (!read) return;
+                keepVersion(trackId, read);
+                onChanged?.(read);
+              },
+            },
+          ]
+        : []),
       ...(v.bpmManual || v.keyManual
         ? [{ label: 'Use detected values', separatorBefore: true, onPress: () => void save({ ...(v.bpmManual ? { bpm: null } : {}), ...(v.keyManual ? { key: null } : {}) }) }]
         : []),
     ],
+  });
+}
+
+/** Rename or remove a section. */
+function openSections(v: TrackVersion, bars: BarInfo, save: (patch: Partial<BarInfo>) => unknown) {
+  const grid = gridOf(v);
+  ui.actions({
+    title: 'Sections',
+    actions: bars.markers.map((m) => ({
+      label: `${m.name || 'No name'} · ${grid ? barText(grid, m.atMs / 1000) : formatDuration(m.atMs) || '0:00'}`,
+      onPress: async () => {
+        const name = await ui.prompt({ title: 'Section name', initial: m.name, placeholder: 'Leave empty to remove it', confirmLabel: 'Save', allowEmpty: true });
+        if (name == null || name.trim() === m.name) return;
+        const rest = bars.markers.filter((x) => x !== m);
+        void save({ markers: name.trim() ? tidyMarkers([...rest, { ...m, name: name.trim().slice(0, MAX_MARKER_NAME) }]) : rest });
+      },
+    })),
   });
 }
 
@@ -199,8 +286,12 @@ export function ABPill({ partner, onPress }: { partner?: TrackVersion; onPress: 
 
 // ---------------------------------------------------------------- loop
 
-/** Default loop: 8 bars at the detected tempo (else 15 s) from the playhead. */
-export function defaultLoop(trackId: string, position: number, duration: number, bpm?: number | null) {
+/** Default loop: 8 whole bars from the one the playhead is in. Without known bars, that long at the detected tempo (else 15 s) from the playhead. */
+function defaultLoop(trackId: string, position: number, duration: number, version?: TrackVersion | null) {
+  const grid = gridOf(version);
+  const bars = grid && loopFrom(grid, position, duration);
+  if (bars) return { trackId, ...bars };
+  const bpm = version?.bpm;
   const len = Math.min(duration, bpm ? (8 * 4 * 60) / bpm : 15);
   const start = Math.max(0, Math.min(position, duration - len));
   return { trackId, start, end: start + len };
@@ -216,12 +307,13 @@ function LoopIcon({ size, color, strokeWidth }: { size: number; color: string; s
   );
 }
 
-export function LoopButton({ trackId, position, duration, bpm, size = web ? 15 : 19 }: { trackId: string; position: number; duration: number; bpm?: number | null; size?: number }) {
+export function LoopButton({ trackId, position, duration, version, size = web ? 15 : 19 }: { trackId: string; position: number; duration: number; version?: TrackVersion | null; size?: number }) {
   const loop = usePlayer((s) => (s.loop?.trackId === trackId ? s.loop : null));
+  const grid = gridOf(version);
   const on = !!loop;
   return (
     <Touchable
-      onPress={() => usePlayer.getState().setLoop(on || !duration ? null : defaultLoop(trackId, position, duration, bpm))}
+      onPress={() => usePlayer.getState().setLoop(on || !duration ? null : defaultLoop(trackId, position, duration, version))}
       haptics
       accessibilityLabel={on ? 'Stop looping' : 'Loop a section'}
       hitSlop={8}
@@ -229,7 +321,7 @@ export function LoopButton({ trackId, position, duration, bpm, size = web ? 15 :
       <LoopIcon size={size} color={on ? colors.accent : colors.textDim} strokeWidth={on ? 2.2 : 1.7} />
       {loop ? (
         <Text style={{ fontSize: web ? 11.5 : 12.5, color: colors.text, fontVariant: ['tabular-nums'] }}>
-          {formatDuration(loop.start * 1000)}–{formatDuration(loop.end * 1000)}
+          {grid ? barText(grid, loop.start, loop.end) : `${formatDuration(loop.start * 1000)}–${formatDuration(loop.end * 1000)}`}
         </Text>
       ) : null}
     </Touchable>

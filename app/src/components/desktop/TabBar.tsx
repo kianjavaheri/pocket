@@ -1,5 +1,5 @@
 import { STATUS_COLORS, TRACK_STATUSES, type TrackStatus } from '@shared/types';
-import { ChevronLeft, ChevronRight, History, Layers, Library, ListTodo, MoreHorizontal, PanelLeft, Plus, Trash2, X } from 'lucide-react-native';
+import { ChevronLeft, ChevronRight, History, Layers, Library, ListTodo, MoreHorizontal, PanelLeft, Plus, Scissors, Trash2, X } from 'lucide-react-native';
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, TextInput, View } from 'react-native';
 
@@ -10,6 +10,7 @@ import { isDesktop, isMacDesktop, modKey } from '@/lib/desktop';
 import { findTrack, useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
 import { type SheetAction, ui, useUi } from '@/stores/ui';
+import { TOOLS } from '@/components/tools/shared';
 import { colors, fonts } from '@/theme';
 import { dom, dragRegion, leaveField, noSelect } from './dom';
 import {
@@ -1007,6 +1008,7 @@ function useTabLabel(path: string): { icon: ReactNode; title: string } {
   if (path === '/recent') return { icon: tabIc(History), title: 'Recently played' };
   if (path === '/review') return { icon: tabIc(Layers), title: 'Unsorted' };
   if (path === '/deleted') return { icon: tabIc(Trash2), title: 'Recently deleted' };
+  if (path.startsWith('/tools')) return { icon: tabIc(Scissors), title: TOOLS.find((t) => t.path === path)?.title ?? 'Tools' };
   if (path === '/collections') return { icon: tabIc(Layers), title: 'Collections' };
   return { icon: tabIc(Library), title: 'Library' };
 }

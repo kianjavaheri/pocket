@@ -3,6 +3,7 @@ import type { AuthResponse, User } from "../../../shared/types.ts";
 import { type AppEnv, createRouter, fail, newId, now } from "../context.ts";
 import { verifyAppleToken } from "../lib/apple.ts";
 import { hashPassword, randomToken, sha256, verifyPassword } from "../lib/crypto.ts";
+import { canEmail, sendResetCode, spendResetCode } from "../lib/resetCode.ts";
 import { body, z } from "../lib/validate.ts";
 
 const SESSION_TTL = 180 * 24 * 3600_000; // 180 days, sliding
@@ -22,6 +23,7 @@ export const toUser = (u: UserRow): User => ({
 	email: u.email,
 	displayName: u.display_name,
 	hasApple: !!u.apple_sub,
+	hasPassword: !!u.password_hash,
 	createdAt: u.created_at,
 });
 
@@ -71,6 +73,8 @@ const email = z.string().trim().toLowerCase().email().max(254);
 const password = z.string().min(8, "Password must be at least 8 characters.").max(200);
 const device = z.string().max(80).optional().default("");
 
+const audiencesOf = (env: Env) => env.APPLE_AUDIENCES.split(",").map((s) => s.trim()).filter(Boolean);
+
 export const auth = createRouter();
 
 auth.post("/signup", async (c) => {
@@ -107,10 +111,9 @@ auth.post("/apple", async (c) => {
 		c,
 		z.object({ identityToken: z.string().min(20), displayName: z.string().trim().max(60).optional(), deviceName: device }),
 	);
-	const audiences = c.env.APPLE_AUDIENCES.split(",").map((s) => s.trim()).filter(Boolean);
 	let claims;
 	try {
-		claims = await verifyAppleToken(input.identityToken, audiences);
+		claims = await verifyAppleToken(input.identityToken, audiencesOf(c.env));
 	} catch (e) {
 		fail(401, "invalid_apple_token", `Apple sign-in failed: ${(e as Error).message}`);
 	}
@@ -143,6 +146,30 @@ auth.post("/apple", async (c) => {
 	return c.json(await createSession(c.env, user, input.deviceName));
 });
 
+/** Emails a code for a new password. The answer never says whether the address has an account. */
+auth.post("/forgot", async (c) => {
+	const input = await body(c, z.object({ email }));
+	if (!canEmail(c.env))
+		fail(503, "email_off", "Pocket can't send emails yet. If your account uses Apple, open Pocket on your iPhone, continue with Apple, then choose Password in Profile.");
+	c.executionCtx.waitUntil(sendResetCode(c.env, input.email));
+	return c.json({ ok: true });
+});
+
+auth.post("/reset", async (c) => {
+	const input = await body(c, z.object({ email, code: z.string().max(40), password, deviceName: device }));
+	const code = input.code.replace(/\D/g, "");
+	const user = await c.env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(input.email).first<UserRow>();
+	if (!user || !(await spendResetCode(c.env, user.id, code)))
+		fail(400, "bad_code", "That code is wrong or has expired. Check it, or send a new one.");
+	const hash = await hashPassword(input.password);
+	// Whoever was signed in with the old password is out.
+	await c.env.DB.batch([
+		c.env.DB.prepare("UPDATE users SET password_hash = ? WHERE id = ?").bind(hash, user.id),
+		c.env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(user.id),
+	]);
+	return c.json(await createSession(c.env, { ...user, password_hash: hash }, input.deviceName));
+});
+
 /** Authenticated account routes, mounted under /api/me. */
 export const me = createRouter();
 
@@ -157,6 +184,41 @@ me.patch("/", async (c) => {
 	await c.env.DB.prepare("UPDATE users SET display_name = ? WHERE id = ?").bind(input.displayName, c.get("userId")).run();
 	const user = await c.env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(c.get("userId")).first<UserRow>();
 	return c.json(toUser(user!));
+});
+
+const APPLE_FRESH = 10 * 60_000;
+
+/**
+ * Sets a new password. Being signed in isn't enough: it takes the current password, or signing in with
+ * Apple again just now (accounts made with Apple have no password, and it's the way back in after
+ * forgetting one). Refusals are 403, because the apps sign out on a 401.
+ */
+me.post("/password", async (c) => {
+	const input = await body(
+		c,
+		z.object({ currentPassword: z.string().max(200).optional(), identityToken: z.string().min(20).max(5000).optional(), password }),
+	);
+	const user = await c.env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(c.get("userId")).first<UserRow>();
+	if (!user) fail(404, "not_found", "Account not found.");
+	if (!user.email) fail(409, "no_email", "This account has no email address, so a password couldn't sign in to it.");
+	if (input.identityToken) {
+		const claims = await verifyAppleToken(input.identityToken, audiencesOf(c.env)).catch(() => null);
+		if (!claims) fail(403, "invalid_apple_token", "Apple couldn't confirm it's you. Try again.");
+		if (!user.apple_sub || claims.sub !== user.apple_sub) fail(403, "wrong_apple_id", "That Apple ID belongs to a different account.");
+		if (!(claims.iat * 1000 > now() - APPLE_FRESH)) fail(403, "stale_apple_token", "Confirm with Apple again.");
+	} else if (!user.password_hash) {
+		fail(403, "needs_apple", "This account has no password yet. Set one in Pocket on your iPhone, where Apple can confirm it's you.");
+	} else if (!input.currentPassword || !(await verifyPassword(input.currentPassword, user.password_hash))) {
+		fail(403, "wrong_password", "Your current password is incorrect.");
+	}
+	const hash = await hashPassword(input.password);
+	await c.env.DB.batch([
+		c.env.DB.prepare("UPDATE users SET password_hash = ? WHERE id = ?").bind(hash, user.id),
+		c.env.DB.prepare("DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?").bind(user.id, c.get("sessionHash")),
+		// A code still sitting in an inbox shouldn't outlive the password it was for.
+		c.env.DB.prepare("UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL").bind(now(), user.id),
+	]);
+	return c.json(toUser({ ...user, password_hash: hash }));
 });
 
 me.post("/logout", async (c) => {

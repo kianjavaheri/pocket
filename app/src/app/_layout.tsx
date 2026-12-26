@@ -24,6 +24,7 @@ import { useAuth } from '@/stores/auth';
 import { useDownloads } from '@/stores/downloads';
 import { useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
+import '@/stores/resume';
 import { useTrash } from '@/stores/trash';
 import { useUi } from '@/stores/ui';
 import { useUploads } from '@/stores/uploads';

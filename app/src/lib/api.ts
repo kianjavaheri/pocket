@@ -1,6 +1,7 @@
 import type {
   AudioAnalysis,
   AuthResponse,
+  BarInfo,
   Collection,
   CompleteUploadRequest,
   UploadCheckRequest,
@@ -115,6 +116,10 @@ export interface VersionPatch {
   /** Typed by the user (null clears it back to detected). */
   bpm?: number | null;
   key?: string | null;
+  /** Where its bars and sections are, set by the user (null: read them from the file again). */
+  bars?: BarInfo | null;
+  /** The same, read from the file; never overwrites what's there. */
+  fileBars?: BarInfo;
 }
 
 // Edits go through the outbox, so they aren't lost without a connection. They give up on a stalled one sooner.
@@ -148,6 +153,11 @@ export const api = {
     request<AuthResponse>('POST', '/api/auth/apple', { identityToken, displayName, deviceName }),
   me: () => request<User>('GET', '/api/me'),
   updateMe: (displayName: string) => request<User>('PATCH', '/api/me', { displayName }),
+  /** Proven with the current password or a fresh Apple token. Signs out every other device. */
+  setPassword: (p: { currentPassword?: string; identityToken?: string; password: string }) => request<User>('POST', '/api/me/password', p),
+  forgotPassword: (email: string) => request<{ ok: true }>('POST', '/api/auth/forgot', { email }),
+  resetPassword: (email: string, code: string, password: string, deviceName: string) =>
+    request<AuthResponse>('POST', '/api/auth/reset', { email, code, password, deviceName }),
   logout: () => request<void>('POST', '/api/me/logout', undefined, { timeoutMs: 5000 }),
 
   async library() {
@@ -166,8 +176,8 @@ export const api = {
   patchVersion(id: string, versionId: string, patch: VersionPatch) {
     if (isLocalId(id)) return local.patchVersion(id, versionId, patch);
     // Measurements aren't worth keeping for later: any device can make them again.
-    const { bpm, key, ...measured } = patch;
-    return Object.keys(measured).length ? direct.patchVersion(id, versionId, patch) : outbox.updateVersion(id, versionId, { ...(bpm !== undefined && { bpm }), ...(key !== undefined && { key }) });
+    const { bpm, key, bars, ...measured } = patch;
+    return Object.keys(measured).length ? direct.patchVersion(id, versionId, patch) : outbox.updateVersion(id, versionId, { ...(bpm !== undefined && { bpm }), ...(key !== undefined && { key }), ...(bars !== undefined && { bars }) });
   },
   uploadCover: (id: string, body: Blob | Uint8Array, contentType: string) =>
     isLocalId(id) ? local.setCover(id, body, contentType) : song(request<Track>('PUT', `/api/tracks/${id}/cover`, undefined, { body, headers: { 'content-type': contentType }, timeoutMs: 120_000 })),

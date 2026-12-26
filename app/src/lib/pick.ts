@@ -6,6 +6,7 @@ import { Platform } from 'react-native';
 
 import { ui } from '@/stores/ui';
 import { fromBrowserFile, fromUri, type UploadSource } from './source';
+import { type PickedVideo, VIDEO_EXTENSIONS } from './wavFiles.types';
 
 export async function pickAudio(multiple = true): Promise<UploadSource[]> {
   if (Platform.OS !== 'web') await ui.settled();
@@ -24,13 +25,40 @@ export async function pickAudio(multiple = true): Promise<UploadSource[]> {
   );
 }
 
-function dropCopy(uri: string) {
+const dropCopy = (uri: string) => dropTemp(uri, '/DocumentPicker/');
+
+/** Deletes a picker's copy, never anything outside the picker's own `folder`. */
+function dropTemp(uri: string, folder: string) {
+  if (Platform.OS === 'web') return;
   try {
     const f = new File(uri);
-    if (uri.includes('/DocumentPicker/') && f.exists) f.delete();
+    if (uri.includes(folder) && f.exists) f.delete();
   } catch {
     // Best effort: iOS clears the cache when it needs the room.
   }
+}
+
+/** One video: from Photos or Files on the phone, a file picker elsewhere. */
+export async function pickVideo(from: 'photos' | 'files' = 'files'): Promise<PickedVideo | null> {
+  if (Platform.OS !== 'web') await ui.settled();
+  if (from === 'photos') {
+    // Videos come as they are (not shrunk), which iOS only allows with access to the library. Asking
+    // first keeps its question from popping up after one was already picked.
+    if (!(await ImagePicker.requestMediaLibraryPermissionsAsync()).granted) {
+      ui.toast('Allow Photos for Pocket in the iPhone’s Settings, or pick the video from Files.');
+      return null;
+    }
+    const res = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['videos'] });
+    const a = res.canceled ? null : res.assets[0];
+    return a ? { name: a.fileName ?? 'Video.mov', size: a.fileSize ?? 0, uri: a.uri, dispose: () => dropTemp(a.uri, '/ImagePicker/') } : null;
+  }
+  const res = await DocumentPicker.getDocumentAsync({
+    type: Platform.OS === 'web' ? ['video/*', ...VIDEO_EXTENSIONS.map((e) => `.${e}`)] : ['video/*', 'public.movie'],
+    copyToCacheDirectory: true,
+    base64: false,
+  });
+  const a = res.canceled ? null : res.assets[0];
+  return a ? { name: a.name, size: a.size ?? 0, file: a.file, uri: a.uri, dispose: () => dropCopy(a.uri) } : null;
 }
 
 export interface PickedImage {

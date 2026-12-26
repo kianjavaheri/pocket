@@ -6,6 +6,8 @@ export interface User {
 	email: string | null;
 	displayName: string;
 	hasApple: boolean;
+	/** Whether a password can sign in to this account (missing from older servers). */
+	hasPassword?: boolean;
 	createdAt: number;
 }
 
@@ -38,9 +40,31 @@ export interface TrackVersion {
 	/** The owner typed these in; analysis leaves them alone. */
 	bpmManual: boolean;
 	keyManual: boolean;
+	/** Where its bars and sections are (see bars.ts). Null or missing: the file hasn't been read for them yet. */
+	bars?: BarInfo | null;
 	createdAt: number;
 	/** Signed, expiring URL that streams/downloads this version (supports Range). */
 	url: string;
+}
+
+/** A named spot in the song, like FL's playlist time markers ("Chorus"). It lasts until the next one. */
+export interface SongMarker {
+	atMs: number;
+	/** "" when the file only says where it is. */
+	name: string;
+}
+
+/** What a version says about its own timeline, from the file (WAV exports with tempo and markers) or set by hand. */
+export interface BarInfo {
+	/** Exact tempo written in the file; null when it doesn't say. */
+	bpm: number | null;
+	/** Bar length in quarter notes: 4 for 4/4, 3 for 3/4, 3.5 for 7/8. */
+	beats: number;
+	/** Where bar 1 starts. Negative when the file starts later in the song; null when unknown. */
+	startMs: number | null;
+	markers: SongMarker[];
+	/** Set or changed by the owner. */
+	manual?: boolean;
 }
 
 /** Where a song is. "refining" is where most songs live: endlessly tweaked, rarely "done". */
@@ -296,6 +320,8 @@ export interface CompleteUploadRequest {
 	durationMs?: number | null;
 	peaks?: number[] | null;
 	analysis?: AudioAnalysis | null;
+	/** Read from the file by the client. */
+	bars?: BarInfo | null;
 }
 
 /** completeUpload's response: the track, plus a note if the render matched the previous version. */

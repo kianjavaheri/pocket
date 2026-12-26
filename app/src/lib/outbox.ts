@@ -1,7 +1,7 @@
 // Edits to songs, versions and notes on their way to the server. Each one is written down first and
 // sent right away; without a connection it waits here (across restarts) and goes out once there is one.
 // Until then everything the server says is shown with the waiting edits on top.
-import { autoStatus, type Note, type NoteKind, type Track, type TrackVersion } from '@shared/types';
+import { autoStatus, type BarInfo, type Note, type NoteKind, type Track, type TrackVersion } from '@shared/types';
 import { create } from 'zustand';
 
 import type { TrackPatch } from './api';
@@ -11,7 +11,7 @@ import { mergeText } from './mergeText';
 export type NotePatch = { body?: string; atMs?: number; endMs?: number | null; kind?: NoteKind; done?: boolean };
 export type NewNote = { trackId: string; versionId: string | null; atMs: number; endMs?: number | null; kind?: NoteKind; body: string };
 /** What the owner types in; null clears it back to detected. */
-export type TempoKeyPatch = { bpm?: number | null; key?: string | null };
+export type TempoKeyPatch = { bpm?: number | null; key?: string | null; bars?: BarInfo | null };
 
 type Change =
   | { kind: 'track'; trackId: string; patch: TrackPatch; base: { notes?: string; tagIds?: string[] } }
@@ -78,6 +78,7 @@ const patchVersion = (v: TrackVersion, p: TempoKeyPatch): TrackVersion => ({
   ...v,
   ...(p.bpm !== undefined ? { bpm: p.bpm, bpmManual: p.bpm !== null } : {}),
   ...(p.key !== undefined ? { key: p.key || null, keyManual: !!p.key } : {}),
+  ...(p.bars !== undefined ? { bars: p.bars } : {}),
 });
 const withTags = (now: string[], base: string[] | undefined, mine: string[]) =>
   base ? [...now.filter((t) => !base.includes(t) || mine.includes(t)), ...mine.filter((t) => !base.includes(t) && !now.includes(t))] : mine;

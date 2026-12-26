@@ -7,6 +7,7 @@ import { Share } from 'react-native';
 import { trackById, useLibrary } from '@/stores/library';
 import { ui } from '@/stores/ui';
 import { isLocalId } from './localLibrary';
+import type { UploadSource } from './source';
 
 export const canSaveMany = false;
 
@@ -30,5 +31,16 @@ export async function saveSongFiles(tracks: Track[]): Promise<number> {
   const done = await File.createDownloadTask(`${v.url}&dl=${encodeURIComponent(v.filename)}`, file, { sessionType: 'foreground' }).downloadAsync();
   if (!done) return 0;
   await Share.share({ url: done.uri });
+  return 1;
+}
+
+/** Hands over a file made here (a cut piece), and deletes it the next time one is made. */
+export async function saveMade(files: UploadSource[]): Promise<number> {
+  const f = files[0];
+  if (!f?.uri) return 0;
+  await ui.settled();
+  await Share.share({ url: f.uri });
+  // The share sheet may still be reading it.
+  setTimeout(() => files.forEach((x) => x.dispose?.()), 5 * 60_000);
   return 1;
 }
