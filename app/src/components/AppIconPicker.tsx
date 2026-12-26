@@ -2,13 +2,16 @@ import { useState } from 'react';
 import { Image, Platform, StyleSheet, View } from 'react-native';
 
 import { type AppIcon, appIconSupported, currentAppIcon, setAppIcon } from '@/lib/appIcon';
+import { isDesktop, isMacDesktop } from '@/lib/desktop';
 import { ui } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
 import { Text, Touchable } from './primitives';
 
+/** On Windows the icon is a circle, not a tile. */
+const round = isDesktop && !isMacDesktop;
 const OPTIONS: { name: AppIcon; label: string; image: number }[] = [
-  { name: 'dark', label: 'Dark', image: require('../../assets/images/icon-dark.png') },
-  { name: 'light', label: 'Light', image: require('../../assets/images/icon.png') },
+  { name: 'dark', label: 'Dark', image: round ? require('../../assets/images/icon-windows-dark.png') : require('../../assets/images/icon-dark.png') },
+  { name: 'light', label: 'Light', image: round ? require('../../assets/images/icon-windows-light.png') : require('../../assets/images/icon.png') },
 ];
 
 const web = Platform.OS === 'web';
@@ -48,8 +51,8 @@ export function AppIconPicker({ bare }: { bare?: boolean }) {
             accessibilityLabel={`${o.label} app icon`}
             onPress={() => void choose(o.name)}
             style={styles.option}>
-            <View style={[styles.ring, selected && styles.ringOn]}>
-              <Image source={o.image} style={styles.icon} />
+            <View style={[styles.ring, round && { borderRadius: SIZE }, selected && styles.ringOn]}>
+              <Image source={o.image} style={round ? styles.disc : styles.icon} />
             </View>
             <Text style={[styles.label, selected && styles.labelOn]}>{o.label}</Text>
           </Touchable>
@@ -81,6 +84,7 @@ const styles = StyleSheet.create({
     borderColor: 'transparent',
   },
   ringOn: { borderColor: colors.text },
+  disc: { width: SIZE, height: SIZE },
   // Same squircle proportion as the Home Screen mask.
   icon: { width: SIZE, height: SIZE, borderRadius: SIZE * 0.225, borderCurve: 'continuous', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.12)' },
   label: { fontSize: 12.5, color: colors.textDim },

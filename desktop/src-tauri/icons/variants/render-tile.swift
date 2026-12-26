@@ -1,6 +1,6 @@
 import AppKit
 import ImageIO
-// Desktop app tiles: pocket-tile.svg geometry inside a margin (macOS grid: 824 px tile at 100 px).
+// Mac app tiles (Windows: render-disc.swift): pocket-tile.svg geometry inside a margin (macOS grid: 824 px tile at 100 px).
 // usage: tile <out.png> <dark|light> <margin px> <corner radius px>
 let a = CommandLine.arguments
 let out = a[1], dark = a[2] == "dark", margin = CGFloat(Double(a[3])!), radius = CGFloat(Double(a[4])!)
