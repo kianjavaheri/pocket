@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 
-import { type Dialog, ui, useUi } from '@/stores/ui';
+import { type Dialog, type MenuDialog, type SheetAction, ui, useUi } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
 import { dom } from './desktop/dom';
 import { Button, Field, IconButton, Text, Touchable } from './primitives';
@@ -150,26 +150,41 @@ function Panel({ dialog, onClose }: { dialog: Extract<Dialog, { kind: 'custom' }
   );
 }
 
-function Menu({ dialog }: { dialog: Extract<Dialog, { kind: 'actions' | 'custom' }> }) {
-  const { width, height } = useWindowDimensions();
-  const [anchor] = useState(lastPointer);
-  const [button] = useState(lastAnchor);
+/** A menu's laid-out size (the pop-in scales it, which this ignores), kept up to date as its content grows. */
+function useSize() {
   const [size, setSize] = useState<{ w: number; h: number } | null>(null);
   const ref = useRef<React.ComponentRef<typeof View>>(null);
-
   useLayoutEffect(() => {
     const el = ref.current as unknown as HTMLElement | null;
     if (!el) return;
-    // Layout size (the pop-in scales it), and again when the content grows after loading.
     const measure = () => setSize((s) => (s?.w === el.offsetWidth && s.h === el.offsetHeight ? s : { w: el.offsetWidth, h: el.offsetHeight }));
     measure();
     const seen = new ResizeObserver(measure);
     seen.observe(el);
     return () => seen.disconnect();
   }, []);
+  return [ref, size] as const;
+}
+
+const ITEM_H = 30;
+const widthOf = (d: MenuDialog) => (d.kind === 'custom' && d.width ? d.width : MENU_W);
+/** Opening a submenu: long enough that sweeping past doesn't flash it. */
+const OPEN_MS = 70;
+/** Leaving it for another item: long enough to cut the corner on the way into the submenu. */
+const LEAVE_MS = 220;
+
+function Menu({ dialog }: { dialog: MenuDialog }) {
+  const { width, height } = useWindowDimensions();
+  const [anchor] = useState(lastPointer);
+  const [button] = useState(lastAnchor);
+  const [ref, size] = useSize();
+  /** The open submenu, and where its item is from the top of this menu. */
+  const [sub, setSub] = useState<{ label: string; dialog: MenuDialog; y: number } | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
 
   // Open down-right of the pointer; flip when it would run off the window.
-  const menuW = dialog.kind === 'custom' && dialog.width ? dialog.width : MENU_W;
+  const menuW = widthOf(dialog);
   const w = size?.w ?? menuW;
   const h = size?.h ?? 0;
   let left = anchor.x + w + 8 > width ? Math.max(8, anchor.x - w) : anchor.x;
@@ -180,42 +195,100 @@ function Menu({ dialog }: { dialog: Extract<Dialog, { kind: 'actions' | 'custom'
     const below = rect.bottom + 6;
     top = below + h + 8 > height ? Math.max(8, Math.min(rect.top - 6, height - 8) - h) : below;
   }
+  // Narrow windows have no space beside the menu: there a submenu takes its place, on click.
+  const roomBeside = left + w + MENU_W + 4 <= width || left - MENU_W - 4 >= 0;
+
+  const openSub = (a: SheetAction, el: HTMLElement) => {
+    clearTimeout(timer.current);
+    const menu = ref.current as unknown as HTMLElement | null;
+    if (!a.submenu || !menu || sub?.label === a.label) return;
+    // Up from the item's bottom: a divider above it is part of the same element.
+    setSub({ label: a.label, dialog: a.submenu(), y: el.offsetTop + el.offsetHeight - ITEM_H - menu.scrollTop });
+  };
+  const point = (a: SheetAction, el: HTMLElement) => {
+    clearTimeout(timer.current);
+    if (sub?.label === a.label) return;
+    if (a.submenu && roomBeside) timer.current = setTimeout(() => openSub(a, el), sub ? LEAVE_MS : OPEN_MS);
+    else if (sub) timer.current = setTimeout(() => setSub(null), LEAVE_MS);
+  };
 
   return (
-    <Animated.View ref={ref} style={[styles.menu, popIn, { left, top, width: Math.min(menuW, width - 16), opacity: size ? 1 : 0, maxHeight: height - 16 }]}>
-      {dialog.title ? (
-        <View style={styles.menuHeader}>
-          <Text numberOfLines={1} style={styles.menuTitle}>
-            {dialog.title}
-          </Text>
-          {dialog.kind === 'actions' && dialog.subtitle ? <Text style={styles.menuSub}>{dialog.subtitle}</Text> : null}
-        </View>
-      ) : null}
-      {dialog.kind === 'actions'
-        ? dialog.actions.map((a, i) => (
-            <View key={a.label}>
-              {a.separatorBefore && i > 0 ? <View style={styles.sep} /> : null}
-              <MenuItem
-                label={a.label}
-                icon={a.icon}
-                destructive={a.destructive}
-                selected={a.selected}
-                opens={a.opens}
-                onPress={() => {
-                  ui.dismiss();
-                  a.onPress();
-                }}
-              />
-            </View>
-          ))
-        : <View style={{ paddingHorizontal: 6, paddingBottom: 4 }}>{dialog.render()}</View>}
+    <>
+      <Animated.View ref={ref} style={[styles.menu, popIn, { left, top, width: Math.min(menuW, width - 16), opacity: size ? 1 : 0, maxHeight: height - 16 }]}>
+        {dialog.title ? (
+          <View style={styles.menuHeader}>
+            <Text numberOfLines={1} style={styles.menuTitle}>
+              {dialog.title}
+            </Text>
+            {dialog.kind === 'actions' && dialog.subtitle ? <Text style={styles.menuSub}>{dialog.subtitle}</Text> : null}
+          </View>
+        ) : null}
+        <MenuBody dialog={dialog} openLabel={sub?.label} onPoint={point} onOpen={roomBeside ? openSub : undefined} />
+      </Animated.View>
+      {sub ? <Submenu key={sub.label} dialog={sub.dialog} left={left} right={left + w} y={top + sub.y} onEnter={() => clearTimeout(timer.current)} /> : null}
+    </>
+  );
+}
+
+/** Beside the item it belongs to: on the right, or on the left when there's no room. */
+function Submenu({ dialog, left, right, y, onEnter }: { dialog: MenuDialog; left: number; right: number; y: number; onEnter: () => void }) {
+  const { width, height } = useWindowDimensions();
+  const [ref, size] = useSize();
+  const w = widthOf(dialog);
+  const x = right + w + 4 <= width ? right - 3 : Math.max(4, left - w + 3);
+  // Its first item lines up with the one pointed at.
+  const top = clamp(y - 5, 8, Math.max(8, height - (size?.h ?? 0) - 8));
+  return (
+    <Animated.View ref={ref} {...dom({ onMouseEnter: onEnter })} style={[styles.menu, fadeIn, { left: x, top, width: w, opacity: size ? 1 : 0, maxHeight: height - 16 }]}>
+      <MenuBody dialog={dialog} />
     </Animated.View>
   );
 }
 
-function MenuItem({ label, icon, destructive, selected, opens, onPress }: { label: string; icon?: React.ReactNode; destructive?: boolean; selected?: boolean; opens?: boolean; onPress: () => void }) {
+function MenuBody({
+  dialog,
+  openLabel,
+  onPoint,
+  onOpen,
+}: {
+  dialog: MenuDialog;
+  /** The item whose submenu is open. */
+  openLabel?: string;
+  onPoint?: OnItem;
+  /** Clicking an item with a submenu, when that can open beside it. */
+  onOpen?: OnItem;
+}) {
+  if (dialog.kind === 'custom') return <View style={{ paddingHorizontal: 6, paddingBottom: 4 }}>{dialog.render()}</View>;
+  return dialog.actions.map((a, i) => <MenuRow key={a.label} action={a} divider={!!a.separatorBefore && i > 0} open={openLabel === a.label} onPoint={onPoint} onOpen={onOpen} />);
+}
+
+type OnItem = (a: SheetAction, el: HTMLElement) => void;
+
+function MenuRow({ action: a, divider, open, onPoint, onOpen }: { action: SheetAction; divider: boolean; open: boolean; onPoint?: OnItem; onOpen?: OnItem }) {
+  const ref = useRef<React.ComponentRef<typeof View>>(null);
   return (
-    <Pressable onPress={onPress} style={({ hovered }: { hovered?: boolean }) => [styles.item, hovered && { backgroundColor: colors.surfaceHigh }]}>
+    <View ref={ref} {...dom({ onMouseEnter: (e: MouseEvent) => onPoint?.(a, e.currentTarget as HTMLElement) })}>
+      {divider ? <View style={styles.sep} /> : null}
+      <MenuItem
+        label={a.label}
+        icon={a.icon}
+        destructive={a.destructive}
+        selected={a.selected}
+        opens={a.opens || !!a.submenu}
+        open={open}
+        onPress={() => {
+          if (a.submenu && onOpen) return onOpen(a, ref.current as unknown as HTMLElement);
+          ui.dismiss();
+          a.onPress();
+        }}
+      />
+    </View>
+  );
+}
+
+function MenuItem({ label, icon, destructive, selected, opens, open, onPress }: { label: string; icon?: React.ReactNode; destructive?: boolean; selected?: boolean; opens?: boolean; open?: boolean; onPress: () => void }) {
+  return (
+    <Pressable onPress={onPress} aria-expanded={opens ? !!open : undefined} style={({ hovered }: { hovered?: boolean }) => [styles.item, (hovered || open) && { backgroundColor: colors.surfaceHigh }]}>
       <View style={styles.itemIcon}>{icon}</View>
       <Text style={[styles.itemLabel, destructive && { color: colors.danger }]}>{label}</Text>
       {selected ? <Check size={15} color={colors.text} strokeWidth={2} /> : opens ? <ChevronRight size={14} color={colors.textFaint} strokeWidth={2} /> : null}
@@ -345,7 +418,7 @@ const styles = StyleSheet.create({
   menuTitle: { fontFamily: fonts.semibold, fontSize: 12, color: colors.textDim },
   menuSub: { fontSize: 11, color: colors.textFaint, marginTop: 1 },
   sep: { height: StyleSheet.hairlineWidth, backgroundColor: '#303036', marginVertical: 4, marginHorizontal: 4 },
-  item: { flexDirection: 'row', alignItems: 'center', gap: 9, height: 30, paddingHorizontal: 8, borderRadius: 6, cursor: 'default' as 'auto' },
+  item: { flexDirection: 'row', alignItems: 'center', gap: 9, height: ITEM_H, paddingHorizontal: 8, borderRadius: 6, cursor: 'default' as 'auto' },
   itemIcon: { width: 16, alignItems: 'center', transform: [{ scale: 0.8 }] },
   itemLabel: { flex: 1, fontFamily: fonts.regular, fontSize: 13, color: colors.text },
   toastWrap: { position: 'fixed' as 'absolute', left: 0, right: 0, bottom: 96, alignItems: 'center', zIndex: 1100 },

@@ -11,7 +11,7 @@ import { thisDevice } from '@/lib/uploadTo';
 import { useDownloads } from '@/stores/downloads';
 import { findTrack, useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
-import { type SheetAction, ui } from '@/stores/ui';
+import { type MenuDialog, type SheetAction, ui } from '@/stores/ui';
 import { colors, tints } from '@/theme';
 import { saveFiles, withStems } from './actions';
 import { openAddToCollection } from './collections';
@@ -46,26 +46,28 @@ async function patchAll(ids: string[], patch: (t: Track) => { optimistic: Track;
   if (failed) report(failed);
 }
 
-export function openBulkStatus(ids: string[]) {
+export const openBulkStatus = (ids: string[]) => ui.menu(bulkStatusMenu(ids));
+
+function bulkStatusMenu(ids: string[]): MenuDialog {
   const set = (status: TrackStatus | 'auto') =>
     void patchAll(ids, (t) => ({
       optimistic: status === 'auto' ? { ...t, status: autoStatus(t.versionCount), statusAuto: true } : { ...t, status, statusAuto: false },
       body: { status },
     }));
   const dot = (c: string) => <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: c, margin: 5 }} />;
-  ui.actions({
+  return {
+    kind: 'actions',
     title: 'Status',
     subtitle: songs(ids.length),
     actions: [
       { label: 'Automatic', icon: <CircleDashed size={18} color={colors.textDim} strokeWidth={1.7} />, onPress: () => set('auto') },
       ...TRACK_STATUSES.map((s, i) => ({ label: s.label, icon: dot(STATUS_COLORS[s.id]), separatorBefore: i === 0, onPress: () => set(s.id) })),
     ],
-  });
+  };
 }
 
-export function openBulkTags(ids: string[]) {
-  ui.custom({ title: `Tags · ${songs(ids.length)}`, render: () => <BulkTagPicker ids={ids} /> });
-}
+const bulkTagMenu = (ids: string[]): MenuDialog => ({ kind: 'custom', title: `Tags · ${songs(ids.length)}`, render: () => <BulkTagPicker ids={ids} /> });
+export const openBulkTags = (ids: string[]) => ui.menu(bulkTagMenu(ids));
 
 /** Each tag shows ✓ when every picked song has it, – when some do. Tapping adds it to all (or takes it off all). */
 function BulkTagPicker({ ids }: { ids: string[] }) {
@@ -182,8 +184,8 @@ export function openBulkMenu(ids: string[], { extra = [], done }: { extra?: Shee
   const actions: SheetAction[] = [
     { label: `Play ${songs(n)}`, icon: <Play {...ic} />, onPress: () => bulkPlay(ids) },
     { label: 'Add to collection…', quick: 'Add to', icon: <ListPlus {...ic} />, onPress: () => openAddToCollection(ids), separatorBefore: true },
-    { label: 'Tags…', quick: 'Tags', icon: <TagIcon {...ic} />, onPress: () => openBulkTags(ids) },
-    { label: 'Status…', quick: 'Status', icon: <CircleDot {...ic} />, onPress: () => openBulkStatus(ids) },
+    { label: web ? 'Tags' : 'Tags…', quick: 'Tags', icon: <TagIcon {...ic} />, submenu: () => bulkTagMenu(ids), onPress: () => openBulkTags(ids) },
+    { label: web ? 'Status' : 'Status…', quick: 'Status', icon: <CircleDot {...ic} />, submenu: () => bulkStatusMenu(ids), onPress: () => openBulkStatus(ids) },
     { label: 'Song info & cover…', quick: 'Info', icon: <ImageIcon {...ic} />, onPress: () => (n === 1 ? openSongInfo(tracks[0]!) : openBulkSongInfo(ids)) },
     ...(here.length
       ? [{ label: here.length === n ? 'Upload to the cloud' : `Upload ${here.length} to the cloud`, icon: <CloudUpload {...ic} />, onPress: () => here.forEach(moveToCloud) }]

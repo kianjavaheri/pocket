@@ -5,9 +5,9 @@ import { Platform, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 
 import { api, ApiError } from '@/lib/api';
-import { useLibrary } from '@/stores/library';
+import { trackById, useLibrary } from '@/stores/library';
 import { persistVersionPatch, usePlayer } from '@/stores/player';
-import { ui } from '@/stores/ui';
+import { type MenuDialog, ui } from '@/stores/ui';
 import { colors, fonts, formatDuration } from '@/theme';
 import { Text, Touchable } from './primitives';
 
@@ -37,8 +37,13 @@ export function StatusPill({ track, compact }: { track: Track; compact?: boolean
 }
 
 /** Statuses follow the version count until picked by hand; "Automatic" hands control back. */
-export function openStatusPicker(track: Track) {
+export const openStatusPicker = (track: Track) => ui.menu(statusMenu(track));
+
+export function statusMenu({ id, ...rest }: Track): MenuDialog {
+  // As it is now: its tags may have changed in the menu this one opened from.
+  const current = (): Track => trackById(id) ?? { id, ...rest };
   const set = async (status: TrackStatus | 'auto') => {
+    const track = current();
     const optimistic: Track = status === 'auto' ? { ...track, status: autoStatus(track.versionCount), statusAuto: true } : { ...track, status, statusAuto: false };
     useLibrary.getState().upsertTrack(optimistic);
     try {
@@ -49,7 +54,9 @@ export function openStatusPicker(track: Track) {
     }
   };
   const dot = (c: string) => <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: c, margin: 5 }} />;
-  ui.actions({
+  const track = current();
+  return {
+    kind: 'actions',
     title: 'Status',
     actions: [
       {
@@ -66,7 +73,7 @@ export function openStatusPicker(track: Track) {
         onPress: () => void set(s.id),
       })),
     ],
-  });
+  };
 }
 
 // ---------------------------------------------------------------- tempo + key

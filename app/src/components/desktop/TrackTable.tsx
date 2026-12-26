@@ -1,7 +1,7 @@
 // The desktop main-area song list: Library, a status, a tag, a collection, recently played.
 import { type Track } from '@shared/types';
 import { router } from 'expo-router';
-import { ArrowUpDown, Check, ChevronDown, CircleCheck, Layers, ListPlus, MoreHorizontal, Play, Search, SquareArrowOutUpRight, SquarePlus, Tag, Trash2, Volume2, X } from 'lucide-react-native';
+import { ArrowUpDown, Check, ChevronDown, ChevronUp, CircleCheck, Layers, ListPlus, MoreHorizontal, Play, Search, SquareArrowOutUpRight, SquarePlus, Tag, Trash2, Volume2, X } from 'lucide-react-native';
 import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, type TextInput, View } from 'react-native';
 import Animated from 'react-native-reanimated';
@@ -18,7 +18,7 @@ import { stemCountLabel } from '@/components/stems';
 import { bpmLabel, keyLabel, openBpmFilter, openKeyFilter } from '@/components/tempoKeyFilter';
 import { statusInk, statusLabel, tempoKeyText } from '@/components/trackBits';
 import { modKey } from '@/lib/desktop';
-import { type BpmRange, filterTracks, type KeyFilter, moveTo, type Sort, SORT_LABEL, useSort } from '@/lib/libraryView';
+import { type BpmRange, COLUMN_SORTS, filterTracks, isDescending, type KeyFilter, moveTo, nextSort, type Sort, SORT_LABEL, sortChoices, type SortColumn, useSort } from '@/lib/libraryView';
 import { useDownloads } from '@/stores/downloads';
 import { useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
@@ -204,6 +204,7 @@ export function TrackTable({ title, icon, subtitle, tracks, manual, onOrder, row
     return () => window.removeEventListener('keydown', onKey);
   });
   const searching = searchOpen || !!query;
+  const head = (column: SortColumn) => ({ column, sort, onPress: () => setSort(nextSort(column, sort, manual)) });
 
   return (
     <View style={{ flex: 1 }} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
@@ -314,7 +315,7 @@ export function TrackTable({ title, icon, subtitle, tracks, manual, onOrder, row
               onPress={() =>
                 ui.actions({
                   title: 'Sort by',
-                  actions: ((manual ? ['manual', ...Object.keys(SORT_LABEL)] : Object.keys(SORT_LABEL)) as ListSort[]).map((s) => ({
+                  actions: [...(manual ? (['manual'] as const) : []), ...sortChoices(sort)].map((s) => ({
                     label: SORT_ALL[s],
                     selected: s === sort,
                     onPress: () => setSort(s),
@@ -326,11 +327,29 @@ export function TrackTable({ title, icon, subtitle, tracks, manual, onOrder, row
         )}
         <View style={styles.colHead}>
           <Text style={[styles.colText, { width: 28, textAlign: 'right' }]}>#</Text>
-          <Text style={[styles.colText, { flex: 1, paddingLeft: 42 }]}>Title</Text>
-          {cols.status ? <Text style={[styles.colText, { width: 92 }]}>Status</Text> : null}
-          {cols.tempo ? <Text style={[styles.colText, { width: 120 }]}>BPM · Key</Text> : null}
-          {cols.added ? <Text style={[styles.colText, { width: 84 }]}>Added</Text> : null}
-          <Text style={[styles.colText, { width: 48, textAlign: 'right' }]}>Time</Text>
+          <View style={[styles.colCell, { flex: 1, paddingLeft: 52 }]}>
+            <ColumnHead label="Title" {...head('title')} />
+          </View>
+          {cols.status ? (
+            <View style={[styles.colCell, { width: 92 }]}>
+              <ColumnHead label="Status" {...head('status')} />
+            </View>
+          ) : null}
+          {cols.tempo ? (
+            <View style={[styles.colCell, { width: 120, gap: 4 }]}>
+              <ColumnHead label="BPM" {...head('bpm')} />
+              <Text style={styles.colText}>·</Text>
+              <ColumnHead label="Key" {...head('key')} />
+            </View>
+          ) : null}
+          {cols.added ? (
+            <View style={[styles.colCell, { width: 84 }]}>
+              <ColumnHead label="Added" {...head('added')} />
+            </View>
+          ) : null}
+          <View style={[styles.colCell, { width: 48, justifyContent: 'flex-end' }]}>
+            <ColumnHead right label="Time" {...head('time')} />
+          </View>
           <View style={{ width: 30 }} />
         </View>
       </View>
@@ -570,6 +589,24 @@ function RowTags({ ids, room, max }: { ids: string[]; room: number; max: number 
   );
 }
 
+/** A column's name: click to sort by it, again to reverse. The caret shows which way it runs. */
+function ColumnHead({ label, column, sort, right, onPress }: { label: string; /** Lined up on the right: the caret goes before the name, so the name stays put. */ right?: boolean; column: SortColumn; sort: ListSort; onPress: () => void }) {
+  const [hover, setHover] = useState(false);
+  const active = sort !== 'manual' && (COLUMN_SORTS[column] as readonly Sort[]).includes(sort);
+  const Caret = active && !isDescending(sort) ? ChevronUp : ChevronDown;
+  return (
+    <Pressable
+      onPress={onPress}
+      onHoverIn={() => setHover(true)}
+      onHoverOut={() => setHover(false)}
+      accessibilityLabel={active ? `${label}, sorted: ${SORT_LABEL[sort]}` : `Sort by ${label}`}
+      style={[styles.colBtn, right && { flexDirection: 'row-reverse' }]}>
+      <Text style={[styles.colText, (active || hover) && { color: colors.text }]}>{label}</Text>
+      {active ? <Caret size={12} color={colors.text} strokeWidth={2.4} /> : null}
+    </Pressable>
+  );
+}
+
 /** Text button without a fill (until hovered), so it doesn't compete with real buttons. */
 function QuietButton({ label, title, icon, iconOnly, disabled, onPress }: { label: string; title?: string; icon?: ReactNode; iconOnly?: boolean; disabled?: boolean; onPress: () => void }) {
   const [hover, setHover] = useState(false);
@@ -737,6 +774,8 @@ const styles = StyleSheet.create({
     userSelect: 'none',
     WebkitUserSelect: 'none',
   } as object,
+  colCell: { flexDirection: 'row', alignItems: 'center' },
+  colBtn: { flexDirection: 'row', alignItems: 'center', gap: 2, height: 28, cursor: 'default' as 'auto' },
   colText: { fontFamily: fonts.medium, fontSize: 11, color: colors.textFaint },
   row: { flexDirection: 'row', alignItems: 'center', height: 48, paddingHorizontal: 8, marginHorizontal: -8, borderRadius: 7, cursor: 'default' as 'auto', userSelect: 'none', WebkitUserSelect: 'none' } as object,
   dropLine: { position: 'absolute', left: 8, right: 8, height: 2, borderRadius: 1, backgroundColor: colors.on },

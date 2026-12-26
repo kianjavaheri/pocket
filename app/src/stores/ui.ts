@@ -1,6 +1,9 @@
 import { type ReactNode, useEffect } from 'react';
 import { create } from 'zustand';
 
+/** Dialogs that open as a menu on the desktop. */
+export type MenuDialog = Extract<Dialog, { kind: 'actions' | 'custom' }>;
+
 export interface SheetAction {
   label: string;
   icon?: ReactNode;
@@ -12,6 +15,8 @@ export interface SheetAction {
   quick?: string;
   /** Leads to another menu (drawn with an arrow). */
   opens?: boolean;
+  /** Desktop: that menu, shown beside this item while pointing at it. `onPress` opens it everywhere else. */
+  submenu?: () => MenuDialog;
   onPress: () => void;
 }
 
@@ -96,6 +101,9 @@ export const useUi = create<UiState>((set, get) => ({
 }));
 
 export const ui = {
+  menu(dialog: MenuDialog) {
+    useUi.setState({ dialog });
+  },
   actions(opts: { title?: string; subtitle?: string; actions: SheetAction[] }) {
     useUi.setState({ dialog: { kind: 'actions', ...opts } });
   },

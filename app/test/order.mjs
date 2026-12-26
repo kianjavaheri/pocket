@@ -30,7 +30,7 @@ await build({
     b.onLoad({ filter: /.*/, namespace: 'lib' }, (a) => ({ contents: a.path === 'react' ? 'export const useMemo = (f) => f();' : 'export const create = (f) => { const s = f(() => {}); return Object.assign(() => s, { setState() {}, getState: () => s }); };' }));
   } }],
 });
-const { filterTracks, moveTo } = await import(pathToFileURL(out));
+const { filterTracks, moveTo, nextSort, sortChoices } = await import(pathToFileURL(out));
 let pass = 0, fail = 0;
 const is = (what, got, want) => (JSON.stringify(got) === JSON.stringify(want) ? pass++ : (fail++, console.log(`FAIL ${what}\n  got  ${JSON.stringify(got)}\n  want ${JSON.stringify(want)}`)));
 
@@ -40,6 +40,19 @@ const ids = (sort) => filterTracks(songs, { sort }).map((x) => x.id);
 is('newest first ignores edits', ids('recent'), ['new', 'mid', 'old']);
 is('oldest first', ids('oldest'), ['old', 'mid', 'new']);
 is('latest version', ids('updated'), ['mid', 'new', 'old']);
+
+// Column headers
+const c = (id, status, bpm, key, durationMs, parentId = null) => ({ ...t(id, 1, 1), status, parentId, currentVersion: { createdAt: 1, bpm, key, durationMs } });
+const cols = [c('a', 'done', 140, 'B minor', 300), c('b', 'idea', null, null, 100), c('c', 'mixing', 90, 'C major', null), c('d', 'idea', 120, 'C minor', 200, 'a')];
+const by = (sort) => filterTracks(cols, { sort }).map((x) => x.id).join('');
+is('name', [by('name'), by('nameDesc')], ['abcd', 'dcba']);
+is('status, stems last both ways', [by('status'), by('statusDesc')], ['bcad', 'acbd']);
+is('bpm, unknown last both ways', [by('bpm'), by('bpmDesc')], ['cdab', 'adcb']);
+is('key, unknown last both ways', [by('key'), by('keyDesc')], ['cdab', 'adcb']);
+is('time, unknown last both ways', [by('shortest'), by('longest')], ['bdac', 'adbc']);
+is('clicks flip', [nextSort('bpm', 'recent'), nextSort('bpm', 'bpm'), nextSort('bpm', 'bpmDesc'), nextSort('added', 'recent')], ['bpm', 'bpmDesc', 'bpm', 'oldest']);
+is('a third click gives a collection its own order back', nextSort('bpm', 'bpmDesc', true), 'manual');
+is('menus list a column sort only while it is on', [sortChoices('name').length, sortChoices('bpm').length, sortChoices('manual').length], [5, 6, 5]);
 
 const list = ['a', 'b', 'c', 'd'];
 is('to the top', moveTo(list, 'd', 0), ['d', 'a', 'b', 'c']);

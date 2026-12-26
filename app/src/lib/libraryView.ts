@@ -1,4 +1,4 @@
-import { KEY_ROOTS, parseKey, type Track, type TrackStatus } from '@shared/types';
+import { KEY_ROOTS, parseKey, type Track, TRACK_STATUSES, type TrackStatus } from '@shared/types';
 import { useMemo } from 'react';
 import { create } from 'zustand';
 
@@ -7,9 +7,45 @@ import { kv } from '@/lib/storage';
 import { useDownloads } from '@/stores/downloads';
 import { byAdded, useLibrary } from '@/stores/library';
 
-export type Sort = 'recent' | 'updated' | 'oldest' | 'name' | 'longest';
+export type Sort = 'recent' | 'updated' | 'oldest' | 'name' | 'nameDesc' | 'longest' | 'shortest' | 'status' | 'statusDesc' | 'bpm' | 'bpmDesc' | 'key' | 'keyDesc';
 export type Filter = 'all' | 'offline' | 'cloud';
-export const SORT_LABEL: Record<Sort, string> = { recent: 'Newest first', updated: 'Latest version', oldest: 'Oldest first', name: 'Name', longest: 'Longest' };
+export const SORT_LABEL: Record<Sort, string> = {
+  recent: 'Newest first',
+  updated: 'Latest version',
+  oldest: 'Oldest first',
+  name: 'Name',
+  nameDesc: 'Name (Z to A)',
+  longest: 'Longest',
+  shortest: 'Shortest',
+  status: 'Status',
+  statusDesc: 'Status (done first)',
+  bpm: 'BPM',
+  bpmDesc: 'BPM (fastest first)',
+  key: 'Key',
+  keyDesc: 'Key (B to C)',
+};
+const SORT_MENU: Sort[] = ['recent', 'updated', 'oldest', 'name', 'longest'];
+/** What sort menus list: the everyday ones, plus the current one when it was picked from a column header. */
+export const sortChoices = (current: string): Sort[] => (current in SORT_LABEL && !SORT_MENU.includes(current as Sort) ? [...SORT_MENU, current as Sort] : SORT_MENU);
+
+/** The desktop list's sortable columns: the order the first click gives, then the other way round. */
+export const COLUMN_SORTS = {
+  title: ['name', 'nameDesc'],
+  status: ['status', 'statusDesc'],
+  bpm: ['bpm', 'bpmDesc'],
+  key: ['key', 'keyDesc'],
+  added: ['recent', 'oldest'],
+  time: ['shortest', 'longest'],
+} as const satisfies Record<string, readonly [Sort, Sort]>;
+export type SortColumn = keyof typeof COLUMN_SORTS;
+/** Sorts that run from high to low (a caret pointing down). */
+export const isDescending = (s: Sort) => s === 'recent' || s === 'longest' || s.endsWith('Desc');
+
+/** Clicking a column: its first order, then reversed, then (lists with an order of their own) back to that. */
+export function nextSort(column: SortColumn, current: Sort | 'manual', manual = false): Sort | 'manual' {
+  const [first, second] = COLUMN_SORTS[column];
+  return current === first ? second : current === second && manual ? 'manual' : first;
+}
 export const FILTER_LABEL: Record<Filter, string> = { all: 'All', offline: 'Downloaded', cloud: 'Cloud only' };
 
 const SORT_KEY = 'pocket.sort';
@@ -75,6 +111,21 @@ export interface ListOptions {
   status?: TrackStatus | null;
 }
 
+/** What a column sorts by; null (nothing to sort by) goes last in both directions. */
+const sortValue: Partial<Record<Sort, (t: Track) => number | null>> = {
+  shortest: (t) => t.currentVersion?.durationMs || null,
+  status: (t) => (t.parentId ? null : TRACK_STATUSES.findIndex((s) => s.id === t.status)), // stems show no status
+  bpm: (t) => t.currentVersion?.bpm || null,
+  key: (t) => {
+    const k = keyParts(t.currentVersion?.key);
+    return k && k.root * 2 + (k.mode === 'minor' ? 1 : 0);
+  },
+};
+sortValue.longest = sortValue.shortest;
+sortValue.statusDesc = sortValue.status;
+sortValue.bpmDesc = sortValue.bpm;
+sortValue.keyDesc = sortValue.key;
+
 /** Search, tag, download-state, tempo, key and status filters, then sort. */
 export function filterTracks(tracks: Track[], o: ListOptions, files: Record<string, string> = {}): Track[] {
   const q = (o.query ?? '').trim().toLowerCase();
@@ -91,14 +142,23 @@ export function filterTracks(tracks: Track[], o: ListOptions, files: Record<stri
     return true;
   });
   if (o.sort === 'manual') return list;
+  const value = sortValue[o.sort];
+  if (value) {
+    const dir = isDescending(o.sort) ? -1 : 1;
+    return list.sort((a, b) => {
+      const [x, y] = [value(a), value(b)];
+      if (x === null || y === null) return Number(x === null) - Number(y === null) || byAdded(a, b);
+      return (x - y) * dir || byAdded(a, b);
+    });
+  }
   return list.sort((a, b) => {
     switch (o.sort) {
       case 'oldest':
         return byAdded(b, a);
       case 'name':
         return a.title.localeCompare(b.title, undefined, { sensitivity: 'base', numeric: true });
-      case 'longest':
-        return (b.currentVersion?.durationMs ?? 0) - (a.currentVersion?.durationMs ?? 0);
+      case 'nameDesc':
+        return b.title.localeCompare(a.title, undefined, { sensitivity: 'base', numeric: true });
       case 'updated':
         return (b.currentVersion?.createdAt ?? 0) - (a.currentVersion?.createdAt ?? 0) || byAdded(a, b);
       default:

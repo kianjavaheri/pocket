@@ -18,6 +18,7 @@ import {
   Trash2,
   Upload,
   Check,
+  CircleDot,
   FileDown,
   Plus,
 } from 'lucide-react-native';
@@ -31,7 +32,7 @@ import { thisDevice } from '@/lib/uploadTo';
 import { useDownloads } from '@/stores/downloads';
 import { findTrack, trackById, useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
-import { type SheetAction, ui, useUi } from '@/stores/ui';
+import { type MenuDialog, type SheetAction, ui, useUi } from '@/stores/ui';
 import { useUploads } from '@/stores/uploads';
 import { colors, tints } from '@/theme';
 import { Text, Touchable } from './primitives';
@@ -41,6 +42,7 @@ import { openSongInfo } from './SongInfo';
 import { openAddToCollection } from './collections';
 import { moveToCloud, offerMoveToCloud } from './localSongs';
 import { makeOwnSong, mergeAsVersion, openMoveToSong, openTrack } from './stems';
+import { openStatusPicker, statusMenu } from './trackBits';
 import { closeTrackSheetIfOpen } from './TrackSheet';
 import { KEPT, toastDeleted } from './trash';
 
@@ -71,7 +73,9 @@ export function openTrackActions(track: Track, opts: { withPlay?: boolean; extra
   if (opts.extra) actions.push(...opts.extra);
   actions.push(
     { label: 'Add to collection…', quick: 'Add to', icon: <ListPlus {...ic} />, onPress: () => openAddToCollection([track.id]), separatorBefore: true },
-    { label: 'Tags', quick: 'Tags', icon: <TagIcon {...ic} />, onPress: () => openTagPicker(track) },
+    { label: 'Tags', quick: 'Tags', icon: <TagIcon {...ic} />, submenu: () => tagMenu(track), onPress: () => openTagPicker(track) },
+    // The phone has it on the song's page. Stems have no status.
+    ...(web && !track.parentId ? [{ label: 'Status', icon: <CircleDot {...ic} />, submenu: () => statusMenu(track), onPress: () => openStatusPicker(track) }] : []),
     { label: 'Share…', quick: 'Share', icon: <Link2 {...ic} />, onPress: () => shareLink(track.id, track.title) },
   );
   if (isLocalId(track.id)) {
@@ -107,7 +111,10 @@ export function openTrackActions(track: Track, opts: { withPlay?: boolean; extra
     );
   }
   if (more.length === 1) actions.push(...more);
-  else actions.push({ label: 'More', opens: true, icon: <MoreHorizontal {...ic} />, onPress: () => ui.actions({ title: track.title, actions: more }) });
+  else {
+    const moreMenu = (): MenuDialog => ({ kind: 'actions', title: track.title, actions: more });
+    actions.push({ label: 'More', opens: true, icon: <MoreHorizontal {...ic} />, submenu: moreMenu, onPress: () => ui.menu(moreMenu()) });
+  }
   actions.push({ label: 'Delete', icon: <Trash2 {...icDanger} />, destructive: true, onPress: () => deleteTrack(track), separatorBefore: true });
   ui.actions({ title: track.title, subtitle: song ? `Stem of ${song.title}` : track.versionCount > 1 ? `${track.versionCount} versions` : undefined, actions });
 }
@@ -189,9 +196,8 @@ async function deleteTrack(track: Track) {
 
 // ---------------------------------------------------------------- tags
 
-export function openTagPicker(track: Track) {
-  ui.custom({ title: 'Tags', render: () => <TagPicker trackId={track.id} /> });
-}
+const tagMenu = (track: Track): MenuDialog => ({ kind: 'custom', title: 'Tags', render: () => <TagPicker trackId={track.id} /> });
+export const openTagPicker = (track: Track) => ui.menu(tagMenu(track));
 
 function TagPicker({ trackId }: { trackId: string }) {
   const tags = useLibrary((s) => s.tags);

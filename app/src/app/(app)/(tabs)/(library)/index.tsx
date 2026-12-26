@@ -17,7 +17,7 @@ import { openTrackSheet } from '@/components/TrackSheet';
 import { StemReviewBanner } from '@/components/StemReview';
 import { UploadTray } from '@/components/UploadTray';
 import { API_URL } from '@/lib/api';
-import { type BpmRange, type Filter, FILTER_LABEL, type KeyFilter, type Sort, SORT_LABEL, useSort, useVisibleTracks } from '@/lib/libraryView';
+import { type BpmRange, type Filter, FILTER_LABEL, type KeyFilter, SORT_LABEL, sortChoices, useSort, useVisibleTracks } from '@/lib/libraryView';
 import { bpmLabel, keyLabel, openBpmFilter, openKeyFilter } from '@/components/tempoKeyFilter';
 import { openTagManager } from '@/components/TagManager';
 import { useDownloads } from '@/stores/downloads';
@@ -98,7 +98,7 @@ export default function Library() {
                 onPress={() =>
                   ui.actions({
                     title: 'Sort by',
-                    actions: (Object.keys(SORT_LABEL) as Sort[]).map((s) => ({ label: SORT_LABEL[s], selected: s === sort, onPress: () => setSort(s) })),
+                    actions: sortChoices(sort).map((s) => ({ label: SORT_LABEL[s], selected: s === sort, onPress: () => setSort(s) })),
                   })
                 }>
                 <ArrowUpDown size={20} color={colors.text} strokeWidth={1.8} />

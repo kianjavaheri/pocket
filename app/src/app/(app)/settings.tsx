@@ -14,7 +14,7 @@ import { useTabBarStyle } from '@/components/tabBarStyle';
 import { setSpelling, useSpelling } from '@/components/tempoKeyFilter';
 import { API_URL } from '@/lib/api';
 import { clearStreamCache, streamCacheBytes } from '@/lib/engine';
-import { type Sort, SORT_LABEL, useSort } from '@/lib/libraryView';
+import { SORT_LABEL, sortChoices, useSort } from '@/lib/libraryView';
 import { thisDevice, useUploadTo } from '@/lib/uploadTo';
 import { useDownloads } from '@/stores/downloads';
 import { usePlayer } from '@/stores/player';
@@ -78,7 +78,7 @@ export default function SettingsScreen() {
       </View>
 
       <Group title="Library">
-        <ChoiceRow label="Sort by" value={sort.sort} options={(Object.keys(SORT_LABEL) as Sort[]).map((id) => ({ id, label: SORT_LABEL[id] }))} onChange={sort.set} />
+        <ChoiceRow label="Sort by" value={sort.sort} options={sortChoices(sort.sort).map((id) => ({ id, label: SORT_LABEL[id] }))} onChange={sort.set} />
         <ChoiceRow
           label="Add new songs to"
           hint={`Songs kept only on ${thisDevice} don’t play on your other devices and can’t be shared.`}
