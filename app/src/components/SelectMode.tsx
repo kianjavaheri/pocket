@@ -1,8 +1,8 @@
 // iPhone select mode: tick songs in a list, then act on all of them from a bar above the player.
 import { Check, CloudDownload, ListPlus, MoreHorizontal, Tag } from 'lucide-react-native';
-import { type ReactNode, useMemo, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
-import Animated, { FadeIn, FadeInDown, FadeOutDown } from 'react-native-reanimated';
+import Animated, { FadeIn, FadeInDown, FadeOutDown, useAnimatedStyle, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
 
 import { bulkDownload, openBulkMenu, openBulkStatus, openBulkTags } from '@/components/bulk';
 import { openAddToCollection } from '@/components/collections';
@@ -97,9 +97,42 @@ export function SelectActions({ ids, extra = [], onDone }: { ids: string[]; extr
   );
 }
 
-/** The circle at the start of a row in select mode. */
-export function SelectTick({ on }: { on: boolean }) {
-  return <View style={[styles.tick, on && styles.tickOn]}>{on ? <Check size={14} color={colors.accentText} strokeWidth={3} /> : null}</View>;
+const TICK = 24;
+/** Space between a row's circle and its cover. */
+const TICK_GAP = 12;
+
+/**
+ * The circle at the start of a row in select mode. It slides in from the left edge and nudges the row
+ * over, and slides back out. Always in the row (with no width while closed), so both ways animate.
+ */
+export function SelectTick({ open, on }: { open: boolean; on: boolean }) {
+  // Rows scrolled into view while selecting start open.
+  const shown = useSharedValue(open ? 1 : 0);
+  const fill = useSharedValue(on ? 1 : 0);
+  useEffect(() => {
+    shown.set(open ? withSpring(1, { damping: 19, stiffness: 260 }) : withTiming(0, { duration: 170 }));
+  }, [open, shown]);
+  useEffect(() => {
+    fill.set(on ? withSpring(1, { damping: 14, stiffness: 380 }) : withTiming(0, { duration: 110 }));
+  }, [on, fill]);
+  const slot = useAnimatedStyle(() => {
+    const p = Math.max(0, shown.get());
+    return { width: p * (TICK + TICK_GAP), opacity: Math.min(1, p) };
+  });
+  const circle = useAnimatedStyle(() => {
+    const p = shown.get();
+    return { transform: [{ translateX: (p - 1) * (TICK + TICK_GAP) }, { scale: 0.5 + 0.5 * p }] };
+  });
+  const filled = useAnimatedStyle(() => ({ opacity: Math.min(1, fill.get()), transform: [{ scale: 0.4 + 0.6 * fill.get() }] }));
+  return (
+    <Animated.View style={[styles.tickSlot, slot]}>
+      <Animated.View style={[styles.tick, circle]}>
+        <Animated.View style={[styles.tickOn, filled]}>
+          <Check size={14} color={colors.accentText} strokeWidth={3} />
+        </Animated.View>
+      </Animated.View>
+    </Animated.View>
+  );
 }
 
 const styles = StyleSheet.create({
@@ -127,6 +160,8 @@ const styles = StyleSheet.create({
   action: { flex: 1, height: SELECT_BAR_H, alignItems: 'center', justifyContent: 'center', gap: 4 },
   actionText: { fontFamily: fonts.medium, fontSize: 11, color: colors.text },
   statusIcon: { width: 16, height: 16, borderRadius: 8, borderWidth: 2, borderColor: colors.text, margin: 2 },
-  tick: { width: 24, height: 24, borderRadius: 12, borderWidth: 1.5, borderColor: colors.textFaint, alignItems: 'center', justifyContent: 'center' },
-  tickOn: { backgroundColor: colors.text, borderColor: colors.text },
+  tickSlot: { height: TICK },
+  tick: { width: TICK, height: TICK, borderRadius: TICK / 2, borderWidth: 1.5, borderColor: colors.textFaint },
+  // Covers the ring, border included.
+  tickOn: { position: 'absolute', top: -1.5, left: -1.5, width: TICK, height: TICK, borderRadius: TICK / 2, backgroundColor: colors.text, alignItems: 'center', justifyContent: 'center' },
 });

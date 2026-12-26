@@ -1,6 +1,6 @@
 import type { Note, NoteKind, Track, TrackVersion } from '@shared/types';
 import { router, useLocalSearchParams } from 'expo-router';
-import { CalendarDays, Check, ChevronDown, CloudDownload, Layers, Link2, ListTodo, MessageCircle, MessageSquarePlus, MoreHorizontal, Pause, Pencil, Play, Plus, Share, SkipBack, SkipForward, Tag as TagIcon, Trash2, Upload } from 'lucide-react-native';
+import { ArrowUpRight, CalendarDays, Check, ChevronDown, CloudDownload, Layers, Link2, ListTodo, MessageCircle, MessageSquarePlus, MoreHorizontal, Pause, Pencil, Play, Plus, Share, SkipBack, SkipForward, Tag as TagIcon, Trash2, Upload } from 'lucide-react-native';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, ScrollView, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
 import { GestureDetector, type LongPressGesture, ScrollView as GHScrollView } from 'react-native-gesture-handler';
@@ -15,11 +15,11 @@ import { Avatar, Cover } from '@/components/Cover';
 import { DialogHost, Toast } from '@/components/Sheet';
 import { type SheetDrive, useSheetDismiss } from '@/components/sheetDismiss';
 import { ShuffleButton } from '@/components/ShuffleButton';
-import { openSongInfo } from '@/components/SongInfo';
+import { openCoverMenu, openSongInfo, useCoverBusy } from '@/components/SongInfo';
 import { dom } from '@/components/desktop/dom';
 import { followTrackInActiveTab } from '@/components/desktop/tabs';
-import { Button, Field, IconButton, Text, Touchable } from '@/components/primitives';
-import { openTrack, playStems } from '@/components/stems';
+import { Button, Field, haptic, IconButton, Text, Touchable } from '@/components/primitives';
+import { openTrack, playStems, splitVersion } from '@/components/stems';
 import { ABPill, InfoButton, LoopButton, StatusPill, TempoKey } from '@/components/trackBits';
 import { KEPT, toastDeleted } from '@/components/trash';
 import { type WaveMark, Waveform } from '@/components/Waveform';
@@ -173,12 +173,11 @@ function useTrack(id: string, onDeleted?: () => void) {
   const noteSpot = () => (loop ? { atMs: Math.round(loop.start * 1000), endMs: Math.round(loop.end * 1000) } : { atMs: Math.round(position * 1000), endMs: null });
 
   /** False when it couldn't be saved. */
-  const saveNote = async (body: string, spot = noteSpot()): Promise<boolean> => {
+  const saveNote = async (body: string, kind: NoteKind, spot = noteSpot()): Promise<boolean> => {
     if (!track) return false;
     try {
-      const n = await api.addNote({ trackId: track.id, versionId: playingVersion?.id ?? null, ...spot, body });
+      const n = await api.addNote({ trackId: track.id, versionId: playingVersion?.id ?? null, ...spot, body, kind });
       setNotes((prev) => [...prev, n].sort((a, b) => a.atMs - b.atMs));
-      if (n.kind === 'comment') ui.toast('Saved as a comment');
       syncTodos();
       return true;
     } catch (e) {
@@ -199,12 +198,12 @@ function useTrack(id: string, onDeleted?: () => void) {
       ui.toast(e instanceof ApiError ? e.message : 'Could not save note.');
     }
   };
-  const toggleDone = (n: Note) => void patchNote(n, { done: !n.doneAt });
+  const toggleDone = (n: Note) => void patchNote(n, { done: !isDone(n) });
 
   const onVersionChanged = (v: TrackVersion) => setVersions((p) => p.map((x) => (x.id === v.id ? v : x)));
 
   const marks: WaveMark[] = duration
-    ? notes.map((n) => ({ at: n.atMs / 1000 / duration, end: n.endMs != null ? n.endMs / 1000 / duration : null, color: n.kind === 'todo' ? TODO_COLOR : COMMENT_COLOR, dim: !!n.doneAt }))
+    ? notes.map((n) => ({ at: n.atMs / 1000 / duration, end: n.endMs != null ? n.endMs / 1000 / duration : null, color: n.kind === 'todo' ? TODO_COLOR : COMMENT_COLOR, dim: isDone(n) }))
     : [];
   const loopFrac = loop && duration ? { start: loop.start / duration, end: Math.min(1, loop.end / duration) } : null;
   const onLoopChange = (start: number, end: number, final: boolean) =>
@@ -241,7 +240,7 @@ function useTrack(id: string, onDeleted?: () => void) {
 
   const kindAction = (n: Note, ic: object) =>
     n.kind === 'todo'
-      ? { label: 'Make it a comment', icon: <MessageCircle {...ic} />, onPress: () => void patchNote(n, { kind: 'comment' }) }
+      ? { label: 'Not a to-do', icon: <MessageCircle {...ic} />, onPress: () => void patchNote(n, { kind: 'comment' }) }
       : { label: 'Make it a to-do', icon: <ListTodo {...ic} />, onPress: () => void patchNote(n, { kind: 'todo' }) };
 
   const noteMenu = (n: Note) => {
@@ -286,6 +285,18 @@ function useTrack(id: string, onDeleted?: () => void) {
                 onPress: () => void api.setCurrentVersion(track.id, v.id).then(useLibrary.getState().upsertTrack, (e: Error) => ui.toast(e.message)),
               },
             ]),
+        // Filed wrong? Only while another version stays behind to be the song.
+        ...(track.versionCount > 1
+          ? [
+              {
+                label: track.parentId ? 'Change to a separate stem' : 'Change to a stem',
+                icon: <Layers {...ic} />,
+                separatorBefore: true,
+                onPress: () => void splitVersion(track, v, 'stem'),
+              },
+              { label: 'Make its own song', icon: <ArrowUpRight {...ic} />, onPress: () => void splitVersion(track, v, 'song') },
+            ]
+          : []),
         {
           label: 'Delete version',
           destructive: true,
@@ -342,18 +353,31 @@ function MobileTrack(
   const [bounces, setBounces] = useState(false);
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
+  const coverBusy = useCoverBusy((s) => s.id === track.id);
   const tags = useLibrary((s) => s.tags);
   const queueLen = usePlayer((s) => s.queue.length);
   const coverSize = Math.min(width - 112, 260);
   const close = onClose ?? (() => (router.canGoBack() ? router.back() : router.replace('/')));
 
+  /** Remembered while this song is open, for adding several in a row. */
+  const [asTodo, setAsTodo] = useState(false);
   const addNote = async () => {
     const spot = d.noteSpot();
-    const body = await ui.prompt({ title: `Note at ${spanText(spot.atMs, spot.endMs)}`, placeholder: 'e.g. kick too loud, love this part…', confirmLabel: 'Add', multiline: true });
-    if (!body || (await d.saveNote(body, spot))) return;
+    let todo = asTodo;
+    const toggle = () => ({
+      label: 'Add to to-dos',
+      on: todo,
+      onChange: (on: boolean) => {
+        todo = on;
+        setAsTodo(on);
+      },
+    });
+    const kind = () => (todo ? 'todo' : 'comment');
+    const body = await ui.prompt({ title: `Note at ${spanText(spot.atMs, spot.endMs)}`, placeholder: 'e.g. kick too loud, love this part…', confirmLabel: 'Add', multiline: true, toggle: toggle() });
+    if (!body || (await d.saveNote(body, kind(), spot))) return;
     // Not saved (offline?): hand the words back instead of losing them.
-    const again = await ui.prompt({ title: 'Not saved yet', initial: body, confirmLabel: 'Try again', multiline: true });
-    if (again) await d.saveNote(again, spot);
+    const again = await ui.prompt({ title: 'Not saved yet', initial: body, confirmLabel: 'Try again', multiline: true, toggle: toggle() });
+    if (again) await d.saveNote(again, kind(), spot);
   };
   const trackTags = tags.filter((t) => track.tagIds.includes(t.id));
 
@@ -370,7 +394,20 @@ function MobileTrack(
       </View>
 
       <View style={{ alignItems: 'center', marginTop: 8 }}>
-        <Cover title={track.title} url={track.coverUrl} size={coverSize} radius={12} />
+        <Touchable
+          onLongPress={() => {
+            haptic();
+            openCoverMenu(track);
+          }}
+          accessibilityLabel="Cover"
+          accessibilityHint="Press and hold to change it">
+          <Cover title={track.title} url={track.coverUrl} size={coverSize} radius={12} />
+          {coverBusy ? (
+            <View style={styles.coverBusy}>
+              <ActivityIndicator color={colors.text} />
+            </View>
+          ) : null}
+        </Touchable>
       </View>
 
       <View style={{ marginTop: 22, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
@@ -481,7 +518,7 @@ function MobileTrack(
                 <NoteMark note={n} onToggle={() => d.toggleDone(n)} />
                 <Text numberOfLines={1} style={[styles.noteTime, n.endMs != null && { width: 'auto', minWidth: 44 }]}>{noteTime(n)}</Text>
                 <View style={{ flex: 1 }}>
-                  <Text style={[{ fontSize: 15, lineHeight: 20, color: colors.text }, n.doneAt != null && styles.doneText]}>{n.body}</Text>
+                  <Text style={[{ fontSize: 15, lineHeight: 20, color: colors.text }, isDone(n) && styles.doneText]}>{n.body}</Text>
                   <NoteCaption note={n} track={track} versions={versions} />
                 </View>
               </Touchable>
@@ -595,6 +632,8 @@ function DesktopTrack(d: TrackData) {
   const tags = useLibrary((s) => s.tags);
   const [width, setWidth] = useState(900);
   const [draft, setDraft] = useState('');
+  /** New notes go on the to-do list. Stays as set, for adding several in a row. */
+  const [asTodo, setAsTodo] = useState(false);
   const twoCol = width >= 760;
   /** Phone-sized window: the cover goes above the title. */
   const small = width < 500;
@@ -614,7 +653,7 @@ function DesktopTrack(d: TrackData) {
     if (!body) return;
     setDraft('');
     setDraftSpot(null);
-    if (await d.saveNote(body, spot)) return;
+    if (await d.saveNote(body, asTodo ? 'todo' : 'comment', spot)) return;
     setDraft((now) => now || body); // it stays in the box to try again
     setDraftSpot((now) => now ?? spot);
   };
@@ -623,7 +662,7 @@ function DesktopTrack(d: TrackData) {
     <ScrollView style={styles.screen} contentContainerStyle={{ padding: small ? 20 : 36, paddingTop: 20 }} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
       <Animated.View style={[{ maxWidth: 1080, width: '100%', alignSelf: 'center' }, enter]}>
         <View style={[styles.hero, small && { flexDirection: 'column', alignItems: 'flex-start', gap: 16 }]}>
-          <Touchable onPress={() => openSongInfo(track)} accessibilityLabel="Edit song info" {...(web ? ({ title: 'Edit song info' } as object) : null)}>
+          <Touchable onPress={() => openSongInfo(track)} onLongPress={() => openCoverMenu(track)} accessibilityLabel="Edit song info" {...(web ? ({ title: 'Edit song info' } as object) : null)}>
             <Cover title={track.title} url={track.coverUrl} size={width > 640 ? 152 : 96} radius={10} />
           </Touchable>
           <View style={small ? { alignSelf: 'stretch', gap: 8 } : { flex: 1, minWidth: 0, gap: 8, justifyContent: 'flex-end' }}>
@@ -696,15 +735,30 @@ function DesktopTrack(d: TrackData) {
             <View style={styles.cellHead}>
               <Text style={styles.colTitle}>Timestamped notes</Text>
             </View>
-            <Field
-              value={draft}
-              onChangeText={writeDraft}
-              onSubmitEditing={() => void submitNote()}
-              submitBehavior="submit"
-              placeholder={`Quick note at ${spanText(spot.atMs, spot.endMs)}…`}
-              returnKeyType="done"
-              style={{ height: 30, fontSize: 12.5 }}
-            />
+            <View style={styles.composer}>
+              <Field
+                value={draft}
+                onChangeText={writeDraft}
+                onSubmitEditing={() => void submitNote()}
+                // Keeps the cursor here after Enter. (The browser version only knows this older name for it.)
+                blurOnSubmit={false}
+                placeholder={`${asTodo ? 'To-do' : 'Quick note'} at ${spanText(spot.atMs, spot.endMs)}…`}
+                returnKeyType="done"
+                style={{ flex: 1, minWidth: 0, height: 30, fontSize: 12.5 }}
+              />
+              <Touchable
+                onPress={() => setAsTodo(!asTodo)}
+                accessibilityRole="switch"
+                accessibilityLabel="Add as a to-do"
+                accessibilityState={{ checked: asTodo }}
+                {...({ title: asTodo ? 'New notes go on your to-do list' : 'Add new notes to your to-do list' } as object)}
+                // Keeps the cursor in the note while switching.
+                {...dom({ onMouseDown: (e: MouseEvent) => e.preventDefault() })}
+                style={[styles.todoSwitch, asTodo && { backgroundColor: `${TODO_COLOR}24` }]}>
+                <ListTodo size={13} color={asTodo ? TODO_COLOR : colors.textDim} strokeWidth={2} />
+                <Text style={{ fontFamily: fonts.medium, fontSize: 12, color: asTodo ? TODO_COLOR : colors.textDim }}>To-do</Text>
+              </Touchable>
+            </View>
             {notes.map((n) =>
               d.editing === n.id ? (
                 <NoteEditor key={n.id} note={n} onDone={(body) => { d.setEditing(null); if (body !== null) void d.editNote(n, body); }} />
@@ -728,7 +782,7 @@ function DesktopTrack(d: TrackData) {
                   <NoteMark note={n} onToggle={() => d.toggleDone(n)} />
                   <Text numberOfLines={1} style={[styles.noteTime, { fontSize: 12, width: n.endMs != null ? 'auto' : 40, minWidth: 40 }]}>{noteTime(n)}</Text>
                   <View style={{ flex: 1 }}>
-                    <Text style={[{ fontSize: 13, lineHeight: 19, color: colors.text }, n.doneAt != null && styles.doneText]}>{n.body}</Text>
+                    <Text style={[{ fontSize: 13, lineHeight: 19, color: colors.text }, isDone(n) && styles.doneText]}>{n.body}</Text>
                     <NoteCaption note={n} track={track} versions={versions} />
                   </View>
                 </HoverRow>
@@ -771,9 +825,11 @@ const enter = {
 const TODO_COLOR = '#F2B880';
 const COMMENT_COLOR = '#8E8C88';
 const spanText = (atMs: number, endMs: number | null) => (endMs != null ? `${formatDuration(atMs)}–${formatDuration(endMs)}` : formatDuration(atMs) || '0:00');
+/** Crossed out. (A plain note never is, even if it was a finished to-do before.) */
+const isDone = (n: Note) => n.kind === 'todo' && n.doneAt != null;
 const noteTime = (n: Note) => spanText(n.atMs, n.endMs);
 
-/** To-dos get a checkbox; comments get a quiet bubble so they read as "not a task". */
+/** To-dos get a checkbox; plain notes get a quiet bubble so they read as "not a task". */
 function NoteMark({ note, onToggle }: { note: Note; onToggle: () => void }) {
   const size = web ? 14 : 18;
   if (note.kind === 'comment') {
@@ -783,7 +839,7 @@ function NoteMark({ note, onToggle }: { note: Note; onToggle: () => void }) {
       </View>
     );
   }
-  const done = note.doneAt != null;
+  const done = isDone(note);
   return (
     <Touchable onPress={onToggle} haptics hitSlop={10} accessibilityLabel={done ? 'Mark as not done' : 'Mark as done'} style={{ marginTop: web ? 2.5 : 1 }}>
       <View
@@ -870,7 +926,7 @@ function StemsSection({ song }: { song: Track }) {
   const rows = stems.map((t, i) => {
     const isPlaying = playingId === t.id;
     const meta = [formatDuration(t.currentVersion?.durationMs), t.versionCount > 1 ? `${t.versionCount} versions` : null].filter(Boolean).join(' · ');
-    const menu = () => openStemActions(t, song);
+    const menu = () => openStemActions(t);
     const body = (
       <>
         <View style={[styles.vBadge, isPlaying && { backgroundColor: colors.accent }]}>
@@ -1101,6 +1157,7 @@ function Section({ title, action, children }: { title: string; action?: { label:
 }
 
 const styles = StyleSheet.create({
+  coverBusy: { ...StyleSheet.absoluteFill, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.5)' },
   screen: { flex: 1, backgroundColor: colors.bg },
   mTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginHorizontal: -8 },
   grabber: { alignSelf: 'center', width: 36, height: 4, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.22)', marginTop: -2, marginBottom: 2 },
@@ -1109,7 +1166,7 @@ const styles = StyleSheet.create({
   mControls: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 14, marginHorizontal: -4 },
   mPlay: { width: 62, height: 62, borderRadius: 31, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
   pills: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 22 },
-  noteRow: { flexDirection: 'row', gap: 10, paddingVertical: 8 },
+  noteRow: { flexDirection: 'row', gap: 10, paddingVertical: 5 },
   subline: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
   doneText: { color: colors.textFaint, textDecorationLine: 'line-through' },
   noteTime: { fontFamily: fonts.semibold, color: '#F2B880', fontSize: 14, width: 44, fontVariant: ['tabular-nums'], paddingTop: 1 },
@@ -1130,7 +1187,9 @@ const styles = StyleSheet.create({
   /** One under the other: as tall as what's in it (sharing the height made them overlap). */
   cellStacked: { minWidth: 0, flexGrow: 0, flexShrink: 0, flexBasis: 'auto' },
   cellHead: { flexDirection: 'row', alignItems: 'center', minHeight: 24, marginBottom: 8 },
-  dNote: { flexDirection: 'row', gap: 10, paddingVertical: 7, marginTop: 2 },
+  dNote: { flexDirection: 'row', gap: 10, paddingVertical: 4, marginTop: 1 },
+  composer: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 },
+  todoSwitch: { height: 30, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, borderRadius: 8, backgroundColor: colors.surface },
   stemOf: { flexDirection: 'row', alignItems: 'center', gap: 5, height: web ? 22 : 26, paddingHorizontal: web ? 8 : 10, borderRadius: 13, backgroundColor: colors.surface, maxWidth: '100%' },
   hint: { fontSize: 11.5, lineHeight: 17, color: colors.textFaint, marginTop: 10 },
 });

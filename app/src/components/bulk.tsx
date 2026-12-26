@@ -1,6 +1,6 @@
 // Actions on many songs at once (select mode in the library and collections, desktop and phone).
 import { autoStatus, STATUS_COLORS, type Track, TRACK_STATUSES, type TrackStatus } from '@shared/types';
-import { Check, CircleDot, CloudUpload, FileDown, GitMerge, ImageIcon, Layers, ListPlus, Merge, Minus, Play, Plus, Sparkles, Tag as TagIcon, Trash2 } from 'lucide-react-native';
+import { Check, CircleDot, CloudUpload, FileDown, GitMerge, ImageIcon, Layers, ListPlus, Merge, Minus, Play, Plus, CircleDashed, Tag as TagIcon, Trash2 } from 'lucide-react-native';
 import { useMemo } from 'react';
 import { Platform, View } from 'react-native';
 
@@ -57,7 +57,7 @@ export function openBulkStatus(ids: string[]) {
     title: 'Status',
     subtitle: songs(ids.length),
     actions: [
-      { label: 'Automatic', icon: <Sparkles size={18} color={colors.textDim} strokeWidth={1.7} />, onPress: () => set('auto') },
+      { label: 'Automatic', icon: <CircleDashed size={18} color={colors.textDim} strokeWidth={1.7} />, onPress: () => set('auto') },
       ...TRACK_STATUSES.map((s, i) => ({ label: s.label, icon: dot(STATUS_COLORS[s.id]), separatorBefore: i === 0, onPress: () => set(s.id) })),
     ],
   });
@@ -181,10 +181,10 @@ export function openBulkMenu(ids: string[], { extra = [], done }: { extra?: Shee
   const here = tracks.filter((t) => isLocalId(t.id));
   const actions: SheetAction[] = [
     { label: `Play ${songs(n)}`, icon: <Play {...ic} />, onPress: () => bulkPlay(ids) },
-    { label: 'Add to collection…', icon: <ListPlus {...ic} />, onPress: () => openAddToCollection(ids), separatorBefore: true },
-    { label: 'Tags…', icon: <TagIcon {...ic} />, onPress: () => openBulkTags(ids) },
-    { label: 'Status…', icon: <CircleDot {...ic} />, onPress: () => openBulkStatus(ids) },
-    { label: 'Song info & cover…', icon: <ImageIcon {...ic} />, onPress: () => (n === 1 ? openSongInfo(tracks[0]!) : openBulkSongInfo(ids)) },
+    { label: 'Add to collection…', quick: 'Add to', icon: <ListPlus {...ic} />, onPress: () => openAddToCollection(ids), separatorBefore: true },
+    { label: 'Tags…', quick: 'Tags', icon: <TagIcon {...ic} />, onPress: () => openBulkTags(ids) },
+    { label: 'Status…', quick: 'Status', icon: <CircleDot {...ic} />, onPress: () => openBulkStatus(ids) },
+    { label: 'Song info & cover…', quick: 'Info', icon: <ImageIcon {...ic} />, onPress: () => (n === 1 ? openSongInfo(tracks[0]!) : openBulkSongInfo(ids)) },
     ...(here.length
       ? [{ label: here.length === n ? 'Upload to the cloud' : `Upload ${here.length} to the cloud`, icon: <CloudUpload {...ic} />, onPress: () => here.forEach(moveToCloud) }]
       : []),

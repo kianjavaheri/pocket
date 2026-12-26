@@ -14,7 +14,7 @@ export const colors = {
 	accent: "#F2EFE6", // the cream "+" button
 	accentText: "#111111",
 	danger: "#F07A6E",
-	/** A toggle that's switched on (shuffle). */
+	/** A toggle that's switched on (shuffle), and the song that's playing in a list. */
 	on: "#F5B946",
 } as const;
 

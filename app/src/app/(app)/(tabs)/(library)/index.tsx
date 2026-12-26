@@ -1,6 +1,6 @@
-import { shortKey, type Track } from '@shared/types';
+import { type Track } from '@shared/types';
 import { router } from 'expo-router';
-import { ArrowUpDown, CircleCheck, ListTodo, Search } from 'lucide-react-native';
+import { ArrowUpDown, CheckCheck, ChevronDown, CircleCheck, ListTodo, Search } from 'lucide-react-native';
 import { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { FlatList, RefreshControl, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import Animated, { FadeIn } from 'react-native-reanimated';
@@ -10,34 +10,36 @@ import { openTagActions, openTrackActions } from '@/components/actions';
 import { useBottomChrome } from '@/components/bottomChrome';
 import { IconButton, Text, Touchable } from '@/components/primitives';
 import { SELECT_BAR_H, SelectActions, SelectHeader, useSelection } from '@/components/SelectMode';
+import { usePullToRefresh } from '@/components/pullToRefresh';
 import { ShuffleButton } from '@/components/ShuffleButton';
 import { TrackRow } from '@/components/TrackRow';
 import { openTrackSheet } from '@/components/TrackSheet';
 import { StemReviewBanner } from '@/components/StemReview';
 import { UploadTray } from '@/components/UploadTray';
 import { API_URL } from '@/lib/api';
-import { type BpmRange, type Filter, FILTER_LABEL, type Sort, SORT_LABEL, useVisibleTracks } from '@/lib/libraryView';
-import { bpmLabel, openBpmFilter, openKeyFilter } from '@/components/tempoKeyFilter';
+import { type BpmRange, type Filter, FILTER_LABEL, type KeyFilter, type Sort, SORT_LABEL, useSort, useVisibleTracks } from '@/lib/libraryView';
+import { bpmLabel, keyLabel, openBpmFilter, openKeyFilter } from '@/components/tempoKeyFilter';
 import { openTagManager } from '@/components/TagManager';
 import { useDownloads } from '@/stores/downloads';
 import { useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
-import { openTodoCount, useTodos } from '@/stores/todos';
+import { unreadTodoCount, useTodos } from '@/stores/todos';
 import { ui } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
 
 export default function Library() {
   const insets = useSafeAreaInsets();
-  const { tags, refreshing, loaded, error } = useLibrary();
+  const { tags, loaded, error } = useLibrary();
+  const pull = usePullToRefresh(() => useLibrary.getState().refresh());
   const offlineSupported = useDownloads((s) => s.supported);
 
   const [pickedTag, setTagFilter] = useState<string | null>(null);
   // A tag deleted while it was the filter stops filtering.
   const tagFilter = tags.some((t) => t.id === pickedTag) ? pickedTag : null;
   const [filter, setFilter] = useState<Filter>('all');
-  const [sort, setSort] = useState<Sort>('recent');
+  const { sort, set: setSort } = useSort();
   const [bpm, setBpm] = useState<BpmRange | null>(null);
-  const [musicalKey, setMusicalKey] = useState<string | null>(null);
+  const [musicalKey, setMusicalKey] = useState<KeyFilter | null>(null);
   const hasTempoKey = useLibrary((s) => s.tracks.some((t) => t.currentVersion?.bpm || t.currentVersion?.key));
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState('');
@@ -132,8 +134,8 @@ export default function Library() {
           ))}
           {hasTempoKey || bpm || musicalKey ? (
             <>
-              <Pill label={bpm ? bpmLabel(bpm) : 'BPM'} active={!!bpm} onPress={() => openBpmFilter(bpm, setBpm)} />
-              <Pill label={musicalKey ? shortKey(musicalKey) : 'Key'} active={!!musicalKey} onPress={() => openKeyFilter(musicalKey, setMusicalKey)} />
+              <Pill menu label={bpm ? bpmLabel(bpm) : 'BPM'} active={!!bpm} onPress={() => openBpmFilter(bpm, setBpm)} />
+              <Pill menu label={musicalKey ? keyLabel(musicalKey) : 'Key'} active={!!musicalKey} onPress={() => openKeyFilter(musicalKey, setMusicalKey)} />
             </>
           ) : null}
           {tags.map((t) => (
@@ -171,7 +173,7 @@ export default function Library() {
         ListEmptyComponent={loaded ? <EmptyState filtered={!!(query || tagFilter || filter !== 'all' || bpm || musicalKey)} error={error} /> : undefined}
         contentInsetAdjustmentBehavior="never"
         contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: bottom + (sel.selecting ? SELECT_BAR_H + 10 : 0) }}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => useLibrary.getState().refresh()} tintColor={colors.textDim} />}
+        refreshControl={<RefreshControl {...pull} tintColor={colors.textDim} />}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
       />
@@ -193,14 +195,26 @@ function onTrackPress(list: Track[], index: number) {
   }
 }
 
-/** To-do lives here now (Collections took its tab): a checklist with the open count. */
+/** To-do lives here now (Collections took its tab). The badge counts new ones only: opening the list, or holding the button, marks them as read. */
 function TodoButton() {
-  const count = useTodos((s) => openTodoCount(s.items));
+  const count = useTodos(unreadTodoCount);
   useEffect(() => {
     void useTodos.getState().refresh();
   }, []);
   return (
-    <IconButton label={count ? `To-do, ${count} open` : 'To-do'} size={44} onPress={() => router.push('/todo')}>
+    <IconButton
+      label={count ? `To-do, ${count} new` : 'To-do'}
+      size={44}
+      onPress={() => router.push('/todo')}
+      onLongPress={
+        count
+          ? () =>
+              ui.actions({
+                title: `${count} new ${count === 1 ? 'to-do' : 'to-dos'}`,
+                actions: [{ label: 'Mark as read', icon: <CheckCheck size={20} color={colors.text} strokeWidth={1.6} />, onPress: () => void useTodos.getState().markSeen() }],
+              })
+          : undefined
+      }>
       <ListTodo size={21} color={colors.text} strokeWidth={1.8} />
       {count ? (
         <View style={styles.badge}>
@@ -211,11 +225,12 @@ function TodoButton() {
   );
 }
 
-function Pill({ label, dot, active, muted, onPress, onLongPress }: { label: string; dot?: string; active?: boolean; muted?: boolean; onPress: () => void; onLongPress?: () => void }) {
+function Pill({ label, dot, active, muted, menu, onPress, onLongPress }: { label: string; dot?: string; active?: boolean; muted?: boolean; menu?: boolean; onPress: () => void; onLongPress?: () => void }) {
   return (
     <Touchable onPress={onPress} onLongPress={onLongPress} haptics style={[styles.pill, active && { backgroundColor: colors.text }]}>
       {dot ? <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: dot }} /> : null}
       <Text style={{ fontFamily: fonts.medium, fontSize: 13, color: active ? colors.accentText : muted ? colors.textDim : colors.text }}>{label}</Text>
+      {menu ? <ChevronDown size={14} color={active ? colors.accentText : colors.textDim} strokeWidth={2.2} style={{ marginRight: -4 }} /> : null}
     </Touchable>
   );
 }

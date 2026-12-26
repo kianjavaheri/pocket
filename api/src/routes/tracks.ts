@@ -1,10 +1,10 @@
 import type { Context } from "hono";
 import { AUDIO_EXTENSIONS, autoStatus, stripAudioExt, titleFromFilename, titleKey } from "../../../shared/types.ts";
-import type { CompleteUploadResponse, CreateUploadResponse, UploadCheckResponse } from "../../../shared/types.ts";
+import type { CompleteUploadResponse, CreateUploadResponse, SplitVersionResponse, UploadCheckResponse } from "../../../shared/types.ts";
 import { type AppEnv, createRouter, fail, newId, now, originOf } from "../context.ts";
 import { randomToken } from "../lib/crypto.ts";
 import { type TrackRow, type VersionRow, deleteObjects, loadLibrary, loadTracks, toVersion } from "../lib/library.ts";
-import { fileAsStem, makeOwnSong, mergeAsVersion, regroup, sameAudio, titleTempoKey } from "../lib/stems.ts";
+import { fileAsStem, makeOwnSong, mergeAsVersion, regroup, sameAudio, splitVersion, titleTempoKey } from "../lib/stems.ts";
 import { purge, trashTrack, trashVersion } from "../lib/trash.ts";
 import { body, z } from "../lib/validate.ts";
 
@@ -411,8 +411,8 @@ tracks.patch("/:id", async (c) => {
 		const ok = await mergeAsVersion(c.env, c.get("userId"), t.id, input.versionOf, (p) => c.executionCtx.waitUntil(p));
 		if (!ok) fail(400, "bad_target", "Can't merge into that song.");
 		if (input.title !== undefined) {
-			await c.env.DB.prepare("UPDATE tracks SET title = ?, title_key = ?, updated_at = ? WHERE id = ?")
-				.bind(input.title, titleKey(input.title), now(), input.versionOf)
+			await c.env.DB.prepare("UPDATE tracks SET title = ?, title_key = ? WHERE id = ?")
+				.bind(input.title, titleKey(input.title), input.versionOf)
 				.run();
 		}
 		await refreshStatus(c.env.DB, input.versionOf, false);
@@ -454,8 +454,7 @@ tracks.patch("/:id", async (c) => {
 		stmts.push(DB.prepare("DELETE FROM track_tags WHERE track_id = ?").bind(t.id));
 		for (const id of ids) stmts.push(DB.prepare("INSERT INTO track_tags (track_id, tag_id) VALUES (?, ?)").bind(t.id, id));
 	}
-	// Editing notes alone shouldn't reorder the library.
-	if (input.title !== undefined || input.tagIds) stmts.push(DB.prepare("UPDATE tracks SET updated_at = ? WHERE id = ?").bind(now(), t.id));
+	// updated_at stays: it's for new versions, and editing a song mustn't move it in the library.
 	if (stmts.length) await DB.batch(stmts);
 	if (input.status === "auto") await refreshStatus(DB, t.id, false);
 	return c.json(await trackJson(c, t.id));
@@ -522,6 +521,19 @@ tracks.post("/:id/current", async (c) => {
 	return c.json(await trackJson(c, t.id));
 });
 
+/** "That isn't a version of this song": it becomes a stem of it, or its own song. */
+tracks.post("/:id/versions/:versionId/split", async (c) => {
+	const t = await ownedTrack(c, c.req.param("id"));
+	const v = await ownedVersion(c, c.req.param("versionId"));
+	if (v.track_id !== t.id || v.status !== "ready") fail(404, "not_found", "Version not found.");
+	const { as } = await body(c, z.object({ as: z.enum(["stem", "song"]) }));
+	const id = await splitVersion(c.env, c.get("userId"), t, v, as, (p) => c.executionCtx.waitUntil(p));
+	if (!id) fail(400, "only_version", "It's the song's only version.");
+	await refreshStatus(c.env.DB, t.id, false);
+	const [made] = await loadTracks(ctxOf(c), c.get("userId"), id);
+	return c.json({ from: await trackJson(c, t.id), made: made ?? null } satisfies SplitVersionResponse);
+});
+
 tracks.delete("/:id/versions/:versionId", async (c) => {
 	const t = await ownedTrack(c, c.req.param("id"));
 	const v = await ownedVersion(c, c.req.param("versionId"));
@@ -558,7 +570,7 @@ export async function putCover(c: Context<AppEnv>, table: "tracks" | "packs", id
 	if (len > MAX_COVER_BYTES) fail(413, "too_large", "Cover images must be under 10 MB.");
 	const key = `u/${c.get("userId")}/c/${id}-${randomToken(6)}.${ext}`;
 	await c.env.BUCKET.put(key, c.req.raw.body, { httpMetadata: { contentType: type } });
-	await c.env.DB.prepare(`UPDATE ${table} SET cover_key = ?, updated_at = ? WHERE id = ?`).bind(key, now(), id).run();
+	await c.env.DB.prepare(`UPDATE ${table} SET cover_key = ? WHERE id = ?`).bind(key, id).run();
 	c.executionCtx.waitUntil(deleteObjects(c.env.BUCKET, [oldKey]));
 }
 
@@ -570,7 +582,7 @@ tracks.put("/:id/cover", async (c) => {
 
 tracks.delete("/:id/cover", async (c) => {
 	const t = await ownedTrack(c, c.req.param("id"));
-	await c.env.DB.prepare("UPDATE tracks SET cover_key = NULL, updated_at = ? WHERE id = ?").bind(now(), t.id).run();
+	await c.env.DB.prepare("UPDATE tracks SET cover_key = NULL WHERE id = ?").bind(t.id).run();
 	c.executionCtx.waitUntil(deleteObjects(c.env.BUCKET, [t.cover_key]));
 	return c.json(await trackJson(c, t.id));
 });

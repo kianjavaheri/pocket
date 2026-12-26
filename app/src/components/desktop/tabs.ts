@@ -1,4 +1,5 @@
 import { router } from 'expo-router';
+import { Platform } from 'react-native';
 import { create } from 'zustand';
 
 import { kv } from '@/lib/storage';
@@ -195,7 +196,8 @@ const goQuiet = (path: string) => {
 
 /** The browser's own Back or Forward just moved the page. */
 let popped = false;
-if (typeof window !== 'undefined') window.addEventListener('popstate', () => (popped = true));
+// The iPhone loads this file too, and has a `window` without addEventListener.
+if (Platform.OS === 'web' && typeof window !== 'undefined') window.addEventListener('popstate', () => (popped = true));
 
 /** Move the active tab one step through its own history (the page itself is up to the caller). */
 function step(dir: 'back' | 'forward'): string | null {

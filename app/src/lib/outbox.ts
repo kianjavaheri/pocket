@@ -1,7 +1,7 @@
 // Edits to songs, versions and notes on their way to the server. Each one is written down first and
 // sent right away; without a connection it waits here (across restarts) and goes out once there is one.
 // Until then everything the server says is shown with the waiting edits on top.
-import { autoStatus, looksLikeComment, type Note, type NoteKind, type Track, type TrackVersion } from '@shared/types';
+import { autoStatus, type Note, type NoteKind, type Track, type TrackVersion } from '@shared/types';
 import { create } from 'zustand';
 
 import type { TrackPatch } from './api';
@@ -436,7 +436,7 @@ export const outbox = {
       id: uuid(),
       trackId: input.trackId,
       versionId: input.versionId,
-      kind: input.kind ?? (looksLikeComment(input.body) ? 'comment' : 'todo'),
+      kind: input.kind ?? 'comment',
       atMs: input.atMs,
       endMs: input.endMs != null && input.endMs > input.atMs ? input.endMs : null,
       body: input.body.trim(),

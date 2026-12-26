@@ -1,7 +1,7 @@
 // Songs kept only on this device. Answers the same calls the server does for its songs (api.ts sends
 // anything with a "local-" id here), so every screen works the same for both.
 import { StemMatcher } from '@shared/stems';
-import { autoStatus, looksLikeComment, type Note, type NoteKind, tempoKeyFromFilename, titleFromFilename, titleKey, type Track, type TrackVersion, TRASH_DAYS, type TrashItem } from '@shared/types';
+import { autoStatus, type Note, type NoteKind, tempoKeyFromFilename, titleFromFilename, titleKey, type SplitVersionResponse, type Track, type TrackVersion, TRASH_DAYS, type TrashItem } from '@shared/types';
 
 import type { TrackPatch, VersionPatch } from './api';
 import { ApiError } from './apiError';
@@ -258,7 +258,6 @@ export const local = {
     else if (p.status) Object.assign(track, { status: p.status, statusAuto: false });
     for (const k of ['artist', 'album', 'genre'] as const) if (p[k] !== undefined) track[k] = p[k]?.trim() || null;
     if (p.year !== undefined) track.year = p.year;
-    if (p.title !== undefined || p.tagIds) track.updatedAt = Date.now();
     const next = { ...rec, track };
     await commit(next);
     return toTrack(next);
@@ -438,7 +437,7 @@ export const local = {
     await putImage(name, body);
     await attach(name);
     const rec = need(id);
-    const next = { ...rec, cover: name, track: { ...rec.track, updatedAt: Date.now() } };
+    const next = { ...rec, cover: name };
     await commit(next);
     if (old) await discard(old);
     return toTrack(next);
@@ -459,7 +458,7 @@ export const local = {
       id: newId(),
       trackId: rec.id,
       versionId: input.versionId,
-      kind: input.kind ?? (looksLikeComment(input.body) ? 'comment' : 'todo'),
+      kind: input.kind ?? 'comment',
       atMs: input.atMs,
       endMs: input.endMs != null && input.endMs > input.atMs ? input.endMs : null,
       body: input.body.trim(),
@@ -543,6 +542,51 @@ export const local = {
     recs.delete(id);
     if (from.cover && next.cover !== from.cover) await discard(from.cover);
     return toTrack(next);
+  },
+
+  /** Take one version out of its song: as a stem of it, or as its own song. Its notes go with it. */
+  async split(id: string, versionId: string, as: 'stem' | 'song'): Promise<SplitVersionResponse> {
+    const rec = need(id);
+    const v = rec.versions.find((x) => x.id === versionId);
+    if (!v) throw new ApiError(404, 'not_found', 'Version not found.');
+    const versions = rec.versions.filter((x) => x.id !== versionId);
+    if (!versions.length) throw new ApiError(400, 'only_version', "It's the song's only version.");
+    const madeId = newId();
+    const made: LocalRecord = {
+      ...rec,
+      id: madeId,
+      ownSong: true,
+      versions: [{ ...v, trackId: madeId, versionNumber: 1 }],
+      currentVersionId: v.id,
+      notes: rec.notes.filter((n) => n.versionId === versionId).map((n) => ({ ...n, trackId: madeId })),
+      trashed: [],
+      cover: null,
+      track: {
+        ...rec.track,
+        title: titleFromFilename(v.filename),
+        statusAuto: true,
+        tagIds: [],
+        notes: '',
+        artist: null,
+        album: null,
+        genre: null,
+        year: null,
+        parentId: null,
+        suggestedParentId: null,
+        createdAt: v.createdAt,
+        updatedAt: v.createdAt,
+      },
+    };
+    // The new one first: if this stops halfway, nothing is lost.
+    await commit(made);
+    await commit({
+      ...rec,
+      versions,
+      currentVersionId: rec.currentVersionId === versionId ? [...versions].sort(byNewest)[0]!.id : rec.currentVersionId,
+      notes: rec.notes.filter((n) => n.versionId !== versionId),
+    });
+    if (as === 'stem') await local.setParent(madeId, rec.track.parentId ?? id);
+    return { from: toTrack(need(id)), made: toTrack(need(madeId)) };
   },
 
   /** Everything needed to upload a song: its versions oldest first, cover and notes. */

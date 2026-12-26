@@ -39,15 +39,6 @@ export function addSongs(sources: UploadSource[], onAdded?: () => void) {
 
 export const UPLOAD_TO_LABELS: Record<UploadTo, string> = { cloud: 'The cloud', device: `Only ${thisDevice}`, ask: 'Ask each time' };
 
-export function chooseUploadTo() {
-  const { to, set } = useUploadTo.getState();
-  ui.actions({
-    title: 'Add new songs to',
-    subtitle: `Songs kept only on ${thisDevice} don't play on your other devices and can't be shared.`,
-    actions: (['cloud', 'device', 'ask'] as const).map((k) => ({ label: UPLOAD_TO_LABELS[k], selected: to === k, onPress: () => set(k) })),
-  });
-}
-
 /** Upload a song that's only here. A stem brings its whole song along, so they stay together. */
 export function moveToCloud(track: Track) {
   const song = isLocalId(track.parentId) ? trackById(track.parentId!) : undefined;

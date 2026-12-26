@@ -6,7 +6,7 @@
     "dev": "tauri dev",
     "build": "tauri build",
     "update:windows": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows-build.ps1",
-    "install:mac": "tauri build --bundles app && rm -rf /Applications/Pocket.app && ditto src-tauri/target/release/bundle/macos/Pocket.app /Applications/Pocket.app"
+    "install:mac": "tauri build --bundles app && (pkill -x Pocket || true) && (pkill -x Orbit || true) && rm -rf /Applications/Pocket.app && ditto src-tauri/target/release/bundle/macos/Pocket.app /Applications/Pocket.app && rm -rf /Applications/Orbit.app"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.1"

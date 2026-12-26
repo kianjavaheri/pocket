@@ -68,7 +68,8 @@ export const STATUS_COLORS: Record<TrackStatus, string> = {
 	done: "#9FD8A4",
 };
 
-const KEY_ROOTS = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
+/** The twelve notes as stored, in pitch order. */
+export const KEY_ROOTS = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
 const ROOT_ALIASES: Record<string, number> = {
 	C: 0, "B#": 0, "C#": 1, DB: 1, D: 2, "D#": 3, EB: 3, E: 4, FB: 4, F: 5, "E#": 5, "F#": 6, GB: 6,
 	G: 7, "G#": 8, AB: 8, A: 9, "A#": 10, BB: 10, B: 11, CB: 11,
@@ -150,6 +151,12 @@ export interface Track {
 	updatedAt: number;
 }
 
+/** A version taken out of its song. `made` is null when it was folded into a stem that was already there. */
+export interface SplitVersionResponse {
+	from: Track;
+	made: Track | null;
+}
+
 export interface Tag {
 	id: string;
 	name: string;
@@ -176,6 +183,7 @@ export interface Library {
 	serverTime: number;
 }
 
+/** "comment" is a plain note (the default, and what listeners leave); "todo" is one marked as something to do. */
 export type NoteKind = "todo" | "comment";
 
 /** Deleted songs and versions can be brought back for this long. */
@@ -213,16 +221,6 @@ export interface Note {
 	/** Set when someone left it through a share link; null if the owner wrote it. */
 	authorName: string | null;
 	createdAt: number;
-}
-
-/**
- * Guess whether a note is a reaction rather than something to fix, so "love this part" doesn't
- * land in the to-do list. Only a default: the note's kind can always be flipped.
- */
-export function looksLikeComment(body: string): boolean {
-	const t = body.toLowerCase();
-	if (/\b(fix|too|needs?|change|cut|lower|raise|louder|quieter|remove|add|try|redo|rewrite|replace|muddy|harsh|clip|off|wrong|bad|boring)\b/.test(t)) return false;
-	return /\b(love|like|nice|great|good|dope|fire|hard|crazy|insane|clean|perfect|beautiful|amazing|sick|keep|favorite|fav)\b|🔥|❤️|💯|😍|🤯/.test(t);
 }
 
 export interface Share {

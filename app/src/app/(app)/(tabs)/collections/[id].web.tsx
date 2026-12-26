@@ -1,11 +1,12 @@
 import { useLocalSearchParams } from 'expo-router';
-import { ArrowDown, ArrowUp, ListMinus, MoreHorizontal, Plus } from 'lucide-react-native';
+import { ArrowUpDown, ListMinus, MoreHorizontal, Plus } from 'lucide-react-native';
 
 import {
   CollectionCover,
-  moveInCollection,
   openAddSongs,
   openCollectionActions,
+  openMoveInCollection,
+  orderCollection,
   removeFromCollection,
   removeTracksFromCollection,
   songCount,
@@ -31,14 +32,13 @@ export default function CollectionPage() {
       icon={<CollectionCover collection={c} size={56} />}
       tracks={tracks}
       manual
-      rowActions={(t) => {
-        const i = c.trackIds.indexOf(t.id);
-        return [
-          ...(i > 0 ? [{ label: 'Move up', icon: <ArrowUp {...ic} />, onPress: () => void moveInCollection(c, t.id, -1) }] : []),
-          ...(i < c.trackIds.length - 1 ? [{ label: 'Move down', icon: <ArrowDown {...ic} />, onPress: () => void moveInCollection(c, t.id, 1) }] : []),
-          { label: `Remove from ${c.name}`, icon: <ListMinus {...ic} />, onPress: () => void removeFromCollection(c, t.id) },
-        ];
-      }}
+      onOrder={(ids) => orderCollection(c.id, ids)}
+      rowActions={(t) => [
+        ...(tracks.length > 1
+          ? [{ label: 'Move', opens: true, separatorBefore: true, icon: <ArrowUpDown {...ic} />, onPress: () => openMoveInCollection(c, t, tracks.map((x) => x.id)) }]
+          : []),
+        { label: `Remove from ${c.name}`, icon: <ListMinus {...ic} />, onPress: () => void removeFromCollection(c, t.id) },
+      ]}
       bulkActions={(ids, done) => [
         {
           label: 'Remove',

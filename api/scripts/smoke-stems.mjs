@@ -120,6 +120,33 @@ const nest = lib.find((t) => t.id === old1.id);
 assert(nest && nest.versionCount === 2 && !lib.some((t) => t.id === old2.id), `duplicates merged: ${nest?.versionCount}`);
 assert(lib.find((t) => t.id === old3.id)?.parentId === old1.id, "legacy stem filed");
 
+// Filed wrong: a version becomes a stem of its song, and a stem becomes a version again.
+await upload("mirror.wav");
+const mirror = await upload("mirror (Master).wav");
+assert(mirror.versionCount === 2, `mirror has two versions: ${mirror.versionCount}`);
+const added = mirror.updatedAt;
+const v2 = mirror.currentVersion.id;
+const note = (await api("POST", "/api/notes", { trackId: mirror.id, versionId: v2, atMs: 1000, body: "too loud" })).json;
+let split = await api("POST", `/api/tracks/${mirror.id}/versions/${v2}/split`, { as: "stem" });
+assert(split.status === 200, `split ${split.status} ${split.text}`);
+assert(split.json.from.versionCount === 1 && split.json.from.currentVersion.id !== v2, "the song keeps the other version");
+assert(split.json.made.parentId === mirror.id && split.json.made.currentVersion.id === v2, "the version is a stem of the song");
+const notes = (await api("GET", `/api/notes?trackId=${split.json.made.id}`)).json;
+assert(notes.length === 1 && notes[0].id === note.id, "its note went along");
+assert((await api("POST", `/api/tracks/${mirror.id}/versions/${mirror.currentVersion.id}/split`, { as: "song" })).status === 404, "a version that left isn't there");
+const only = split.json.from.currentVersion.id;
+assert((await api("POST", `/api/tracks/${mirror.id}/versions/${only}/split`, { as: "song" })).status === 400, "the only version can't leave");
+const back = await api("PATCH", `/api/tracks/${split.json.made.id}`, { versionOf: mirror.id });
+assert(back.status === 200 && back.json.id === mirror.id && back.json.versionCount === 2, `stem back as a version: ${back.status} ${back.json?.versionCount}`);
+assert((await api("GET", `/api/notes?trackId=${mirror.id}`)).json.length === 1, "note back too");
+split = await api("POST", `/api/tracks/${mirror.id}/versions/${v2}/split`, { as: "song" });
+assert(split.json.made.parentId === null && split.json.made.versionCount === 1, "a version as its own song");
+
+// Editing a song doesn't touch its place in the library.
+const tag = (await api("POST", "/api/tags", { name: "Smoke", color: "#7FB2F0" })).json;
+const edited = (await api("PATCH", `/api/tracks/${mirror.id}`, { tagIds: [tag.id], title: "mirror two" })).json;
+assert(edited.updatedAt === added && edited.createdAt === mirror.createdAt, "tags and a new name leave its dates alone");
+
 // Clean up.
 for (const t of await library()) if (!t.parentId) await api("DELETE", `/api/tracks/${t.id}`);
 assert((await library()).length === 0, "cleanup");

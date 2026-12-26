@@ -1,4 +1,4 @@
-import { Check, X } from 'lucide-react-native';
+import { Check, ChevronRight, X } from 'lucide-react-native';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 import Animated from 'react-native-reanimated';
@@ -14,8 +14,14 @@ import { Button, Field, IconButton, Text, Touchable } from './primitives';
  */
 
 let lastPointer = { x: 0, y: 0 };
+/** The dropdown last pressed (`data-menu-anchor`: the side to line up with). Its menu opens right under it. */
+let lastAnchor: { side: string; rect: DOMRect } | null = null;
 if (typeof window !== 'undefined') {
-  const track = (e: MouseEvent) => (lastPointer = { x: e.clientX, y: e.clientY });
+  const track = (e: MouseEvent) => {
+    lastPointer = { x: e.clientX, y: e.clientY };
+    const el = e.type === 'pointerdown' && e.button === 0 ? (e.target as HTMLElement).closest?.<HTMLElement>('[data-menu-anchor]') : null;
+    lastAnchor = el ? { side: el.dataset.menuAnchor!, rect: el.getBoundingClientRect() } : null;
+  };
   window.addEventListener('pointerdown', track, true);
   window.addEventListener('contextmenu', track, true);
 }
@@ -147,6 +153,7 @@ function Panel({ dialog, onClose }: { dialog: Extract<Dialog, { kind: 'custom' }
 function Menu({ dialog }: { dialog: Extract<Dialog, { kind: 'actions' | 'custom' }> }) {
   const { width, height } = useWindowDimensions();
   const [anchor] = useState(lastPointer);
+  const [button] = useState(lastAnchor);
   const [size, setSize] = useState<{ w: number; h: number } | null>(null);
   const ref = useRef<React.ComponentRef<typeof View>>(null);
 
@@ -165,8 +172,14 @@ function Menu({ dialog }: { dialog: Extract<Dialog, { kind: 'actions' | 'custom'
   const menuW = dialog.kind === 'custom' && dialog.width ? dialog.width : MENU_W;
   const w = size?.w ?? menuW;
   const h = size?.h ?? 0;
-  const left = anchor.x + w + 8 > width ? Math.max(8, anchor.x - w) : anchor.x;
-  const top = anchor.y + h + 8 > height ? Math.max(8, anchor.y - h) : anchor.y + 2;
+  let left = anchor.x + w + 8 > width ? Math.max(8, anchor.x - w) : anchor.x;
+  let top = anchor.y + h + 8 > height ? Math.max(8, anchor.y - h) : anchor.y + 2;
+  if (button) {
+    const { side, rect } = button;
+    left = clamp(side === 'right' ? rect.right - w : rect.left, 8, Math.max(8, width - w - 8));
+    const below = rect.bottom + 6;
+    top = below + h + 8 > height ? Math.max(8, Math.min(rect.top - 6, height - 8) - h) : below;
+  }
 
   return (
     <Animated.View ref={ref} style={[styles.menu, popIn, { left, top, width: Math.min(menuW, width - 16), opacity: size ? 1 : 0, maxHeight: height - 16 }]}>
@@ -179,14 +192,15 @@ function Menu({ dialog }: { dialog: Extract<Dialog, { kind: 'actions' | 'custom'
         </View>
       ) : null}
       {dialog.kind === 'actions'
-        ? dialog.actions.map((a) => (
+        ? dialog.actions.map((a, i) => (
             <View key={a.label}>
-              {a.separatorBefore ? <View style={styles.sep} /> : null}
+              {a.separatorBefore && i > 0 ? <View style={styles.sep} /> : null}
               <MenuItem
                 label={a.label}
                 icon={a.icon}
                 destructive={a.destructive}
                 selected={a.selected}
+                opens={a.opens}
                 onPress={() => {
                   ui.dismiss();
                   a.onPress();
@@ -199,12 +213,12 @@ function Menu({ dialog }: { dialog: Extract<Dialog, { kind: 'actions' | 'custom'
   );
 }
 
-function MenuItem({ label, icon, destructive, selected, onPress }: { label: string; icon?: React.ReactNode; destructive?: boolean; selected?: boolean; onPress: () => void }) {
+function MenuItem({ label, icon, destructive, selected, opens, onPress }: { label: string; icon?: React.ReactNode; destructive?: boolean; selected?: boolean; opens?: boolean; onPress: () => void }) {
   return (
     <Pressable onPress={onPress} style={({ hovered }: { hovered?: boolean }) => [styles.item, hovered && { backgroundColor: colors.surfaceHigh }]}>
       <View style={styles.itemIcon}>{icon}</View>
       <Text style={[styles.itemLabel, destructive && { color: colors.danger }]}>{label}</Text>
-      {selected ? <Check size={15} color={colors.text} strokeWidth={2} /> : null}
+      {selected ? <Check size={15} color={colors.text} strokeWidth={2} /> : opens ? <ChevronRight size={14} color={colors.textFaint} strokeWidth={2} /> : null}
     </Pressable>
   );
 }

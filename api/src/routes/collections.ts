@@ -1,5 +1,5 @@
 import type { Context } from "hono";
-import { looksLikeComment, type Note, type NoteKind } from "../../../shared/types.ts";
+import { type Note, type NoteKind } from "../../../shared/types.ts";
 import { type AppEnv, createRouter, fail, newId, now, originOf } from "../context.ts";
 import { deleteObjects, loadPacks } from "../lib/library.ts";
 import { body, z } from "../lib/validate.ts";
@@ -131,7 +131,7 @@ packs.put("/:id/cover", async (c) => {
 	return c.json(await packJson(c, p.id));
 });
 
-// ---------------------------------------------------------------- notes (timestamped to-dos + comments)
+// ---------------------------------------------------------------- notes (timestamped notes, some of them to-dos)
 
 export const notes = createRouter();
 
@@ -217,7 +217,7 @@ notes.post("/", async (c) => {
 		id: input.id ?? newId(),
 		track_id: input.trackId,
 		version_id: version?.id ?? null,
-		kind: input.kind ?? (looksLikeComment(input.body) ? "comment" : "todo"),
+		kind: input.kind ?? "comment",
 		at_ms: input.atMs,
 		end_ms: input.endMs != null && input.endMs > input.atMs ? input.endMs : null,
 		body: input.body,

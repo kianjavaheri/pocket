@@ -41,7 +41,8 @@ const cacheKey = (userId: string) => `pocket.library.${userId}`;
 type Snapshot = Pick<Library, 'tracks' | 'tags'> & { lastSync: number; stems?: Track[]; collections?: Collection[] };
 
 const split = (all: Track[]) => ({ tracks: all.filter((t) => !t.parentId), stems: all.filter((t) => t.parentId) });
-const byRecent = (a: Track, b: Track) => b.updatedAt - a.updatedAt;
+/** Newest first by when a song was added. Nothing you do to a song afterwards moves it. */
+export const byAdded = (a: Track, b: Track) => b.createdAt - a.createdAt || (a.id < b.id ? -1 : 1);
 
 let rerun = false;
 let inFlight: Promise<void> | null = null;
@@ -70,7 +71,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
       }
       if (get().userId !== forUser) return; // signed out (or in as someone else) meanwhile
       const tagIds = new Set(lib.tags.map((t) => t.id));
-      set({ ...split([...lib.tracks, ...local.tracks(tagIds)].sort(byRecent)), tags: lib.tags, collections: lib.packs, lastSync: Date.now(), loaded: true, error: null });
+      set({ ...split([...lib.tracks, ...local.tracks(tagIds)].sort(byAdded)), tags: lib.tags, collections: lib.packs, lastSync: Date.now(), loaded: true, error: null });
       persist();
     } catch (e) {
       if (get().userId === forUser) set({ error: e instanceof ApiError ? e.message : 'Could not load your library.', loaded: true });
@@ -99,7 +100,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
         ]);
         set({
           userId,
-          ...split([...[...(cached?.tracks ?? []), ...(cached?.stems ?? [])].map(outbox.track), ...local.tracks()].sort(byRecent)),
+          ...split([...[...(cached?.tracks ?? []), ...(cached?.stems ?? [])].map(outbox.track), ...local.tracks()].sort(byAdded)),
           tags: cached?.tags ?? [],
           collections: cached?.collections ?? [],
           lastSync: cached?.lastSync ?? 0,
@@ -141,8 +142,8 @@ export const useLibrary = create<LibraryState>((set, get) => {
     upsertTrack(t) {
       const tracks = get().tracks.filter((x) => x.id !== t.id);
       const stems = get().stems.filter((x) => x.id !== t.id);
-      if (t.parentId) set({ tracks, stems: [t, ...stems].sort(byRecent) });
-      else set({ tracks: [t, ...tracks].sort(byRecent), stems });
+      if (t.parentId) set({ tracks, stems: [t, ...stems].sort(byAdded) });
+      else set({ tracks: [t, ...tracks].sort(byAdded), stems });
       persist();
     },
     removeTrack(id) {

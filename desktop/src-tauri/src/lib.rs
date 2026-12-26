@@ -203,7 +203,7 @@ mod macos_icon {
     let app = NSApplication::sharedApplication(mtm);
     unsafe { app.setApplicationIconImage(image.as_deref()) };
 
-    // …/Pocket.app/Contents/MacOS/pocket-desktop → …/Pocket.app (skipped for `tauri dev`).
+    // …/Pocket.app/Contents/MacOS/Pocket → …/Pocket.app (skipped for `tauri dev`).
     let Some(bundle) = std::env::current_exe().ok().and_then(|exe| exe.ancestors().nth(3).map(|p| p.to_path_buf())) else { return };
     if bundle.extension().is_some_and(|e| e == "app") {
       let path = NSString::from_str(&bundle.to_string_lossy());
@@ -294,14 +294,167 @@ fn mac_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
   )
 }
 
+/// Opening at login, and staying open with the window closed (so the export folder keeps uploading).
+mod background {
+  use std::path::PathBuf;
+  use std::sync::atomic::{AtomicBool, Ordering};
+
+  use tauri::{AppHandle, Manager, State};
+  use tauri_plugin_autostart::ManagerExt;
+
+  /// Passed when the system opens Pocket at login, as opposed to someone opening it.
+  pub const AT_LOGIN: &str = "--at-login";
+
+  /// Whether closing the window leaves Pocket running. Kept in a file, not the page's storage:
+  /// it's needed before the page has loaded.
+  #[derive(Default)]
+  pub struct KeepRunning(AtomicBool);
+
+  impl KeepRunning {
+    pub fn on(&self) -> bool {
+      self.0.load(Ordering::Relaxed)
+    }
+  }
+
+  fn marker(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app.path().app_config_dir().map_err(|e| e.to_string())?.join("keep-running"))
+  }
+
+  /// At launch: read the setting, and show the window unless Pocket was opened at login to run quietly.
+  pub fn start(app: &AppHandle) {
+    let keep = marker(app).is_ok_and(|p| p.exists());
+    app.state::<KeepRunning>().0.store(keep, Ordering::Relaxed);
+    if !(keep && std::env::args().any(|a| a == AT_LOGIN)) {
+      show(app);
+    }
+  }
+
+  pub fn show(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+      let _ = window.unminimize();
+      let _ = window.show();
+      let _ = window.set_focus();
+    }
+  }
+
+  pub fn hide(window: &tauri::Window) {
+    // A Mac window hidden while full screen leaves its black space behind: come out of it first.
+    #[cfg(target_os = "macos")]
+    if window.is_fullscreen().unwrap_or(false) {
+      let window = window.clone();
+      let _ = window.set_fullscreen(false);
+      std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(900));
+        let _ = window.hide();
+      });
+      return;
+    }
+    let _ = window.hide();
+  }
+
+  #[derive(serde::Serialize)]
+  #[serde(rename_all = "camelCase")]
+  pub struct Settings {
+    open_at_login: bool,
+    keep_running: bool,
+  }
+
+  #[tauri::command]
+  pub fn background_settings(app: AppHandle, keep: State<'_, KeepRunning>) -> Result<Settings, String> {
+    Ok(Settings {
+      open_at_login: app.autolaunch().is_enabled().map_err(|e| e.to_string())?,
+      keep_running: keep.on(),
+    })
+  }
+
+  #[tauri::command]
+  pub fn set_open_at_login(app: AppHandle, on: bool) -> Result<(), String> {
+    let login = app.autolaunch();
+    if on { login.enable() } else { login.disable() }.map_err(|e| e.to_string())
+  }
+
+  #[tauri::command]
+  pub fn set_keep_running(app: AppHandle, keep: State<'_, KeepRunning>, on: bool) -> Result<(), String> {
+    let file = marker(&app)?;
+    if on {
+      if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+      }
+      std::fs::write(&file, "").map_err(|e| e.to_string())?;
+    } else if file.exists() {
+      std::fs::remove_file(&file).map_err(|e| e.to_string())?;
+    }
+    keep.0.store(on, Ordering::Relaxed);
+    #[cfg(not(target_os = "macos"))]
+    if let Some(tray) = app.tray_by_id("main") {
+      let _ = tray.set_visible(on);
+    }
+    Ok(())
+  }
+
+  /// The way back in (and out) once the window is closed. Macs have the Dock icon for that.
+  #[cfg(not(target_os = "macos"))]
+  pub fn add_tray(app: &AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    let open = MenuItem::with_id(app, "tray_open", "Open Pocket", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "tray_quit", "Quit Pocket", true, None::<&str>)?;
+    let mut tray = TrayIconBuilder::with_id("main")
+      .tooltip("Pocket")
+      .menu(&Menu::with_items(app, &[&open, &quit])?)
+      .show_menu_on_left_click(false)
+      .on_menu_event(|app, event| match event.id().as_ref() {
+        "tray_open" => show(app),
+        "tray_quit" => app.exit(0),
+        _ => {}
+      })
+      .on_tray_icon_event(|tray, event| {
+        if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+          show(tray.app_handle());
+        }
+      });
+    if let Some(icon) = app.default_window_icon() {
+      tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?.set_visible(app.state::<KeepRunning>().on())
+  }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-  let builder = tauri::Builder::default()
+  let mut builder = tauri::Builder::default();
+  // Opening Pocket again while it runs with its window closed brings that one back, instead of
+  // starting a second that would upload everything twice. (Not for `tauri dev`, which has to run
+  // beside the installed app.) Has to be the first plugin.
+  if !cfg!(debug_assertions) {
+    builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+      if !args.iter().any(|a| a == background::AT_LOGIN) {
+        background::show(app);
+      }
+    }));
+  }
+  let builder = builder
+    .plugin(tauri_plugin_autostart::Builder::new().app_name("Pocket").arg(background::AT_LOGIN).build())
     // Read + watch the export folder the user picks (e.g. FL Studio's render folder).
     .plugin(tauri_plugin_fs::init())
     .plugin(tauri_plugin_dialog::init())
-    .invoke_handler(tauri::generate_handler![toggle_zoom_animated, set_app_icon])
-    .manage(ZoomState::default());
+    .invoke_handler(tauri::generate_handler![
+      toggle_zoom_animated,
+      set_app_icon,
+      background::background_settings,
+      background::set_open_at_login,
+      background::set_keep_running
+    ])
+    .manage(ZoomState::default())
+    .manage(background::KeepRunning::default())
+    .on_window_event(|window, event| {
+      if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+        if tauri::Manager::state::<background::KeepRunning>(window).on() {
+          api.prevent_close();
+          background::hide(window);
+        }
+      }
+    });
 
   #[cfg(target_os = "macos")]
   let builder = builder.menu(mac_menu).on_menu_event(|app, event| {
@@ -325,8 +478,18 @@ pub fn run() {
             .build(),
         )?;
       }
+      background::start(app.handle());
+      #[cfg(not(target_os = "macos"))]
+      background::add_tray(app.handle())?;
       Ok(())
     })
-    .run(tauri::generate_context!())
-    .expect("error while running Pocket");
+    .build(tauri::generate_context!())
+    .expect("error while running Pocket")
+    .run(|_app, _event| {
+      // Clicking the Dock icon with the window closed.
+      #[cfg(target_os = "macos")]
+      if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = _event {
+        background::show(_app);
+      }
+    });
 }

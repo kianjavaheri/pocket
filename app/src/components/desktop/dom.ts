@@ -4,6 +4,9 @@
  */
 export const dom = (props: Record<string, unknown>) => props as object;
 
+/** For labels in controls: dragging across them mustn't select text. */
+export const noSelect = { userSelect: 'none', WebkitUserSelect: 'none' } as object;
+
 /**
  * Pointer handlers that stop the browser's default (to drag without selecting text) also stop it from
  * moving the focus. Call this there, so a field you were typing in still saves and lets go of the keyboard.

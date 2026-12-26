@@ -1,6 +1,6 @@
 // Small pieces of the track page: status, tempo/key, file info, A/B and loop controls.
 import { autoStatus, parseKey, shortKey, STATUS_COLORS, TRACK_STATUSES, type Track, type TrackStatus, type TrackVersion } from '@shared/types';
-import { ArrowLeftRight, Info, Sparkles } from 'lucide-react-native';
+import { ArrowLeftRight, Info, CircleDashed } from 'lucide-react-native';
 import { Platform, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 
@@ -54,7 +54,7 @@ export function openStatusPicker(track: Track) {
     actions: [
       {
         label: `Automatic · ${statusLabel(autoStatus(track.versionCount))}`,
-        icon: <Sparkles size={18} color={colors.textDim} strokeWidth={1.7} />,
+        icon: <CircleDashed size={18} color={colors.textDim} strokeWidth={1.7} />,
         selected: track.statusAuto,
         onPress: () => void set('auto'),
       },

@@ -1,0 +1,54 @@
+// Checks the library's order and moving songs in a collection (src/lib/libraryView.ts).
+// Run: node app/test/order.mjs
+import { mkdtempSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const { build } = createRequire(join(root, 'api/package.json'))('esbuild');
+const out = join(mkdtempSync(join(tmpdir(), 'pocket-order-')), 'out.mjs');
+// The real byAdded, without the rest of the store it lives in.
+const { readFileSync } = await import('node:fs');
+const byAdded = /export const byAdded = .*;/.exec(readFileSync(join(root, 'app/src/stores/library.ts'), 'utf8'))[0].replace(/: Track/g, '');
+const stubs = {
+  '@/stores/library': `${byAdded} export const useLibrary = () => [];`,
+  '@/stores/downloads': 'export const useDownloads = () => ({});',
+  '@/lib/localLibrary': 'export const isLocalId = () => false;',
+  '@/lib/storage': 'export const kv = { get: async () => null, set: async () => {} };',
+};
+await build({
+  entryPoints: [join(root, 'app/src/lib/libraryView.ts')],
+  bundle: true, format: 'esm', platform: 'node', outfile: out, logLevel: 'error',
+  alias: { '@shared': join(root, 'shared') },
+  external: [],
+  plugins: [{ name: 'stubs', setup(b) {
+    b.onResolve({ filter: /^@\// }, (a) => ({ path: a.path, namespace: 'stub' }));
+    b.onLoad({ filter: /.*/, namespace: 'stub' }, (a) => ({ contents: stubs[a.path] }));
+    b.onResolve({ filter: /^(react|zustand)$/ }, (a) => ({ path: a.path, namespace: 'lib' }));
+    b.onLoad({ filter: /.*/, namespace: 'lib' }, (a) => ({ contents: a.path === 'react' ? 'export const useMemo = (f) => f();' : 'export const create = (f) => { const s = f(() => {}); return Object.assign(() => s, { setState() {}, getState: () => s }); };' }));
+  } }],
+});
+const { filterTracks, moveTo } = await import(pathToFileURL(out));
+let pass = 0, fail = 0;
+const is = (what, got, want) => (JSON.stringify(got) === JSON.stringify(want) ? pass++ : (fail++, console.log(`FAIL ${what}\n  got  ${JSON.stringify(got)}\n  want ${JSON.stringify(want)}`)));
+
+const t = (id, createdAt, updatedAt, versionAt = createdAt) => ({ id, title: id, createdAt, updatedAt, tagIds: [], currentVersion: { createdAt: versionAt } });
+const songs = [t('old', 1, 99), t('new', 3, 3), t('mid', 2, 50, 60)];
+const ids = (sort) => filterTracks(songs, { sort }).map((x) => x.id);
+is('newest first ignores edits', ids('recent'), ['new', 'mid', 'old']);
+is('oldest first', ids('oldest'), ['old', 'mid', 'new']);
+is('latest version', ids('updated'), ['mid', 'new', 'old']);
+
+const list = ['a', 'b', 'c', 'd'];
+is('to the top', moveTo(list, 'd', 0), ['d', 'a', 'b', 'c']);
+is('second from the top', moveTo(list, 'd', 1), ['a', 'd', 'b', 'c']);
+is('to the bottom', moveTo(list, 'a', 3), ['b', 'c', 'd', 'a']);
+is('past the end', moveTo(list, 'a', 99), ['b', 'c', 'd', 'a']);
+is('same spot', moveTo(list, 'b', 1), list);
+is('not in it', moveTo(list, 'x', 0), list);
+is('untouched', list, ['a', 'b', 'c', 'd']);
+
+console.log(`order: ${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

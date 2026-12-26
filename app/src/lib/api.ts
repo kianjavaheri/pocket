@@ -13,6 +13,7 @@ import type {
   NotesStyle,
   Share,
   ShareSettings,
+  SplitVersionResponse,
   Tag,
   Track,
   TrackStatus,
@@ -202,6 +203,13 @@ export const api = {
   /** Fold a track into another song as one of its versions (optionally renaming the song); returns that song. */
   mergeAsVersion: (id: string, songId: string, title?: string) =>
     isLocalId(id) ? local.merge(id, songId, title) : isLocalId(songId) ? notHere() : song(request<Track>('PATCH', `/api/tracks/${id}`, title ? { versionOf: songId, title } : { versionOf: songId })),
+
+  /** Take one version out of its song: as a stem of it, or as its own song. */
+  async splitVersion(id: string, versionId: string, as: 'stem' | 'song'): Promise<SplitVersionResponse> {
+    if (isLocalId(id)) return local.split(id, versionId, as);
+    const r = await request<SplitVersionResponse>('POST', `/api/tracks/${id}/versions/${versionId}/split`, { as });
+    return { from: outbox.track(r.from), made: r.made && outbox.track(r.made) };
+  },
 
   createCollection: (name: string, trackIds: string[] = []) => trackIds.some(isLocalId) ? notInCollections() : request<Collection>('POST', '/api/packs', { name, trackIds }),
   updateCollection: (id: string, patch: { name?: string; description?: string; trackIds?: string[] }) =>

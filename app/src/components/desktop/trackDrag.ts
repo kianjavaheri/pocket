@@ -12,6 +12,8 @@ interface TrackDragState {
   overGroup: string | null;
   /** Pointer is over the tab strip (outside a group). */
   overStrip: boolean;
+  /** In a list you can reorder: the gap between rows it would drop into (0 = above the first). */
+  gap: number | null;
 }
 
 export const useTrackDrag = create<TrackDragState>(() => ({
@@ -20,11 +22,20 @@ export const useTrackDrag = create<TrackDragState>(() => ({
   y: 0,
   overGroup: null,
   overStrip: false,
+  gap: null,
 }));
 
 let droppedRecently = false;
 /** True briefly right after a track drag ends, so the row's click handler ignores the release. */
 export const wasTrackDrag = () => droppedRecently;
+
+/** Rows of a list you can reorder carry their number in this attribute. */
+function gapAt(x: number, y: number): number | null {
+  const row = (document.elementFromPoint(x, y) as HTMLElement | null)?.closest<HTMLElement>('[data-order-row]');
+  if (!row) return null;
+  const box = row.getBoundingClientRect();
+  return Number(row.dataset.orderRow) + (y > box.top + box.height / 2 ? 1 : 0);
+}
 
 function hitTest(x: number, y: number): { overGroup: string | null; overStrip: boolean } {
   const el = document.elementFromPoint(x, y) as HTMLElement | null;
@@ -38,9 +49,10 @@ function hitTest(x: number, y: number): { overGroup: string | null; overStrip: b
 /**
  * Pointer-driven drag from a library/playlist row to the tab bar (drop on a group to add the
  * track to that group, or on the strip to open it as a tab). Avoids HTML5 DnD so it never
- * conflicts with Tauri's native file drop.
+ * conflicts with Tauri's native file drop. `onGap`: the row is in a list you can reorder, and was
+ * dropped between two of its rows.
  */
-export function startTrackDrag(e: PointerEvent, track: Track) {
+export function startTrackDrag(e: PointerEvent, track: Track, onGap?: (gap: number) => void) {
   if (e.button !== 0 || (e.target as HTMLElement).closest?.('[role="button"]')) return;
   // Prevent WebKit/browser from starting a native text-selection sweep as the user drags upward.
   e.preventDefault();
@@ -58,7 +70,7 @@ export function startTrackDrag(e: PointerEvent, track: Track) {
       document.body.style.setProperty('user-select', '');
       document.body.style.setProperty('-webkit-user-select', '');
       document.body.style.setProperty('cursor', '');
-      useTrackDrag.setState({ track: null, overGroup: null, overStrip: false });
+      useTrackDrag.setState({ track: null, overGroup: null, overStrip: false, gap: null });
     }
   };
 
@@ -72,16 +84,17 @@ export function startTrackDrag(e: PointerEvent, track: Track) {
       document.body.style.setProperty('cursor', 'grabbing');
     }
     const hit = hitTest(ev.clientX, ev.clientY);
-    useTrackDrag.setState({ track, x: ev.clientX, y: ev.clientY, ...hit });
+    useTrackDrag.setState({ track, x: ev.clientX, y: ev.clientY, ...hit, gap: onGap ? gapAt(ev.clientX, ev.clientY) : null });
   };
 
   const up = () => {
     if (active) {
-      const { overGroup, overStrip } = useTrackDrag.getState();
+      const { overGroup, overStrip, gap } = useTrackDrag.getState();
       droppedRecently = true;
       setTimeout(() => (droppedRecently = false), 0);
       if (overGroup) openTrackInGroup(track.id, overGroup);
       else if (overStrip) openTrackInNewTab(track.id, false);
+      else if (gap != null) onGap?.(gap);
     }
     cleanup();
   };

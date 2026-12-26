@@ -21,6 +21,7 @@ import path from 'node:path';
 const root = path.resolve(import.meta.dirname, '..');
 const iosDir = path.join(root, 'ios');
 const stamp = path.join(iosDir, '.pocket-native-hash');
+const { name } = JSON.parse(readFileSync(path.join(root, 'app.json'), 'utf8')).expo;
 const force = process.argv.includes('--force');
 const release = process.argv.includes('--release');
 
@@ -54,7 +55,7 @@ function findPod() {
   process.exit(1);
 }
 
-const run = (cmd, args, cwd = root) => execFileSync(cmd, args, { cwd, stdio: 'inherit' });
+const run = (cmd, args, cwd = root, env = {}) => execFileSync(cmd, args, { cwd, stdio: 'inherit', env: { ...process.env, ...env } });
 
 const hash = nativeHash();
 const upToDate = !force && existsSync(path.join(iosDir, 'Pods')) && existsSync(stamp) && readFileSync(stamp, 'utf8') === hash;
@@ -64,13 +65,16 @@ if (upToDate) {
 } else {
   console.log('› Native config changed — regenerating ios/ (one-time full Xcode build next).');
   // --no-install: run CocoaPods ourselves so Expo never tries to (re)install it.
-  run('npx', ['expo', 'prebuild', '-p', 'ios', '--no-install']);
+  // The Xcode project carries the app's name: after a rename, start over instead of updating the old one.
+  const renamed = existsSync(iosDir) && !existsSync(path.join(iosDir, `${name}.xcodeproj`));
+  if (renamed) console.log(`› The app is called ${name} now: making a new Xcode project. Close the old one if it's open.`);
+  run('npx', ['expo', 'prebuild', '-p', 'ios', '--no-install', ...(renamed ? ['--clean'] : [])], root, { EXPO_NO_GIT_STATUS: '1' });
   run(findPod(), ['install'], iosDir);
   writeFileSync(stamp, hash);
 }
 
 // Point Xcode's Run (⌘R) at Debug or Release. Release embeds the JS bundle, so no Metro.
-const scheme = path.join(iosDir, 'Pocket.xcodeproj/xcshareddata/xcschemes/Pocket.xcscheme');
+const scheme = path.join(iosDir, `${name}.xcodeproj/xcshareddata/xcschemes/${name}.xcscheme`);
 if (existsSync(scheme)) {
   const xml = readFileSync(scheme, 'utf8');
   const next = xml.replace(/(<LaunchAction\s+buildConfiguration\s*=\s*")\w+(")/, `$1${release ? 'Release' : 'Debug'}$2`);

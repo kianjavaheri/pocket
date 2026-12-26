@@ -8,6 +8,7 @@ import { useBottomChrome } from '@/components/bottomChrome';
 import { CollectionCover, createCollection, openCollectionActions, songCount } from '@/components/collections';
 import { PageTitle } from '@/components/PageTitle';
 import { IconButton, Text, Touchable } from '@/components/primitives';
+import { usePullToRefresh } from '@/components/pullToRefresh';
 import { useLibrary } from '@/stores/library';
 import { colors, fonts } from '@/theme';
 
@@ -17,7 +18,8 @@ const web = Platform.OS === 'web';
 export default function CollectionsScreen() {
   const insets = useSafeAreaInsets();
   const bottom = useBottomChrome();
-  const { refreshing, loaded } = useLibrary();
+  const loaded = useLibrary((s) => s.loaded);
+  const pull = usePullToRefresh(() => useLibrary.getState().refresh());
   const collections = useLibrary((s) => s.collections);
   const sorted = [...collections].sort((a, b) => b.updatedAt - a.updatedAt);
 
@@ -44,7 +46,7 @@ export default function CollectionsScreen() {
         contentContainerStyle={
           web ? { padding: 36, paddingTop: 28, maxWidth: 760, width: '100%', alignSelf: 'center' } : { paddingTop: insets.top + 6, paddingHorizontal: 16, paddingBottom: bottom }
         }
-        refreshControl={web ? undefined : <RefreshControl refreshing={refreshing} onRefresh={() => useLibrary.getState().refresh()} tintColor={colors.textDim} />}
+        refreshControl={web ? undefined : <RefreshControl {...pull} tintColor={colors.textDim} />}
       />
     </View>
   );

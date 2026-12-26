@@ -1,7 +1,7 @@
 import type { Collection, Track } from '@shared/types';
 import { useLocalSearchParams } from 'expo-router';
-import { ArrowDown, ArrowUp, CircleCheck, ListMinus, MoreHorizontal, Play, Plus, Shuffle } from 'lucide-react-native';
-import { useMemo } from 'react';
+import { ArrowUpDown, CircleCheck, ListMinus, MoreHorizontal, Play, Plus, Shuffle } from 'lucide-react-native';
+import { useMemo, useState } from 'react';
 import { FlatList, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -9,9 +9,10 @@ import { openTrackActions } from '@/components/actions';
 import { useBottomChrome } from '@/components/bottomChrome';
 import {
   CollectionCover,
-  moveInCollection,
   openAddSongs,
   openCollectionActions,
+  openMoveInCollection,
+  orderCollection,
   removeFromCollection,
   removeTracksFromCollection,
   songCount,
@@ -19,7 +20,8 @@ import {
   useCollectionTracks,
 } from '@/components/collections';
 import { PageTitle } from '@/components/PageTitle';
-import { IconButton, Text, Touchable } from '@/components/primitives';
+import { Button, IconButton, Text, Touchable } from '@/components/primitives';
+import { ReorderList } from '@/components/ReorderList';
 import { openTrack } from '@/components/stems';
 import { SELECT_BAR_H, SelectActions, SelectHeader, useSelection } from '@/components/SelectMode';
 import { TrackRow } from '@/components/TrackRow';
@@ -39,12 +41,29 @@ export default function CollectionScreen() {
   const shuffle = usePlayer((s) => s.shuffle);
   const ids = useMemo(() => tracks.map((t) => t.id), [tracks]);
   const sel = useSelection(ids);
+  const [reordering, setReordering] = useState(false);
 
   if (!c) {
     return (
       <View style={{ flex: 1, backgroundColor: colors.bg, paddingTop: insets.top + 6, paddingHorizontal: 16 }}>
         <PageTitle title="Collection" back />
         <Text variant="caption">This collection was deleted.</Text>
+      </View>
+    );
+  }
+
+  if (reordering) {
+    return (
+      <View style={{ flex: 1, backgroundColor: colors.bg, paddingTop: insets.top + 6 }}>
+        <View style={styles.reorderHead}>
+          <View style={{ flex: 1 }}>
+            <Text variant="heading">Reorder</Text>
+            <Text variant="caption">Drag the handles</Text>
+          </View>
+          <Button title="Done" size="sm" onPress={() => setReordering(false)} />
+        </View>
+        {/* Starts over if songs come or go meanwhile (another device). */}
+        <ReorderList key={[...ids].sort().join()} tracks={tracks} bottom={bottom} onOrder={(order) => orderCollection(c.id, order)} />
       </View>
     );
   }
@@ -67,7 +86,7 @@ export default function CollectionScreen() {
             caption={item.parentId ? `Stem of ${trackById(item.parentId)?.title ?? 'a song'}` : undefined}
             picked={sel.selecting ? sel.picked.includes(item.id) : undefined}
             onPress={() => (sel.selecting ? sel.toggle(item.id) : onPress(item, index))}
-            onMenu={() => openItemActions(c, item, index, tracks.length, () => sel.start(item.id))}
+            onMenu={() => openItemActions(c, item, ids, () => sel.start(item.id), () => setReordering(true))}
           />
         )}
         extraData={sel.picked}
@@ -83,6 +102,11 @@ export default function CollectionScreen() {
                 back
                 right={
                   <View style={{ marginRight: -10, flexDirection: 'row' }}>
+                    {tracks.length > 1 ? (
+                      <IconButton label="Reorder songs" size={44} onPress={() => setReordering(true)}>
+                        <ArrowUpDown size={20} color={colors.text} strokeWidth={1.8} />
+                      </IconButton>
+                    ) : null}
                     {tracks.length ? (
                       <IconButton label="Select songs" size={44} onPress={() => sel.start()}>
                         <CircleCheck size={21} color={colors.text} strokeWidth={1.8} />
@@ -141,19 +165,18 @@ export default function CollectionScreen() {
   );
 }
 
-function openItemActions(c: Collection, t: Track, index: number, count: number, select: () => void) {
+function openItemActions(c: Collection, t: Track, ids: string[], select: () => void, reorder: () => void) {
   openTrackActions(t, {
-    withPlay: true,
     extra: [
       { label: 'Select', icon: <CircleCheck {...ic} />, onPress: select },
-      ...(index > 0 ? [{ label: 'Move up', icon: <ArrowUp {...ic} />, onPress: () => void moveInCollection(c, t.id, -1) }] : []),
-      ...(index < count - 1 ? [{ label: 'Move down', icon: <ArrowDown {...ic} />, onPress: () => void moveInCollection(c, t.id, 1) }] : []),
+      ...(ids.length > 1 ? [{ label: 'Move', opens: true, icon: <ArrowUpDown {...ic} />, onPress: () => openMoveInCollection(c, t, ids, reorder) }] : []),
       { label: `Remove from ${c.name}`, icon: <ListMinus {...ic} />, onPress: () => void removeFromCollection(c, t.id) },
     ],
   });
 }
 
 const styles = StyleSheet.create({
+  reorderHead: { flexDirection: 'row', alignItems: 'center', minHeight: 48, paddingHorizontal: 16, marginBottom: 8 },
   hero: { alignItems: 'center', gap: 6, marginTop: -4, marginBottom: 18 },
   name: { fontFamily: fonts.bold, fontSize: 24, letterSpacing: -0.6, color: colors.text, textAlign: 'center', marginTop: 10 },
   buttons: { flexDirection: 'row', gap: 10, marginBottom: 14 },

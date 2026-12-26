@@ -91,7 +91,7 @@ is('online: saved', (await m.outbox.updateTrack('s1', { title: 'New' })).title, 
 is('online: no extra requests', srv.log, ['PATCH /api/tracks/s1']);
 is('online: refusal reaches the caller', await m.outbox.updateTrack('s1', { title: 'refused' }).catch((e) => e.message), 'No.');
 is('online: refusal undone', m.outbox.track(structuredClone(srv.tracks.s1)).title, 'New');
-const note = await m.outbox.addNote({ trackId: 's1', versionId: null, atMs: 5, body: 'kick too loud' });
+const note = await m.outbox.addNote({ trackId: 's1', versionId: null, atMs: 5, body: 'kick too loud', kind: 'todo' });
 is('online: note saved once', [note.kind, Object.keys(srv.notes).length], ['todo', 1]);
 await sleep(5);
 is('online: nothing left behind', [store.has('pocket.outbox.u'), toasts], [false, []]);

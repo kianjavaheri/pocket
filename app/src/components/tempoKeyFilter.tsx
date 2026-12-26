@@ -1,128 +1,372 @@
-// BPM and key filters for the library (iPhone pills and the desktop sidebar share these menus).
-import { shortKey } from '@shared/types';
-import { Platform, StyleSheet, View } from 'react-native';
+// BPM and key filters: the panels behind the BPM and Key pills (a sheet on the phone, a popover on desktop).
+import { useMemo, useState } from 'react';
+import { type GestureResponderEvent, Platform, StyleSheet, View } from 'react-native';
+import { create } from 'zustand';
 
-import { type BpmRange, matchesBpm } from '@/lib/libraryView';
+import { type BpmRange, type KeyFilter, type KeyMode, keyParts } from '@/lib/libraryView';
+import { kv } from '@/lib/storage';
 import { useLibrary } from '@/stores/library';
 import { ui } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
-import { Text, Touchable } from './primitives';
+import { Button, Field, Text, Touchable } from './primitives';
 
-export const bpmLabel = (r: BpmRange) => (r.min === r.max ? `${r.min} BPM` : r.max >= 999 ? `${r.min}+ BPM` : `${r.min}–${r.max} BPM`);
+const web = Platform.OS === 'web';
 
-/** "140" → exactly 140, "130-150" / "130 to 150" → range, "160+" → 160 and up. */
-export function parseBpm(input: string): BpmRange | null {
-  const s = input.trim().replace(/bpm/i, '').trim();
-  const plus = s.match(/^(\d{2,3})\s*\+$/);
-  if (plus) return { min: Number(plus[1]), max: 999 };
-  const m = s.match(/^(\d{2,3})(?:\s*(?:-|–|—|to)\s*(\d{2,3}))?$/i);
-  if (!m) return null;
-  const a = Number(m[1]);
-  const b = m[2] ? Number(m[2]) : a;
-  return { min: Math.min(a, b), max: Math.max(a, b) };
-}
+// ---------------------------------------------------------------- BPM
 
-// 20-BPM buckets cover the usual neighbourhoods (boom bap, house, trap/drill, …) without a slider.
-const BUCKETS: BpmRange[] = [
-  { min: 0, max: 99 },
-  { min: 100, max: 119 },
-  { min: 120, max: 139 },
-  { min: 140, max: 159 },
-  { min: 160, max: 999 },
-];
-const bucketLabel = (r: BpmRange) => (r.min === 0 ? 'Under 100' : r.max >= 999 ? `${r.min}+` : `${r.min}–${r.max}`);
+/** What an open end is stored as. */
+const NO_MIN = 0;
+const NO_MAX = 999;
+/** The slider's ends; at an end that side is open. Other tempos can be typed. */
+const LOW = 40;
+const HIGH = 220;
+
+export const bpmLabel = (r: BpmRange) => (r.min === r.max ? `${r.min} BPM` : r.max >= NO_MAX ? `${r.min}+ BPM` : r.min <= NO_MIN ? `Up to ${r.max} BPM` : `${r.min}–${r.max} BPM`);
 
 export function openBpmFilter(current: BpmRange | null, onChange: (r: BpmRange | null) => void) {
-  const tracks = useLibrary.getState().tracks;
-  const same = (r: BpmRange) => !!current && current.min === r.min && current.max === r.max;
-  const buckets = BUCKETS.map((r) => ({ r, n: tracks.filter((t) => matchesBpm(t, r)).length })).filter((b) => b.n > 0);
-  ui.actions({
-    title: 'BPM',
-    actions: [
-      { label: 'Any BPM', selected: !current, onPress: () => onChange(null) },
-      ...buckets.map(({ r, n }, i) => ({ label: `${bucketLabel(r)} · ${n}`, selected: same(r), separatorBefore: i === 0, onPress: () => onChange(r) })),
-      {
-        label: current && !BUCKETS.some(same) ? `${bpmLabel(current)}…` : 'Exact or range…',
-        selected: !!current && !BUCKETS.some(same),
-        separatorBefore: true,
-        onPress: async () => {
-          const s = await ui.prompt({
-            title: 'BPM',
-            placeholder: '140, or 130-150',
-            initial: current && !BUCKETS.some(same) ? (current.min === current.max ? String(current.min) : `${current.min}-${current.max}`) : '',
-            confirmLabel: 'Filter',
-            allowEmpty: true,
-          });
-          if (s == null) return;
-          if (!s.trim()) return onChange(null);
-          const r = parseBpm(s);
-          if (!r) return ui.toast('Try a tempo like 140, or a range like 130-150.');
-          onChange(r);
-        },
-      },
-    ],
-  });
+  ui.custom({ title: web ? undefined : 'BPM', width: 268, render: () => <BpmPanel initial={current} onChange={onChange} /> });
 }
 
-const ROOTS = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
-const keyOrder = (k: string) => {
-  const [root, mode] = k.split(' ');
-  return ROOTS.indexOf(root ?? '') * 2 + (mode === 'minor' ? 1 : 0);
+const digits = (s: string) => s.replace(/\D/g, '').slice(0, 3);
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+
+function BpmPanel({ initial, onChange }: { initial: BpmRange | null; onChange: (r: BpmRange | null) => void }) {
+  const [exact, setExact] = useState(!!initial && initial.min === initial.max);
+  // As typed; empty = open. An exact tempo lives in `lo`.
+  const [lo, setLo] = useState(initial && initial.min > NO_MIN ? String(initial.min) : '');
+  const [hi, setHi] = useState(initial && initial.max < NO_MAX && initial.max !== initial.min ? String(initial.max) : '');
+
+  const apply = (one: boolean, a: string, b: string) => {
+    const from = Number(a);
+    const to = Number(b);
+    if (one) return onChange(from ? { min: from, max: from } : null);
+    if (!from && !to) return onChange(null);
+    const [min, max] = [from || NO_MIN, to || NO_MAX];
+    onChange({ min: Math.min(min, max), max: Math.max(min, max) });
+  };
+  const put = (a: string, b: string, save = true) => {
+    setLo(a);
+    setHi(b);
+    if (save) apply(exact, a, b);
+  };
+  const type = (which: 'lo' | 'hi') => (text: string) => {
+    const v = digits(text);
+    // "14" on the way to "140" isn't a tempo yet.
+    put(which === 'lo' ? v : lo, which === 'hi' ? v : hi, !v || Number(v) >= 20);
+  };
+  /** Done typing: use whatever is there, the lower number first. */
+  const settle = () => (!exact && lo && hi && Number(lo) > Number(hi) ? put(hi, lo) : put(lo, hi));
+  const setMode = (one: boolean) => {
+    if (one === exact) return;
+    const from = Number(lo);
+    const to = Number(hi);
+    // Exact takes the middle of the range, and a range starts around the exact tempo.
+    const a = one ? (from && to ? Math.round((from + to) / 2) : from || to) : Math.max(1, from - 5);
+    const next: [string, string] = !from && !to ? ['', ''] : [String(a), one ? '' : String(from + 5)];
+    setExact(one);
+    setLo(next[0]);
+    setHi(next[1]);
+    apply(one, ...next);
+  };
+  const slide = (values: number[], done: boolean) => {
+    if (exact) return put(String(values[0]), '', done);
+    const [a = LOW, b = HIGH] = values;
+    put(a <= LOW ? '' : String(a), b >= HIGH ? '' : String(b), done);
+  };
+
+  const field = { onBlur: settle, onSubmitEditing: settle, keyboardType: 'number-pad' as const, selectTextOnFocus: true, style: styles.field };
+  return (
+    <View style={styles.panel}>
+      <Segments
+        value={exact ? 'exact' : 'range'}
+        options={[
+          { id: 'range', label: 'Range' },
+          { id: 'exact', label: 'Exact' },
+        ]}
+        onChange={(id) => setMode(id === 'exact')}
+      />
+      <View style={styles.fields}>
+        <Field {...field} value={lo} onChangeText={type('lo')} placeholder={exact ? 'BPM' : 'Min'} accessibilityLabel={exact ? 'BPM' : 'Lowest BPM'} />
+        {exact ? null : (
+          <>
+            <Text style={{ color: colors.textFaint }}>–</Text>
+            <Field {...field} value={hi} onChangeText={type('hi')} placeholder="Max" accessibilityLabel="Highest BPM" />
+          </>
+        )}
+      </View>
+      <View>
+        <RangeSlider values={exact ? [Number(lo) || 120] : [Number(lo) || LOW, Number(hi) || HIGH]} idle={!lo && !hi} onChange={slide} />
+        <View style={styles.ends}>
+          <Text style={styles.end}>{LOW}</Text>
+          <Text style={styles.end}>{exact ? HIGH : `${HIGH}+`}</Text>
+        </View>
+      </View>
+      <Footer
+        canClear={!!(lo || hi)}
+        onClear={() => put('', '')}
+        onDone={() => {
+          settle();
+          ui.dismiss();
+        }}
+      />
+    </View>
+  );
+}
+
+const THUMB = web ? 14 : 24;
+
+/** One or two handles between LOW and HIGH, in whole BPM. `idle`: nothing chosen yet. */
+function RangeSlider({ values, idle, onChange }: { values: number[]; idle: boolean; onChange: (values: number[], done: boolean) => void }) {
+  const [width, setWidth] = useState(0);
+  const [drag, setDrag] = useState<{ handle: number; x: number; pageX: number; values: number[] } | null>(null);
+  const shown = (drag?.values ?? values).map((v) => clamp(v, LOW, HIGH));
+  const span = Math.max(1, width - THUMB);
+  const xOf = (v: number) => ((v - LOW) / (HIGH - LOW)) * span;
+  const valueAt = (x: number) => Math.round(LOW + (clamp(x - THUMB / 2, 0, span) / span) * (HIGH - LOW));
+
+  const moved = (handle: number, v: number) => {
+    if (shown.length === 1) return [v];
+    const [a = LOW, b = HIGH] = shown;
+    return handle === 0 ? [Math.min(v, b), b] : [a, Math.max(v, a)];
+  };
+  const grab = (e: GestureResponderEvent) => {
+    const x = e.nativeEvent.locationX;
+    const v = valueAt(x);
+    const [a = LOW, b = a] = shown;
+    // Both in the same spot: the one that can still move.
+    const handle = shown.length === 1 ? 0 : a === b ? (v < a || a >= HIGH ? 0 : 1) : Math.abs(v - a) <= Math.abs(v - b) ? 0 : 1;
+    const next = moved(handle, v);
+    setDrag({ handle, x, pageX: e.nativeEvent.pageX, values: next });
+    onChange(next, false);
+  };
+  const move = (e: GestureResponderEvent) => {
+    if (!drag) return;
+    const next = moved(drag.handle, valueAt(drag.x + e.nativeEvent.pageX - drag.pageX));
+    if (next.every((v, i) => v === drag.values[i])) return;
+    setDrag({ ...drag, values: next });
+    onChange(next, false);
+  };
+  const drop = () => {
+    if (!drag) return;
+    onChange(drag.values, true);
+    setDrag(null);
+  };
+
+  const left = shown.length === 1 ? 0 : xOf(shown[0]!);
+  const right = xOf(shown[shown.length - 1]!);
+  return (
+    <View
+      onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
+      onStartShouldSetResponder={() => true}
+      onMoveShouldSetResponder={() => true}
+      onResponderTerminationRequest={() => false}
+      onResponderGrant={grab}
+      onResponderMove={move}
+      onResponderRelease={drop}
+      onResponderTerminate={drop}
+      style={[styles.slider, web && ({ cursor: 'pointer', userSelect: 'none' } as object)]}>
+      <View pointerEvents="none" style={styles.rail} />
+      {width ? (
+        <>
+          <View pointerEvents="none" style={[styles.fill, { left: left + THUMB / 2, width: right - left }, idle && { backgroundColor: colors.textFaint }]} />
+          {shown.map((v, i) => (
+            <View key={i} pointerEvents="none" style={[styles.thumb, { left: xOf(v) }, idle && { backgroundColor: colors.textDim }]} />
+          ))}
+        </>
+      ) : null}
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------- key
+
+export type Spelling = 'sharps' | 'flats';
+const SPELLING_KEY = 'pocket.keySpelling';
+/** Which name the black keys go by in the key filter (also in Settings). */
+export const useSpelling = create<{ spelling: Spelling }>(() => ({ spelling: 'sharps' }));
+void kv.get<Spelling>(SPELLING_KEY).then((spelling) => {
+  if (spelling === 'sharps' || spelling === 'flats') useSpelling.setState({ spelling });
+});
+export const setSpelling = (spelling: Spelling) => {
+  useSpelling.setState({ spelling });
+  void kv.set(SPELLING_KEY, spelling);
 };
 
-/** Keys that appear in the library as chips (minor and major rows, pitch order) with track counts. */
-export function openKeyFilter(current: string | null, onChange: (key: string | null) => void) {
-  const counts = new Map<string, number>();
-  for (const t of useLibrary.getState().tracks) {
-    const k = t.currentVersion?.key;
-    if (k) counts.set(k, (counts.get(k) ?? 0) + 1);
-  }
-  const keys = [...counts.keys()].sort((a, b) => keyOrder(a) - keyOrder(b));
-  if (!keys.length) return ui.toast('No keys detected yet.');
-  const pick = (k: string | null) => {
-    ui.dismiss();
-    onChange(k);
+const NOTES: Record<Spelling, string[]> = {
+  sharps: ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'],
+  flats: ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'],
+};
+const WHITE = [0, 2, 4, 5, 7, 9, 11];
+/** As they sit above the white keys, with the gap between E and F. */
+const BLACK = [1, 3, null, 6, 8, 10];
+const MODES: { id: KeyMode; label: string }[] = [
+  { id: 'major', label: 'Major' },
+  { id: 'minor', label: 'Minor' },
+];
+
+/** "F# minor", "F#" or "Minor", as the filter pill shows it. */
+export function keyLabel(f: KeyFilter): string {
+  const note = f.root === null ? '' : NOTES[useSpelling.getState().spelling][f.root]!;
+  if (!f.mode) return note;
+  return note ? `${note} ${f.mode}` : f.mode === 'major' ? 'Major' : 'Minor';
+}
+
+export function openKeyFilter(current: KeyFilter | null, onChange: (key: KeyFilter | null) => void) {
+  ui.custom({ title: web ? undefined : 'Key', width: 292, render: () => <KeyPanel initial={current} onChange={onChange} /> });
+}
+
+function KeyPanel({ initial, onChange }: { initial: KeyFilter | null; onChange: (key: KeyFilter | null) => void }) {
+  const [filter, setFilter] = useState<KeyFilter>(initial ?? { root: null, mode: null });
+  const spelling = useSpelling((s) => s.spelling);
+  const tracks = useLibrary((s) => s.tracks);
+  /** What the library has, as "6 minor", "6" and "minor": the rest is dimmed. */
+  const have = useMemo(() => {
+    const seen = new Set<string>();
+    for (const t of tracks) {
+      const k = keyParts(t.currentVersion?.key);
+      if (k) seen.add(`${k.root} ${k.mode}`).add(String(k.root)).add(k.mode);
+    }
+    return seen;
+  }, [tracks]);
+
+  const pick = (part: Partial<KeyFilter>) => {
+    const next = { ...filter, ...part };
+    setFilter(next);
+    onChange(next.root === null && next.mode === null ? null : next);
   };
-  const row = (mode: 'minor' | 'major') => {
-    const list = keys.filter((k) => k.endsWith(mode));
-    if (!list.length) return null;
-    return (
-      <View style={{ gap: 6 }}>
-        <Text variant="eyebrow">{mode === 'minor' ? 'Minor' : 'Major'}</Text>
-        <View style={styles.chips}>
-          {list.map((k) => (
-            <Chip key={k} label={shortKey(k)} count={counts.get(k)} active={current === k} onPress={() => pick(k)} />
+  const note = (root: number, black = false) => (
+    <Choice
+      label={NOTES[spelling][root]!}
+      active={filter.root === root}
+      dim={!have.has(filter.mode ? `${root} ${filter.mode}` : String(root))}
+      dark={black}
+      onPress={() => pick({ root: filter.root === root ? null : root })}
+    />
+  );
+
+  return (
+    <View style={styles.panel}>
+      <Segments
+        value={spelling}
+        options={[
+          { id: 'sharps', label: 'Sharps' },
+          { id: 'flats', label: 'Flats' },
+        ]}
+        onChange={(id) => {
+          setSpelling(id);
+          // The pill spells it out too.
+          if (filter.root !== null) onChange({ ...filter });
+        }}
+      />
+      <View style={{ gap: GAP }}>
+        <View style={styles.keys}>
+          <View style={{ flex: 0.5 }} />
+          {BLACK.map((root, i) => (
+            <View key={i} style={styles.key}>
+              {root === null ? null : note(root, true)}
+            </View>
+          ))}
+          <View style={{ flex: 0.5 }} />
+        </View>
+        <View style={styles.keys}>
+          {WHITE.map((root) => (
+            <View key={root} style={styles.key}>
+              {note(root)}
+            </View>
           ))}
         </View>
       </View>
-    );
-  };
-  ui.custom({
-    title: 'Key',
-    width: 300,
-    render: () => (
-      <View style={{ gap: web ? 12 : 16, paddingTop: 4, paddingBottom: web ? 6 : 8 }}>
-        <View style={styles.chips}>
-          <Chip label="Any key" active={!current} onPress={() => pick(null)} />
-        </View>
-        {row('minor')}
-        {row('major')}
+      <View style={styles.keys}>
+        {MODES.map((m) => (
+          <View key={m.id} style={styles.key}>
+            <Choice
+              label={m.label}
+              active={filter.mode === m.id}
+              dim={!have.has(filter.root === null ? m.id : `${filter.root} ${m.id}`)}
+              onPress={() => pick({ mode: filter.mode === m.id ? null : m.id })}
+            />
+          </View>
+        ))}
       </View>
-    ),
-  });
+      <Footer canClear={filter.root !== null || filter.mode !== null} onClear={() => pick({ root: null, mode: null })} onDone={ui.dismiss} />
+    </View>
+  );
 }
 
-function Chip({ label, count, active, onPress }: { label: string; count?: number; active: boolean; onPress: () => void }) {
+function Choice({ label, active, dim, dark, onPress }: { label: string; active: boolean; dim: boolean; dark?: boolean; onPress: () => void }) {
   return (
-    <Touchable onPress={onPress} haptics accessibilityLabel={count != null ? `${label}, ${count} tracks` : label} style={[styles.chip, active && { backgroundColor: colors.text }]}>
-      <Text style={{ fontFamily: fonts.medium, fontSize: web ? 12 : 14, color: active ? colors.accentText : colors.text }}>{label}</Text>
-      {count != null ? <Text style={{ fontSize: web ? 11 : 12, color: active ? '#555' : colors.textFaint }}>{count}</Text> : null}
+    <Touchable
+      onPress={onPress}
+      haptics
+      accessibilityRole="button"
+      accessibilityState={{ selected: active }}
+      accessibilityLabel={dim ? `${label}, no songs` : label}
+      style={[styles.choice, dark && styles.choiceDark, active && styles.choiceOn]}>
+      <Text style={[styles.choiceText, { color: active ? colors.accentText : dim ? colors.textFaint : colors.text }]}>{label}</Text>
     </Touchable>
   );
 }
 
-const web = Platform.OS === 'web';
+// ---------------------------------------------------------------- shared
+
+/** Two pills side by side, like the filters above the library. */
+function Segments<T extends string>({ value, options, onChange }: { value: T; options: { id: T; label: string }[]; onChange: (id: T) => void }) {
+  return (
+    <View style={styles.segments}>
+      {options.map((o) => (
+        <Touchable
+          key={o.id}
+          onPress={() => onChange(o.id)}
+          haptics
+          accessibilityRole="button"
+          accessibilityState={{ selected: value === o.id }}
+          hitSlop={{ top: 6, bottom: 6 }}
+          style={[styles.segment, value === o.id && { backgroundColor: colors.text }]}>
+          <Text style={{ fontFamily: fonts.medium, fontSize: web ? 12 : 13, color: value === o.id ? colors.accentText : colors.text }}>{o.label}</Text>
+        </Touchable>
+      ))}
+    </View>
+  );
+}
+
+function Footer({ canClear, onClear, onDone }: { canClear: boolean; onClear: () => void; onDone: () => void }) {
+  return (
+    <View style={styles.footer}>
+      <Touchable onPress={onClear} disabled={!canClear} haptics hitSlop={8}>
+        <Text style={{ fontFamily: fonts.medium, fontSize: web ? 13 : 15, color: colors.textDim }}>Clear</Text>
+      </Touchable>
+      <Button title="Done" size="sm" pill onPress={onDone} />
+    </View>
+  );
+}
+
+const GAP = web ? 5 : 7;
+const LINE = web ? '#2E2E33' : '#2A2A2F';
 const styles = StyleSheet.create({
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: web ? 6 : 8 },
-  chip: { flexDirection: 'row', alignItems: 'center', gap: 5, height: web ? 26 : 34, paddingHorizontal: web ? 10 : 13, borderRadius: web ? 13 : 17, backgroundColor: colors.surfaceHigh },
+  panel: { gap: web ? 12 : 18, paddingTop: web ? 6 : 4, paddingBottom: web ? 2 : 4 },
+  segments: { flexDirection: 'row', gap: web ? 6 : 8 },
+  segment: { height: web ? 26 : 32, paddingHorizontal: web ? 12 : 16, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: web ? '#26262A' : colors.surfaceHigh },
+  fields: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  field: { flex: 1, minWidth: 0, textAlign: 'center', fontVariant: ['tabular-nums'], backgroundColor: web ? '#101012' : colors.bg },
+  slider: { height: web ? 20 : 32, justifyContent: 'center' },
+  rail: { height: 4, borderRadius: 2, backgroundColor: LINE },
+  fill: { position: 'absolute', height: 4, borderRadius: 2, backgroundColor: colors.text },
+  thumb: { position: 'absolute', width: THUMB, height: THUMB, borderRadius: THUMB / 2, backgroundColor: colors.text },
+  ends: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 2, userSelect: 'none' },
+  end: { fontSize: web ? 11 : 12, color: colors.textFaint, fontVariant: ['tabular-nums'] },
+  // Half a gap around every key (taken back here), so a black key sits exactly between its two white ones.
+  keys: { flexDirection: 'row', marginHorizontal: -GAP / 2 },
+  key: { flex: 1, paddingHorizontal: GAP / 2 },
+  choice: { height: web ? 32 : 44, borderRadius: web ? 7 : 10, alignItems: 'center', justifyContent: 'center', backgroundColor: web ? '#26262A' : colors.surfaceHigh },
+  choiceDark: { backgroundColor: web ? '#101012' : colors.bg },
+  choiceOn: { backgroundColor: colors.text },
+  choiceText: { fontFamily: fonts.medium, fontSize: web ? 12.5 : 15 },
+  footer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingTop: web ? 10 : 14,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: LINE,
+  },
 });

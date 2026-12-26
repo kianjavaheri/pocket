@@ -136,6 +136,10 @@ public class PocketPlayerModule: Module {
     let session = AVAudioSession.sharedInstance()
     if !sessionReady {
       try session.setCategory(.playback, mode: .default)
+      // Hand the hardware more sound at a time. By default it gets about 0.02 s, so when the phone is
+      // busy (taking a screenshot, a heavy screen) the next piece came late and playback crackled.
+      // iOS may pick a nearby size; not getting it is no reason not to play.
+      try? session.setPreferredIOBufferDuration(0.085)
       sessionReady = true
     }
     try session.setActive(true)

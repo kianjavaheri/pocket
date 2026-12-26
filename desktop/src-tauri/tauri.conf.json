@@ -1,6 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Pocket",
+  "mainBinaryName": "Pocket",
   "version": "0.1.0",
   "identifier": "com.kianjavaheri.pocket.desktop",
   "build": {
@@ -19,6 +20,9 @@
         "minWidth": 720,
         "minHeight": 520,
         "resizable": true,
+        "visible": false,
+        "backgroundThrottling": "disabled",
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows",
         "theme": "Dark",
         "backgroundColor": "#0D0D0F",
         "dragDropEnabled": false,

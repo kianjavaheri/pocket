@@ -25,12 +25,22 @@ function cached(src: EngineSource): string | null {
   return f.exists ? f.uri : null;
 }
 
+const cacheFiles = () =>
+  cacheDir()
+    .list()
+    .filter((e): e is File => e instanceof File && !e.name.endsWith('.part'));
+
+/** Space taken by songs kept after streaming them. */
+export const streamCacheBytes = () => cacheFiles().reduce((n, f) => n + (f.size ?? 0), 0);
+
+/** Removes them, except the one that's playing (`keepId`). They stream again when played. */
+export function clearStreamCache(keepId?: string) {
+  for (const f of cacheFiles()) if (!keepId || !f.name.startsWith(`${keepId}.`)) f.delete();
+}
+
 /** Oldest-first eviction once the cache passes its budget (never the file just fetched). */
 function prune(keep: string) {
-  const files = cacheDir()
-    .list()
-    .filter((e): e is File => e instanceof File && !e.name.endsWith('.part'))
-    .sort((a, b) => (b.modificationTime ?? 0) - (a.modificationTime ?? 0));
+  const files = cacheFiles().sort((a, b) => (b.modificationTime ?? 0) - (a.modificationTime ?? 0));
   let total = 0;
   for (const f of files) {
     total += f.size ?? 0;

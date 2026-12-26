@@ -1,8 +1,10 @@
 // Song details: cover, title, artist, album, genre, year. For one song or many at once.
 // They show on the lock screen and car displays, and are written into downloaded MP3 and WAV files.
 import type { Track } from '@shared/types';
+import { ImageIcon, Trash2 } from 'lucide-react-native';
 import { useMemo, useRef, useState } from 'react';
 import { Platform, type ScrollView, StyleSheet, View } from 'react-native';
+import { create } from 'zustand';
 
 import { api, ApiError, type TrackPatch } from '@/lib/api';
 import { pickImage } from '@/lib/pick';
@@ -29,6 +31,34 @@ const FIELDS: { key: Key; label: string; placeholder: string }[] = [
 const valueOf = (t: Track, k: Key) => (k === 'year' ? (t.year ? String(t.year) : '') : (t[k] ?? ''));
 
 /** One song: everything, title included. */
+/** The song whose cover is being changed from its page. */
+export const useCoverBusy = create<{ id: string | null }>(() => ({ id: null }));
+
+async function changeCover(track: Track, remove = false) {
+  try {
+    const img = remove ? null : await pickImage();
+    if (!img && !remove) return;
+    useCoverBusy.setState({ id: track.id });
+    useLibrary.getState().upsertTrack(await (img ? api.uploadCover(track.id, img.body, img.type) : api.removeCover(track.id)));
+  } catch (e) {
+    report(e);
+  } finally {
+    useCoverBusy.setState({ id: null });
+  }
+}
+
+/** Pressing and holding the cover on a song's page. Without a cover it goes straight to choosing one. */
+export function openCoverMenu(track: Track) {
+  if (!track.coverUrl) return void changeCover(track);
+  ui.actions({
+    title: 'Cover',
+    actions: [
+      { label: 'Choose another picture…', icon: <ImageIcon size={20} color={colors.text} strokeWidth={1.6} />, onPress: () => void changeCover(track) },
+      { label: 'Remove cover', icon: <Trash2 size={20} color={colors.danger} strokeWidth={1.6} />, destructive: true, separatorBefore: true, onPress: () => void changeCover(track, true) },
+    ],
+  });
+}
+
 export function openSongInfo(track: Track) {
   ui.custom({ title: 'Song info', centered: true, width: 440, render: () => <SongInfo ids={[track.id]} /> });
 }

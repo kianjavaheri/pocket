@@ -17,9 +17,9 @@ const SIZE = web ? 48 : 58;
 /**
  * App icon choice: iOS Home Screen (iOS confirms with its own alert) or the desktop app's
  * Dock/taskbar icon. Dark, the default, matches the launch screen, so opening the app from the
- * Home Screen is one seamless black zoom.
+ * Home Screen is one seamless black zoom. `bare`: only the icons, for a row that has its own label.
  */
-export function AppIconPicker() {
+export function AppIconPicker({ bare }: { bare?: boolean }) {
   const [current, setCurrent] = useState<AppIcon>(currentAppIcon);
   if (!appIconSupported) return null;
 
@@ -35,31 +35,35 @@ export function AppIconPicker() {
     }
   };
 
+  const options = (
+    <View style={styles.options}>
+      {OPTIONS.map((o) => {
+        const selected = o.name === current;
+        return (
+          <Touchable
+            key={o.label}
+            haptics
+            accessibilityRole="radio"
+            accessibilityState={{ selected }}
+            accessibilityLabel={`${o.label} app icon`}
+            onPress={() => void choose(o.name)}
+            style={styles.option}>
+            <View style={[styles.ring, selected && styles.ringOn]}>
+              <Image source={o.image} style={styles.icon} />
+            </View>
+            <Text style={[styles.label, selected && styles.labelOn]}>{o.label}</Text>
+          </Touchable>
+        );
+      })}
+    </View>
+  );
+  if (bare) return options;
   return (
     <View style={styles.wrap}>
       <Text variant="body" style={{ color: colors.text }}>
-        {web ? 'App icon (Dock and taskbar)' : 'App icon'}
+        App icon
       </Text>
-      <View style={styles.options}>
-        {OPTIONS.map((o) => {
-          const selected = o.name === current;
-          return (
-            <Touchable
-              key={o.label}
-              haptics
-              accessibilityRole="radio"
-              accessibilityState={{ selected }}
-              accessibilityLabel={`${o.label} app icon`}
-              onPress={() => void choose(o.name)}
-              style={styles.option}>
-              <View style={[styles.ring, selected && styles.ringOn]}>
-                <Image source={o.image} style={styles.icon} />
-              </View>
-              <Text style={[styles.label, selected && styles.labelOn]}>{o.label}</Text>
-            </Touchable>
-          );
-        })}
-      </View>
+      {options}
     </View>
   );
 }

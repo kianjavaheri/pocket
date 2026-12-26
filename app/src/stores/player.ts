@@ -52,6 +52,7 @@ interface PlayerState {
   toggleShuffle(): void;
   toggleFollowPlayback(): void;
   toggleStayOnTrack(): void;
+  setRepeat(mode: RepeatMode): void;
   cycleRepeat(): void;
   playVersion(trackId: string, version: TrackVersion, atSeconds?: number): Promise<void>;
   toggle(): void;
@@ -357,7 +358,10 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
     cycleRepeat() {
       const cur = get().repeat;
-      const repeat: RepeatMode = cur === 'off' ? 'one' : cur === 'one' ? 'all' : 'off';
+      get().setRepeat(cur === 'off' ? 'one' : cur === 'one' ? 'all' : 'off');
+    },
+
+    setRepeat(repeat) {
       set({ repeat });
       armNext();
       void kv.set(REPEAT_KEY, repeat);

@@ -1,11 +1,12 @@
 // Collections: a producer's beat pack, an artist's playlist. Create, add to, rename, share, delete.
 import { type Collection, STATUS_COLORS, type Track, TRACK_STATUSES, type TrackStatus } from '@shared/types';
 import { router } from 'expo-router';
-import { Check, Circle, Link2, ListPlus, Pencil, Plus, Search, Trash2 } from 'lucide-react-native';
+import { ArrowDownToLine, ArrowUpToLine, Check, Circle, GripVertical, Hash, Link2, ListPlus, Pencil, Plus, Search, Trash2 } from 'lucide-react-native';
 import { useMemo, useState } from 'react';
 import { Platform, ScrollView, View } from 'react-native';
 
 import { api, ApiError } from '@/lib/api';
+import { moveTo } from '@/lib/libraryView';
 import { trackById, useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
 import { type SheetAction, ui, useUi } from '@/stores/ui';
@@ -72,14 +73,55 @@ export async function addToCollection(c: Collection, trackIds: string[]) {
 export const removeFromCollection = (c: Collection, trackId: string) => save(c, { trackIds: c.trackIds.filter((id) => id !== trackId) });
 export const removeTracksFromCollection = (c: Collection, trackIds: string[]) => save(c, { trackIds: c.trackIds.filter((id) => !trackIds.includes(id)) });
 
-export const moveInCollection = (c: Collection, trackId: string, dir: -1 | 1) => {
-  const ids = [...c.trackIds];
-  const i = ids.indexOf(trackId);
-  const j = i + dir;
-  if (i < 0 || j < 0 || j >= ids.length) return;
-  [ids[i], ids[j]] = [ids[j]!, ids[i]!];
-  return save(c, { trackIds: ids });
-};
+let ordering: Promise<unknown> = Promise.resolve();
+let orders = 0;
+/**
+ * New order for the songs shown. Every move shows at once; they're sent one after another, and only the
+ * last answer counts, so moving several songs quickly can't end in an older order.
+ */
+export function orderCollection(id: string, shown: string[]) {
+  const c = collectionById(id);
+  if (!c) return;
+  // Songs this device doesn't know (yet) keep their place at the end.
+  const trackIds = [...shown.filter((x) => c.trackIds.includes(x)), ...c.trackIds.filter((x) => !shown.includes(x))];
+  if (trackIds.join() === c.trackIds.join()) return;
+  useLibrary.getState().upsertCollection({ ...c, trackIds });
+  const mine = ++orders;
+  ordering = ordering.then(async () => {
+    if (mine !== orders) return;
+    try {
+      const saved = await api.updateCollection(id, { trackIds });
+      if (mine === orders) useLibrary.getState().upsertCollection(saved);
+    } catch (e) {
+      if (mine === orders) void useLibrary.getState().refresh();
+      report(e);
+    }
+  });
+}
+
+/** Put a song at any spot. `shown`: the songs as listed. `drag`: the phone's page for dragging them. */
+export function openMoveInCollection(c: Collection, t: Track, shown: string[], drag?: () => void) {
+  const at = shown.indexOf(t.id);
+  const last = shown.length - 1;
+  const go = (index: number) => orderCollection(c.id, moveTo(shown, t.id, index));
+  const choose = async () => {
+    const answer = await ui.prompt({ title: 'Move to number', placeholder: `1 to ${shown.length}`, confirmLabel: 'Move', numeric: true });
+    if (!answer) return;
+    const n = Number(answer);
+    if (!Number.isInteger(n) || n < 1) return ui.toast(`Type a number from 1 to ${shown.length}.`);
+    go(n - 1);
+  };
+  ui.actions({
+    title: `Move “${t.title}”`,
+    subtitle: `Now ${at + 1} of ${shown.length}`,
+    actions: [
+      ...(at > 0 ? [{ label: 'To the top', icon: <ArrowUpToLine {...ic} />, onPress: () => go(0) }] : []),
+      ...(at < last ? [{ label: 'To the bottom', icon: <ArrowDownToLine {...ic} />, onPress: () => go(last) }] : []),
+      { label: 'To a number…', icon: <Hash {...ic} />, onPress: () => void choose() },
+      ...(drag ? [{ label: 'Drag songs into order', icon: <GripVertical {...ic} />, separatorBefore: true, onPress: drag }] : []),
+    ],
+  });
+}
 
 /** "Add to collection…" for one or more tracks. */
 export function openAddToCollection(trackIds: string[]) {

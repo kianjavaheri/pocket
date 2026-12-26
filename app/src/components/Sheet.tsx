@@ -1,10 +1,11 @@
-import { Check } from "lucide-react-native";
+import { Check, ChevronRight } from "lucide-react-native";
 import { type ReactNode, useEffect, useState } from "react";
 import {
   Keyboard,
   Modal,
   Pressable,
   StyleSheet,
+  Switch,
   useWindowDimensions,
   View,
 } from "react-native";
@@ -24,7 +25,7 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { scheduleOnRN } from "react-native-worklets";
 
-import { type Dialog, setPresented, ui, useDialogHost, useUi } from "@/stores/ui";
+import { type Dialog, type PromptToggle, type SheetAction, setPresented, ui, useDialogHost, useUi } from "@/stores/ui";
 import { colors, fonts, MAX_WIDTH } from "@/theme";
 import { Button, Field, Text, Touchable } from "./primitives";
 import { SheetScroll } from "./SheetScroll";
@@ -32,8 +33,9 @@ import { SheetScroll } from "./SheetScroll";
 const OPEN = { duration: 320, easing: Easing.out(Easing.cubic) };
 const CLOSE = { duration: 220, easing: Easing.in(Easing.cubic) };
 
-/** Height of a row in an action menu. */
+/** Height of a row in an action menu, and of the buttons above the rows. */
 const ACTION_H = 46;
+const QUICK_H = 78;
 
 let nextKey = 0;
 const keys = new WeakMap<Dialog, number>();
@@ -190,7 +192,9 @@ function BottomSheet({
   // Lists that scroll and text you're editing get the drag on the header only.
   const long =
     dialog.kind === "actions" &&
-    dialog.actions.length * ACTION_H > screenH - insets.top - padBottom - 160;
+    dialog.actions.filter((a) => !a.quick).length * ACTION_H +
+      (dialog.actions.some((a) => a.quick) ? QUICK_H : 0) >
+      screenH - insets.top - padBottom - 160;
   const scrolls =
     dialog.kind === "custom" || dialog.kind === "prompt" || long;
   const header = (
@@ -283,34 +287,12 @@ function SheetContent({
 }): ReactNode {
   switch (dialog.kind) {
     case "actions":
-      return dialog.actions.map((a) => (
-        <View key={a.label}>
-          {a.separatorBefore ? <View style={styles.sep} /> : null}
-          <Touchable
-            haptics
-            onPress={() => {
-              ui.dismiss();
-              a.onPress();
-            }}
-            style={styles.action}
-          >
-            {a.icon}
-            <Text
-              style={{
-                flex: 1,
-                fontFamily: fonts.regular,
-                fontSize: 16,
-                color: a.destructive ? colors.danger : colors.text,
-              }}
-            >
-              {a.label}
-            </Text>
-            {a.selected ? (
-              <Check size={20} color={colors.text} strokeWidth={2} />
-            ) : null}
-          </Touchable>
-        </View>
-      ));
+      return (
+        <>
+          <QuickActions actions={dialog.actions.filter((a) => a.quick)} />
+          <ActionRows actions={dialog.actions.filter((a) => !a.quick)} />
+        </>
+      );
     case "custom":
       return dialog.render();
     case "prompt":
@@ -349,6 +331,54 @@ function SheetContent({
   }
 }
 
+const run = (a: SheetAction) => {
+  ui.dismiss();
+  a.onPress();
+};
+
+/** What you reach for most, as buttons side by side: a shorter menu, and always in the same spot. */
+function QuickActions({ actions }: { actions: SheetAction[] }) {
+  if (!actions.length) return null;
+  return (
+    <View style={styles.quickRow}>
+      {actions.map((a) => (
+        <Touchable key={a.label} haptics onPress={() => run(a)} accessibilityLabel={a.label} style={styles.quick}>
+          {a.icon}
+          <Text numberOfLines={1} style={styles.quickText}>
+            {a.quick}
+          </Text>
+        </Touchable>
+      ))}
+    </View>
+  );
+}
+
+function ActionRows({ actions }: { actions: SheetAction[] }) {
+  return actions.map((a, i) => (
+    <View key={a.label}>
+      {a.separatorBefore && i > 0 ? <View style={styles.sep} /> : null}
+      <Touchable haptics onPress={() => run(a)} style={styles.action}>
+        {a.icon}
+        <Text
+          style={{
+            flex: 1,
+            fontFamily: fonts.regular,
+            fontSize: 16,
+            color: a.destructive ? colors.danger : colors.text,
+          }}
+        >
+          {a.label}
+        </Text>
+        {a.selected ? (
+          <Check size={20} color={colors.text} strokeWidth={2} />
+        ) : a.opens ? (
+          <ChevronRight size={18} color={colors.textFaint} strokeWidth={2} />
+        ) : null}
+      </Touchable>
+    </View>
+  ));
+}
+
 function PromptBody({
   dialog,
   onCancel,
@@ -376,6 +406,7 @@ function PromptBody({
         placeholder={dialog.placeholder}
         onSubmitEditing={dialog.multiline ? undefined : submit}
         returnKeyType="done"
+        keyboardType={dialog.numeric ? "number-pad" : undefined}
         multiline={dialog.multiline}
         style={
           dialog.multiline
@@ -385,6 +416,7 @@ function PromptBody({
         // One line gets replaced; long text gets added to, so the first key mustn't wipe it.
         selectTextOnFocus={!dialog.multiline}
       />
+      {dialog.toggle ? <PromptSwitch toggle={dialog.toggle} /> : null}
       <View style={{ flexDirection: "row", gap: 10 }}>
         <View style={{ flex: 1 }}>
           <Button title="Cancel" variant="secondary" onPress={onCancel} />
@@ -397,6 +429,23 @@ function PromptBody({
           />
         </View>
       </View>
+    </View>
+  );
+}
+
+function PromptSwitch({ toggle }: { toggle: PromptToggle }) {
+  const [on, setOn] = useState(toggle.on);
+  return (
+    <View style={styles.promptSwitch}>
+      <Text variant="label">{toggle.label}</Text>
+      <Switch
+        value={on}
+        onValueChange={(next) => {
+          setOn(next);
+          toggle.onChange(next);
+        }}
+        accessibilityLabel={toggle.label}
+      />
     </View>
   );
 }
@@ -443,6 +492,7 @@ function ToastView({ inSheet }: { inSheet?: boolean }) {
 }
 
 const styles = StyleSheet.create({
+  promptSwitch: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 2 },
   backdrop: { ...StyleSheet.absoluteFill, backgroundColor: "rgba(0,0,0,0.6)" },
   wrap: {
     ...StyleSheet.absoluteFill,
@@ -466,6 +516,19 @@ const styles = StyleSheet.create({
     backgroundColor: colors.border,
     marginBottom: 14,
   },
+  quickRow: { flexDirection: "row", gap: 8, marginTop: 4, marginBottom: 10 },
+  quick: {
+    flex: 1,
+    height: QUICK_H - 14,
+    borderRadius: 16,
+    borderCurve: "continuous",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingHorizontal: 4,
+    backgroundColor: colors.surfaceHigh,
+  },
+  quickText: { fontFamily: fonts.medium, fontSize: 12, color: colors.text },
   action: {
     flexDirection: "row",
     alignItems: "center",

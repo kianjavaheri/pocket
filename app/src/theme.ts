@@ -15,6 +15,9 @@ const desktop: Partial<Record<keyof typeof base, string>> = {
 };
 export const colors: Record<keyof typeof base, string> = Platform.OS === 'web' ? { ...base, ...desktop } : base;
 
+/** Behind the song that's playing, in a list. */
+export const playingBg = `${base.on}17`;
+
 export const fonts = {
   regular: 'InterTight_400Regular',
   medium: 'InterTight_500Medium',

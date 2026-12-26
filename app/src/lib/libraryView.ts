@@ -1,14 +1,37 @@
-import type { Track, TrackStatus } from '@shared/types';
+import { KEY_ROOTS, parseKey, type Track, type TrackStatus } from '@shared/types';
 import { useMemo } from 'react';
+import { create } from 'zustand';
 
 import { isLocalId } from '@/lib/localLibrary';
+import { kv } from '@/lib/storage';
 import { useDownloads } from '@/stores/downloads';
-import { useLibrary } from '@/stores/library';
+import { byAdded, useLibrary } from '@/stores/library';
 
-export type Sort = 'recent' | 'oldest' | 'name' | 'longest';
+export type Sort = 'recent' | 'updated' | 'oldest' | 'name' | 'longest';
 export type Filter = 'all' | 'offline' | 'cloud';
-export const SORT_LABEL: Record<Sort, string> = { recent: 'Recent', oldest: 'Oldest', name: 'Name', longest: 'Longest' };
+export const SORT_LABEL: Record<Sort, string> = { recent: 'Newest first', updated: 'Latest version', oldest: 'Oldest first', name: 'Name', longest: 'Longest' };
 export const FILTER_LABEL: Record<Filter, string> = { all: 'All', offline: 'Downloaded', cloud: 'Cloud only' };
+
+const SORT_KEY = 'pocket.sort';
+/** How the library is sorted, remembered on this device. */
+export const useSort = create<{ sort: Sort; set: (s: Sort) => void }>((set) => ({
+  sort: 'recent',
+  set: (sort) => {
+    set({ sort });
+    void kv.set(SORT_KEY, sort);
+  },
+}));
+void kv.get<Sort>(SORT_KEY).then((sort) => {
+  if (sort && sort in SORT_LABEL) useSort.setState({ sort });
+});
+
+/** `ids` with `id` taken out and put back at `index` (0 = first). */
+export function moveTo(ids: string[], id: string, index: number): string[] {
+  const rest = ids.filter((x) => x !== id);
+  if (rest.length === ids.length) return ids;
+  rest.splice(Math.max(0, Math.min(rest.length, index)), 0, id);
+  return rest;
+}
 
 /** Inclusive whole-BPM range; min === max for an exact tempo. */
 export interface BpmRange {
@@ -21,6 +44,26 @@ export const matchesBpm = (t: Track, r: BpmRange) => {
   return bpm != null && Math.round(bpm) >= r.min && Math.round(bpm) <= r.max;
 };
 
+export type KeyMode = 'major' | 'minor';
+
+/** A note (0 = C … 11 = B), a mode, or both; null leaves that part open. */
+export interface KeyFilter {
+  root: number | null;
+  mode: KeyMode | null;
+}
+
+/** "F# minor" → { root: 6, mode: 'minor' }. */
+export function keyParts(key: string | null | undefined): { root: number; mode: KeyMode } | null {
+  const [root = '', mode] = (key && parseKey(key))?.split(' ') ?? [];
+  const i = KEY_ROOTS.indexOf(root);
+  return i < 0 ? null : { root: i, mode: mode as KeyMode };
+}
+
+export const matchesKey = (t: Track, f: KeyFilter) => {
+  const k = keyParts(t.currentVersion?.key);
+  return !!k && (f.root === null || k.root === f.root) && (f.mode === null || k.mode === f.mode);
+};
+
 export interface ListOptions {
   query?: string;
   tagFilter?: string | null;
@@ -28,8 +71,7 @@ export interface ListOptions {
   /** "manual" keeps the order given (collections, recently played). */
   sort: Sort | 'manual';
   bpm?: BpmRange | null;
-  /** Stored form, e.g. "F# minor". */
-  musicalKey?: string | null;
+  musicalKey?: KeyFilter | null;
   status?: TrackStatus | null;
 }
 
@@ -41,7 +83,7 @@ export function filterTracks(tracks: Track[], o: ListOptions, files: Record<stri
     if (o.status && t.status !== o.status) return false;
     if (q && !t.title.toLowerCase().includes(q)) return false;
     if (o.bpm && !matchesBpm(t, o.bpm)) return false;
-    if (o.musicalKey && t.currentVersion?.key !== o.musicalKey) return false;
+    if (o.musicalKey && !matchesKey(t, o.musicalKey)) return false;
     if (o.filter && o.filter !== 'all') {
       const isLocal = isLocalId(t.id) || !!(t.currentVersion && files[t.currentVersion.id]);
       if (o.filter === 'offline' ? !isLocal : isLocal) return false;
@@ -52,13 +94,15 @@ export function filterTracks(tracks: Track[], o: ListOptions, files: Record<stri
   return list.sort((a, b) => {
     switch (o.sort) {
       case 'oldest':
-        return a.createdAt - b.createdAt;
+        return byAdded(b, a);
       case 'name':
         return a.title.localeCompare(b.title, undefined, { sensitivity: 'base', numeric: true });
       case 'longest':
         return (b.currentVersion?.durationMs ?? 0) - (a.currentVersion?.durationMs ?? 0);
+      case 'updated':
+        return (b.currentVersion?.createdAt ?? 0) - (a.currentVersion?.createdAt ?? 0) || byAdded(a, b);
       default:
-        return b.updatedAt - a.updatedAt;
+        return byAdded(a, b);
     }
   });
 }

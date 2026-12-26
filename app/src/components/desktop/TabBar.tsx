@@ -11,7 +11,7 @@ import { findTrack, useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
 import { type SheetAction, ui, useUi } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
-import { dom, dragRegion, leaveField } from './dom';
+import { dom, dragRegion, leaveField, noSelect } from './dom';
 import {
   activateTab,
   addTabsToGroup,
@@ -52,8 +52,10 @@ export const TRAFFIC_LIGHTS_WIDTH = 72;
 const SLIDE_EASE = 'cubic-bezier(0.2, 0.8, 0.2, 1)';
 const GROUP_SLIDE_MS = 220;
 const TAB_SLIDE_MS = 200;
-const noSelect = { userSelect: 'none', WebkitUserSelect: 'none' } as object;
 const ic = { size: 20, color: colors.text, strokeWidth: 1.6 };
+/** Room on each side of the line between two tabs. */
+const GAP = 4;
+const DIVIDER = '#34343A';
 const groupLabel = (g: TabGroup) => g.name || 'Unnamed group';
 const stripKey = (item: StripItem) => `${item.kind}:${item.id}`;
 
@@ -144,13 +146,17 @@ export function TabBar({ sidebarOpen }: { sidebarOpen: boolean }) {
         </View>
         <View {...dom({ dataSet: { tabStrip: '' } })} style={{ flexShrink: 1, flexDirection: 'row', alignItems: 'center' }}>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, flexShrink: 1 }} contentContainerStyle={styles.strip}>
-            {renderedStrip.map((entry) => {
+            {renderedStrip.map((entry, i) => {
               if (entry.kind === 'tab') {
+                const prev = renderedStrip[i - 1];
+                // A closed group ends in its coloured chip, which needs no line after it.
+                const line = prev?.kind === 'tab' || (!!prev?.tabs.length && !prev.group.collapsed);
                 const dropBefore = !entry.exiting && drag.over?.kind === 'strip' && drag.over.before?.kind === 'tab' && drag.over.before.id === entry.tab.id;
                 return (
-                  <AnimatedTab key={entry.tab.id} tabId={entry.tab.id} exiting={entry.exiting} gap={6}>
+                  <AnimatedTab key={entry.tab.id} tabId={entry.tab.id} exiting={entry.exiting} gap={GAP}>
                     <Tab
                       tab={entry.tab}
+                      divider={prev ? (line ? 'line' : 'space') : null}
                       active={!entry.exiting && onTabRoute && entry.tab.id === active}
                       closable={closable && !entry.exiting}
                       drag={drag}
@@ -179,9 +185,10 @@ export function TabBar({ sidebarOpen }: { sidebarOpen: boolean }) {
                           !exiting && drag.over?.kind === 'group-add' && drag.over.groupId === group.id && drag.over.beforeTabId === t.id;
                         const dropAfterTab = isLastLive && dropAtGroupEnd;
                         return (
-                          <AnimatedTab key={t.id} tabId={t.id} exiting={exiting} gap={5}>
+                          <AnimatedTab key={t.id} tabId={t.id} exiting={exiting} gap={GAP}>
                             <Tab
                               tab={t}
+                              divider={idx ? 'line' : null}
                               active={!exiting && onTabRoute && t.id === active}
                               closable={closable && !exiting}
                               drag={drag}
@@ -711,6 +718,7 @@ function GroupNameField({ group }: { group: TabGroup }) {
 
 function Tab({
   tab,
+  divider,
   active,
   closable,
   drag,
@@ -718,6 +726,8 @@ function Tab({
   dropAfter,
 }: {
   tab: WorkspaceTab;
+  /** The thin line between this tab and the one before it, or just the room for it. */
+  divider: 'line' | 'space' | null;
   active: boolean;
   closable: boolean;
   drag: TabDrag;
@@ -733,6 +743,7 @@ function Tab({
 
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+      {divider ? <View style={[styles.divider, divider === 'line' && !dropBefore && { backgroundColor: DIVIDER }]} /> : null}
       {dropBefore ? <View style={[styles.insertBar, { backgroundColor: dropBefore }]} /> : null}
       <View
         {...dom({
@@ -761,6 +772,7 @@ function Tab({
         style={[
           styles.tab,
           noSelect,
+          !closable && { paddingRight: 10 },
           active ? styles.tabActive : picked ? styles.tabPicked : hover ? { backgroundColor: colors.hover } : null,
           isDragging && { opacity: 0.35 },
         ]}>
@@ -768,15 +780,13 @@ function Tab({
         <Text numberOfLines={1} style={[styles.label, noSelect, { color: active || picked ? colors.text : colors.textDim }]}>
           {title}
         </Text>
-        {/* Fixed slots: showing the close button must not change the tab's width (or hovering flickers). */}
+        {/* On every tab, only fainter: hidden, it would leave a gap before the line that follows. */}
         {playing ? <View style={styles.dot} /> : null}
-        <View style={{ width: 18 }}>
-          {closable && (hover || active) ? (
-            <IconButton label={`Close ${title}`} size={18} onPress={() => closeTab(tab.id)}>
-              <X size={11} color={colors.textDim} strokeWidth={2.2} />
-            </IconButton>
-          ) : null}
-        </View>
+        {closable ? (
+          <IconButton label={`Close ${title}`} size={18} onPress={() => closeTab(tab.id)}>
+            <X size={11} color={hover || active ? colors.textDim : colors.textFaint} strokeWidth={2.2} />
+          </IconButton>
+        ) : null}
       </View>
       {dropAfter ? <View style={[styles.insertBar, { backgroundColor: dropAfter, marginLeft: 2, marginRight: 0 }]} /> : null}
     </View>
@@ -1018,7 +1028,7 @@ const styles = StyleSheet.create({
   navArrows: { flexDirection: 'row', alignItems: 'center', gap: 0 },
   // Vertical room so a group's underline (below its tabs) isn't clipped by the scroller;
   // small right padding gives a drop spot after the last item while outside the strip cancels.
-  strip: { gap: 6, alignItems: 'center', paddingVertical: 5, paddingRight: 10 },
+  strip: { gap: GAP, alignItems: 'center', paddingVertical: 5, paddingRight: 10 },
   tabAnimOuter: {
     overflow: 'hidden',
     flexDirection: 'row',
@@ -1026,7 +1036,7 @@ const styles = StyleSheet.create({
   },
   tab: {
     height: 30,
-    minWidth: 96,
+    minWidth: 64,
     maxWidth: 220,
     flexDirection: 'row',
     alignItems: 'center',
@@ -1040,8 +1050,10 @@ const styles = StyleSheet.create({
   },
   tabActive: { backgroundColor: colors.surface, borderColor: '#2A2A2F' },
   tabPicked: { backgroundColor: colors.surfaceHigh, borderColor: '#3A3A40' },
-  label: { flexShrink: 1, fontFamily: fonts.medium, fontSize: 12.5 },
+  // Takes the spare room, so the close button always sits at the tab's right edge.
+  label: { flexGrow: 1, flexShrink: 1, fontFamily: fonts.medium, fontSize: 12.5 },
   dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#9FD8A4' },
+  divider: { width: 1, height: 16, marginRight: GAP },
   insertBar: {
     width: 2,
     height: 22,
@@ -1060,7 +1072,7 @@ const styles = StyleSheet.create({
   groupTabsInner: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    gap: GAP,
     paddingLeft: 5,
     flexShrink: 0,
   },

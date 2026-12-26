@@ -41,8 +41,11 @@ $installer = Get-ChildItem 'src-tauri\target\release\bundle\nsis\*-setup.exe' |
   Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not $installer) { throw "No installer found in src-tauri\target\release\bundle\nsis" }
 Write-Host "> Installing $($installer.Name)" -ForegroundColor Cyan
-Get-Process Pocket -ErrorAction SilentlyContinue | Stop-Process
+Get-Process Pocket, Orbit, pocket-desktop -ErrorAction SilentlyContinue | Stop-Process
 Start-Process $installer.FullName -ArgumentList '/S' -Wait
+# The app was called Orbit for a while: take that copy off. Settings and songs are shared and stay.
+$old = "$env:LOCALAPPDATA\Orbit\uninstall.exe"
+if (Test-Path $old) { Start-Process $old -ArgumentList '/S' -Wait }
 $exe = "$env:LOCALAPPDATA\Pocket\Pocket.exe"
 if (Test-Path $exe) { Start-Process $exe }
 Write-Host "Done." -ForegroundColor Green

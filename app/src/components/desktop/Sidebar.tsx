@@ -281,7 +281,7 @@ function Hint({ label, sub, onPress }: { label: string; sub?: string; onPress: (
 function SidebarFooter({ onNavigate }: { onNavigate?: () => void }) {
   const user = useAuth((s) => s.user);
   const watcher = useWatcher();
-  const onProfile = useUi((s) => s.path === '/profile');
+  const inSettings = useUi((s) => !!s.settings);
   const folderName = watcher.folder?.split(/[\\/]/).filter(Boolean).pop();
   const go = (fn: () => void) => () => {
     fn();
@@ -294,15 +294,15 @@ function SidebarFooter({ onNavigate }: { onNavigate?: () => void }) {
           icon={<FolderSync size={14} color={watcher.active ? '#9FD8A4' : colors.textFaint} strokeWidth={1.8} />}
           label={folderName ? `Watching ${folderName}` : 'Watch export folder…'}
           dim={!folderName}
-          onPress={go(() => (folderName ? router.push('/profile') : void chooseWatchFolder()))}
+          onPress={go(() => (folderName ? useUi.setState({ settings: 'export' }) : void chooseWatchFolder()))}
         />
       ) : null}
       <FooterRow
         icon={<Avatar name={user?.displayName ?? ''} size={20} />}
         label={user?.displayName ?? ''}
         right={<Settings size={13} color={colors.textFaint} strokeWidth={1.8} />}
-        active={onProfile}
-        onPress={go(() => router.push('/profile'))}
+        active={inSettings}
+        onPress={go(() => useUi.setState({ settings: 'general' }))}
       />
     </View>
   );

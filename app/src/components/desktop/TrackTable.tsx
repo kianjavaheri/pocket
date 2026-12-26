@@ -1,7 +1,7 @@
 // The desktop main-area song list: Library, a status, a tag, a collection, recently played.
-import { shortKey, type Track } from '@shared/types';
+import { type Track } from '@shared/types';
 import { router } from 'expo-router';
-import { ArrowUpDown, Check, CircleCheck, Layers, ListPlus, MoreHorizontal, Play, Search, SquareArrowOutUpRight, SquarePlus, Tag, Trash2, Volume2, X } from 'lucide-react-native';
+import { ArrowUpDown, Check, ChevronDown, CircleCheck, Layers, ListPlus, MoreHorizontal, Play, Search, SquareArrowOutUpRight, SquarePlus, Tag, Trash2, Volume2, X } from 'lucide-react-native';
 import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, type TextInput, View } from 'react-native';
 import Animated from 'react-native-reanimated';
@@ -15,24 +15,24 @@ import { DownloadBadge } from '@/components/DownloadControl';
 import { Field, IconButton, Text } from '@/components/primitives';
 import { ShuffleButton } from '@/components/ShuffleButton';
 import { stemCountLabel } from '@/components/stems';
-import { bpmLabel, openBpmFilter, openKeyFilter } from '@/components/tempoKeyFilter';
+import { bpmLabel, keyLabel, openBpmFilter, openKeyFilter } from '@/components/tempoKeyFilter';
 import { statusInk, statusLabel, tempoKeyText } from '@/components/trackBits';
 import { modKey } from '@/lib/desktop';
-import { type BpmRange, filterTracks, type Sort, SORT_LABEL } from '@/lib/libraryView';
+import { type BpmRange, filterTracks, type KeyFilter, moveTo, type Sort, SORT_LABEL, useSort } from '@/lib/libraryView';
 import { useDownloads } from '@/stores/downloads';
 import { useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
 import { type SheetAction, ui, useUi } from '@/stores/ui';
-import { colors, fonts, formatDuration } from '@/theme';
+import { colors, fonts, formatDuration, playingBg } from '@/theme';
 import { dom } from './dom';
 import { openTrackInNewTab } from './tabs';
-import { startTrackDrag, wasTrackDrag } from './trackDrag';
+import { startTrackDrag, useTrackDrag, wasTrackDrag } from './trackDrag';
 
 type InputRef = React.ComponentRef<typeof TextInput>;
 type ListSort = Sort | 'manual';
 
-/** Sort for the library-style lists, remembered across pages; ⌘F asks the visible list to focus search. */
-const useTableUi = create<{ sort: Sort; focusNonce: number }>(() => ({ sort: 'recent', focusNonce: 0 }));
+/** ⌘F asks the visible list to focus search. */
+const useTableUi = create<{ focusNonce: number }>(() => ({ focusNonce: 0 }));
 /** When search was last asked for and no list has answered yet. */
 let searchAsked = 0;
 export const focusListSearch = () => {
@@ -52,6 +52,8 @@ export interface TrackTableProps {
   tracks: Track[];
   /** Keep the given order by default (collections, recently played). */
   manual?: boolean;
+  /** Rows can be dragged into another order (while the list shows its own order, unfiltered). */
+  onOrder?: (ids: string[]) => void;
   /** Extra items at the top of a row's menu. */
   rowActions?: (t: Track, index: number) => SheetAction[];
   /** Buttons at the right of the title (e.g. a collection's Add songs). */
@@ -71,14 +73,14 @@ export interface BulkAction {
   danger?: boolean;
 }
 
-export function TrackTable({ title, icon, subtitle, tracks, manual, rowActions, actions, empty, footer, banner, bulkActions }: TrackTableProps) {
-  const globalSort = useTableUi((s) => s.sort);
+export function TrackTable({ title, icon, subtitle, tracks, manual, onOrder, rowActions, actions, empty, footer, banner, bulkActions }: TrackTableProps) {
+  const globalSort = useSort((s) => s.sort);
   const [manualSort, setManualSort] = useState<ListSort>('manual');
   const sort: ListSort = manual ? manualSort : globalSort;
-  const setSort = (s: ListSort) => (manual ? setManualSort(s) : s !== 'manual' && useTableUi.setState({ sort: s }));
+  const setSort = (s: ListSort) => (manual ? setManualSort(s) : s !== 'manual' && useSort.getState().set(s));
   const [query, setQuery] = useState('');
   const [bpm, setBpm] = useState<BpmRange | null>(null);
-  const [musicalKey, setMusicalKey] = useState<string | null>(null);
+  const [musicalKey, setMusicalKey] = useState<KeyFilter | null>(null);
   const [width, setWidth] = useState(900);
   const files = useDownloads((s) => s.files);
   const loaded = useLibrary((s) => s.loaded);
@@ -128,6 +130,13 @@ export function TrackTable({ title, icon, subtitle, tracks, manual, rowActions, 
   // With shuffle on, this starts on a random song (and Next keeps picking at random).
   const playAll = () => {
     if (visible.length) void usePlayer.getState().playTracks(visible.map((t) => t.id));
+  };
+
+  /** A row was dropped into the gap above row `gap`. */
+  const dropAt = (id: string, gap: number) => {
+    const ids = visible.map((t) => t.id);
+    // Taking it out first closes the gap it left above.
+    onOrder?.(moveTo(ids, id, gap > ids.indexOf(id) ? gap - 1 : gap));
   };
 
   // Only songs still in this list count (one may have been deleted or filtered away).
@@ -284,8 +293,8 @@ export function TrackTable({ title, icon, subtitle, tracks, manual, rowActions, 
             </View>
             {hasTempoKey || bpm || musicalKey ? (
               <>
-                <ToolPill label={bpm ? bpmLabel(bpm) : 'BPM'} active={!!bpm} onPress={() => openBpmFilter(bpm, setBpm)} />
-                <ToolPill label={musicalKey ? shortKey(musicalKey) : 'Key'} active={!!musicalKey} onPress={() => openKeyFilter(musicalKey, setMusicalKey)} />
+                <ToolPill menu label={bpm ? bpmLabel(bpm) : 'BPM'} active={!!bpm} onPress={() => openBpmFilter(bpm, setBpm)} />
+                <ToolPill menu label={musicalKey ? keyLabel(musicalKey) : 'Key'} active={!!musicalKey} onPress={() => openKeyFilter(musicalKey, setMusicalKey)} />
               </>
             ) : null}
             <View style={[{ flexGrow: searching ? 0 : 1, flexBasis: 0 }, grow]} />
@@ -338,6 +347,8 @@ export function TrackTable({ title, icon, subtitle, tracks, manual, rowActions, 
             titleRoom={titleRoom}
             tight={nameWidth < 300}
             extra={rowActions?.(item, index)}
+            last={index === visible.length - 1}
+            onGap={onOrder && sort === 'manual' && !filtered && !selecting ? dropAt : undefined}
             selected={selecting ? pickedIds.includes(item.id) : selected === item.id}
             selecting={selecting}
             onSelect={selecting ? toggle : setSelected}
@@ -373,6 +384,8 @@ const Row = memo(function Row({
   titleRoom,
   tight,
   extra,
+  last,
+  onGap,
   selected,
   selecting,
   onSelect,
@@ -389,6 +402,9 @@ const Row = memo(function Row({
   /** Little space for the name: smaller marks beside it. */
   tight: boolean;
   extra?: SheetAction[];
+  last: boolean;
+  /** Set when rows can be dragged into another order. */
+  onGap?: (id: string, gap: number) => void;
   selected: boolean;
   selecting: boolean;
   onSelect: (id: string, range: boolean) => void;
@@ -437,7 +453,7 @@ const Row = memo(function Row({
       }
     },
     onPointerDown: (e: PointerEvent) => {
-      if (!selecting) startTrackDrag(e, track);
+      if (!selecting) startTrackDrag(e, track, onGap && ((gap) => onGap(track.id, gap)));
     },
     onAuxClick: (e: MouseEvent) => e.button === 1 && openTrackInNewTab(track.id),
     onContextMenu: (e: MouseEvent) => {
@@ -451,30 +467,36 @@ const Row = memo(function Row({
     role: 'row',
     'aria-label': track.title,
     'aria-selected': selecting ? selected : undefined,
+    dataSet: onGap ? { orderRow: index } : undefined,
   });
+  /** Where a dragged row would land: a line above this row, or below the last one. */
+  const line = useTrackDrag((s) => (!onGap || s.gap == null ? null : s.gap === index ? 'above' : last && s.gap === index + 1 ? 'below' : null));
 
   return (
-    <View {...events} style={[styles.row, selected ? { backgroundColor: selecting ? '#242428' : colors.surfaceHigh } : hover ? { backgroundColor: colors.hover } : null]}>
+    <View {...events} style={[styles.row, selected ? { backgroundColor: selecting ? '#242428' : colors.surfaceHigh } : isCurrent ? { backgroundColor: playingBg } : hover ? { backgroundColor: colors.hover } : null]}>
+      {line ? <View pointerEvents="none" style={[styles.dropLine, line === 'above' ? { top: -1 } : { bottom: -1 }]} /> : null}
       <View style={{ width: 28, alignItems: 'flex-end' }}>
         {selecting ? (
-          <View style={[styles.tick, selected ? styles.tickOn : hover && { borderColor: colors.textDim }]}>
-            {selected ? <Check size={11} color={colors.accentText} strokeWidth={3} /> : null}
-          </View>
+          <Animated.View style={tickIn}>
+            <View style={[styles.tick, selected ? styles.tickOn : hover && { borderColor: colors.textDim }]}>
+              {selected ? <Check size={11} color={colors.accentText} strokeWidth={3} /> : null}
+            </View>
+          </Animated.View>
         ) : hover ? (
           <IconButton label={`Play ${track.title}`} size={22} onPress={play}>
             <Play size={12} color={colors.text} fill={colors.text} strokeWidth={0} />
           </IconButton>
         ) : playing ? (
-          <Volume2 size={13} color={colors.accent} strokeWidth={2} style={{ marginRight: 4 }} />
+          <Volume2 size={13} color={colors.on} strokeWidth={2} style={{ marginRight: 4 }} />
         ) : (
-          <Text style={[styles.num, isCurrent && { color: colors.accent }]}>{index + 1}</Text>
+          <Text style={[styles.num, isCurrent && { color: colors.on }]}>{index + 1}</Text>
         )}
       </View>
       <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 10, paddingLeft: 10, paddingRight: 12 }}>
         <Cover title={track.title} url={track.coverUrl} size={32} radius={5} />
         <View style={{ flex: 1, minWidth: 0 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <Text numberOfLines={1} style={{ flexShrink: 1, fontFamily: fonts.medium, fontSize: 13, color: isCurrent ? colors.accent : colors.text }}>
+            <Text numberOfLines={1} style={{ flexShrink: 1, fontFamily: fonts.medium, fontSize: 13, color: isCurrent ? colors.on : colors.text }}>
               {track.title}
             </Text>
             <DownloadBadge track={track} size={12} />
@@ -628,14 +650,16 @@ function BulkButton({ action, compact, disabled }: { action: BulkAction; compact
   );
 }
 
-function ToolPill({ label, icon, active, onPress }: { label: string; icon?: ReactNode; active?: boolean; onPress: () => void }) {
+/** `menu`: opens a panel under itself (chevron). */
+function ToolPill({ label, icon, active, menu, onPress }: { label: string; icon?: ReactNode; active?: boolean; menu?: boolean; onPress: () => void }) {
   const [hover, setHover] = useState(false);
   return (
     <View
-      {...dom({ onClick: onPress, onMouseEnter: () => setHover(true), onMouseLeave: () => setHover(false), role: 'button' })}
+      {...dom({ onClick: onPress, onMouseEnter: () => setHover(true), onMouseLeave: () => setHover(false), role: 'button', dataSet: menu ? { menuAnchor: 'left' } : undefined })}
       style={[styles.pill, active ? { backgroundColor: colors.text } : hover ? { backgroundColor: colors.surfaceHigh } : null]}>
       {icon}
       <Text style={{ fontFamily: fonts.medium, fontSize: 12, color: active ? colors.accentText : colors.textDim }}>{label}</Text>
+      {menu ? <ChevronDown size={12} color={active ? colors.accentText : colors.textFaint} strokeWidth={2.2} style={{ marginRight: -3 }} /> : null}
     </View>
   );
 }
@@ -664,6 +688,13 @@ const fmtDate = (ms: number) => {
 const enter = {
   animationName: { from: { opacity: 0, transform: [{ translateY: 4 }] }, to: { opacity: 1, transform: [{ translateY: 0 }] } },
   animationDuration: '200ms',
+  animationTimingFunction: 'ease-out',
+} as const;
+
+/** Select mode: the circles slide in from the side. */
+const tickIn = {
+  animationName: { from: { opacity: 0, transform: [{ translateX: -16 }, { scale: 0.5 }] }, to: { opacity: 1, transform: [{ translateX: 0 }, { scale: 1 }] } },
+  animationDuration: '180ms',
   animationTimingFunction: 'ease-out',
 } as const;
 
@@ -708,6 +739,7 @@ const styles = StyleSheet.create({
   } as object,
   colText: { fontFamily: fonts.medium, fontSize: 11, color: colors.textFaint },
   row: { flexDirection: 'row', alignItems: 'center', height: 48, paddingHorizontal: 8, marginHorizontal: -8, borderRadius: 7, cursor: 'default' as 'auto', userSelect: 'none', WebkitUserSelect: 'none' } as object,
+  dropLine: { position: 'absolute', left: 8, right: 8, height: 2, borderRadius: 1, backgroundColor: colors.on },
   num: { fontSize: 12, color: colors.textFaint, fontVariant: ['tabular-nums'], marginRight: 4 },
   cell: { fontSize: 12, color: colors.textDim },
   chip: { flexDirection: 'row', alignItems: 'center', gap: 4, height: 18, paddingHorizontal: 6, borderRadius: 5, backgroundColor: colors.surface },

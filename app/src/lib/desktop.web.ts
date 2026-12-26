@@ -379,6 +379,31 @@ export async function markSaved(path: string) {
   if (owner) markSeen([await statFile(path)]);
 }
 
+// ---------------------------------------------------------------- opening at login, running in the background
+
+/** Both are kept by the desktop shell (desktop/src-tauri/src/lib.rs), which needs them before the page is up. */
+export const useBackground = create(() => ({ openAtLogin: false, keepRunning: false }));
+
+export async function loadBackground(): Promise<void> {
+  if (!isDesktop) return;
+  const { invoke } = await import('@tauri-apps/api/core');
+  useBackground.setState(await invoke<{ openAtLogin: boolean; keepRunning: boolean }>('background_settings'));
+}
+
+export async function setBackground(patch: { openAtLogin?: boolean; keepRunning?: boolean }): Promise<void> {
+  const before = useBackground.getState();
+  useBackground.setState(patch);
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    if (patch.openAtLogin !== undefined) await invoke('set_open_at_login', { on: patch.openAtLogin });
+    if (patch.keepRunning !== undefined) await invoke('set_keep_running', { on: patch.keepRunning });
+  } catch (e) {
+    useBackground.setState(before);
+    ui.toast('Could not change that setting.');
+    console.warn('background setting', e);
+  }
+}
+
 // ---------------------------------------------------------------- zoom (⌘+ / ⌘− / ⌘0)
 
 const ZOOM_KEY = 'pocket.zoom';

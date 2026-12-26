@@ -1,6 +1,7 @@
 import { StemMatcher } from "../../../shared/stems.ts";
 import { stripAudioExt, stripTitleTrailers, tempoKeyFromFilename, titleFromFilename, titleKey } from "../../../shared/types.ts";
-import { deleteObjects } from "./library.ts";
+import { newId } from "../context.ts";
+import { type VersionRow, deleteObjects } from "./library.ts";
 
 type Row = {
 	id: string;
@@ -177,6 +178,46 @@ export async function mergeAsVersion(env: Env, userId: string, trackId: string, 
 	if (!track || !song || track.id === song.id || song.parent_id === track.id) return false;
 	await mergeTracks(DB, env.BUCKET, song, [track], waitUntil);
 	return true;
+}
+
+/**
+ * The way back from `mergeAsVersion`: one version leaves its song and becomes a stem of it, or a song of
+ * its own. Its notes go with it. Returns the new track's id (as a stem it may have been folded into one
+ * of the same name, and then that track is gone), or null when it's the song's only version.
+ */
+export async function splitVersion(
+	env: Env,
+	userId: string,
+	from: Pick<Row, "id" | "parent_id">,
+	v: VersionRow,
+	as: "stem" | "song",
+	waitUntil: (p: Promise<unknown>) => void,
+): Promise<string | null> {
+	const { DB } = env;
+	const next = await DB.prepare("SELECT id FROM track_versions WHERE track_id = ? AND id != ? AND status = 'ready' ORDER BY version_number DESC LIMIT 1")
+		.bind(from.id, v.id)
+		.first<{ id: string }>();
+	if (!next) return null;
+	const id = newId();
+	const title = titleFromFilename(v.filename);
+	await DB.batch([
+		// Locked: the owner just said what this is, so it's never filed or merged by its name again.
+		DB.prepare("INSERT INTO tracks (id, user_id, title, title_key, current_version_id, stem_lock, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)").bind(
+			id,
+			userId,
+			title,
+			titleKey(title),
+			v.id,
+			v.created_at,
+			v.created_at,
+		),
+		DB.prepare("UPDATE track_versions SET track_id = ?, version_number = 1 WHERE id = ?").bind(id, v.id),
+		DB.prepare("UPDATE notes SET track_id = ? WHERE version_id = ?").bind(id, v.id),
+		DB.prepare("UPDATE tracks SET current_version_id = ? WHERE id = ? AND current_version_id = ?").bind(next.id, from.id, v.id),
+	]);
+	// Stems sit directly under a song: one split off a stem goes to that stem's song.
+	if (as === "stem") await fileAsStem(env, userId, id, from.parent_id ?? from.id, waitUntil);
+	return id;
 }
 
 export interface RegroupResult {

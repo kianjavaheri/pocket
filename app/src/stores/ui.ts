@@ -8,12 +8,22 @@ export interface SheetAction {
   selected?: boolean;
   /** Draw a divider above this item (desktop menus). */
   separatorBefore?: boolean;
+  /** iPhone: one of the buttons side by side at the top of the menu, under this short name. */
+  quick?: string;
+  /** Leads to another menu (drawn with an arrow). */
+  opens?: boolean;
   onPress: () => void;
 }
 
 export interface ToastAction {
   label: string;
   onPress: () => void;
+}
+
+export interface PromptToggle {
+  label: string;
+  on: boolean;
+  onChange: (on: boolean) => void;
 }
 
 export type Dialog =
@@ -27,6 +37,10 @@ export type Dialog =
       multiline?: boolean;
       /** Saving with nothing written is allowed (it clears the value) and resolves with ''. */
       allowEmpty?: boolean;
+      /** iPhone: a choice under the text that can be switched on. */
+      toggle?: PromptToggle;
+      /** iPhone: the number keyboard. */
+      numeric?: boolean;
       resolve: (v: string | null) => void;
     }
   | { kind: 'confirm'; title: string; message?: string; confirmLabel?: string; destructive?: boolean; resolve: (v: boolean) => void }
@@ -42,8 +56,12 @@ export type Dialog =
       centered?: boolean;
     };
 
+export type SettingsSection = 'general' | 'playback' | 'export' | 'storage' | 'profile' | 'about';
+
 interface UiState {
   dialog: Dialog | null;
+  /** Desktop: the settings window is open, on this section. Dialogs open on top of it. */
+  settings: SettingsSection | null;
   /** Current route, mirrored from the router so non-component code can read it. */
   path: string;
   /**
@@ -58,6 +76,7 @@ interface UiState {
 
 export const useUi = create<UiState>((set, get) => ({
   dialog: null,
+  settings: null,
   path: '/',
   hosts: [],
   toast: null,
@@ -83,7 +102,7 @@ export const ui = {
   custom(opts: { title?: string; render: () => ReactNode; width?: number; panel?: boolean; centered?: boolean }) {
     useUi.setState({ dialog: { kind: 'custom', ...opts } });
   },
-  prompt(opts: { title: string; placeholder?: string; initial?: string; confirmLabel?: string; multiline?: boolean; allowEmpty?: boolean }) {
+  prompt(opts: { title: string; placeholder?: string; initial?: string; confirmLabel?: string; multiline?: boolean; allowEmpty?: boolean; toggle?: PromptToggle; numeric?: boolean }) {
     return new Promise<string | null>((resolve) => useUi.setState({ dialog: { kind: 'prompt', ...opts, resolve } }));
   },
   confirm(opts: { title: string; message?: string; confirmLabel?: string; destructive?: boolean }) {

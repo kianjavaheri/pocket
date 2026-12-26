@@ -106,5 +106,21 @@ l = await open();
 await wait();
 is('gone after 30 days', [l.trash(), mem.files.size, mem.recs.size], [[], 0, 0]);
 
+// A version filed wrong: out as a stem, back in, and out as its own song.
+const { track: mix } = await l.add(src('mirror.wav'), null);
+await l.add(src('mirror (Master).wav'), null);
+const master = (await l.versions(mix.id))[0];
+await l.addNote({ trackId: mix.id, versionId: master.id, atMs: 1000, body: 'too loud' });
+const { from, made } = await l.split(mix.id, master.id, 'stem');
+is('split: the song keeps the rest', [from.id, from.versionCount, from.currentVersion.id !== master.id], [mix.id, 1, true]);
+is('split: a stem of it, with its note', [made.parentId, made.currentVersion.id, (await l.notes(made.id)).length, (await l.notes(mix.id)).length], [mix.id, master.id, 1, 0]);
+is('split: never the only version', await l.split(mix.id, from.currentVersion.id, 'song').catch((e) => e.code), 'only_version');
+const whole = await l.merge(made.id, mix.id);
+is('stem back as a version', [whole.versionCount, (await l.notes(mix.id)).length, l.tracks().length], [2, 1, 1]);
+const { made: own } = await l.split(mix.id, master.id, 'song');
+is('split: its own song', [own.parentId, l.tracks().length], [null, 2]);
+const dated = (await l.track(mix.id)).updatedAt;
+is('tags leave its dates alone', (await l.update(mix.id, { tagIds: ['x'], title: 'mirror two' })).updatedAt, dated);
+
 console.log(`device-only trash: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

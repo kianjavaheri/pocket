@@ -87,15 +87,15 @@ r = await api("PATCH", `/api/tracks/${trackId}/versions/${up.track.currentVersio
 assert(r.json.bpm === null && !r.json.bpmManual && !r.json.analyzed, "clearing manual bpm re-arms detection");
 
 // --- notes: kinds, ranges, done, to-do list
-r = await api("POST", "/api/notes", { trackId, atMs: 30000, body: "kick too loud" });
-assert(r.json.kind === "todo", "heuristic todo");
+r = await api("POST", "/api/notes", { trackId, atMs: 30000, body: "kick too loud", kind: "todo" });
+assert(r.json.kind === "todo", "marked as a to-do");
 const todo = r.json;
-r = await api("POST", "/api/notes", { trackId, atMs: 45000, body: "love this part 🔥" });
-assert(r.json.kind === "comment", "heuristic comment");
+r = await api("POST", "/api/notes", { trackId, atMs: 45000, body: "snare needs work" });
+assert(r.json.kind === "comment", "a plain note unless marked");
 r = await api("POST", "/api/notes", { trackId, atMs: 60000, endMs: 75000, body: "too busy here", kind: "todo" });
 assert(r.json.endMs === 75000, "range note");
 const range = r.json;
-r = await api("POST", "/api/notes", { trackId, atMs: 10000, endMs: 5000, body: "bad range" });
+r = await api("POST", "/api/notes", { trackId, atMs: 10000, endMs: 5000, body: "bad range", kind: "todo" });
 assert(r.json.endMs === null, "end before start ignored");
 r = await api("GET", "/api/notes?kind=todo");
 assert(r.json.length === 3 && r.json.every((n) => n.kind === "todo"), `todo list: ${r.json.length}`);

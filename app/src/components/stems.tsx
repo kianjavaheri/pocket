@@ -1,5 +1,5 @@
 // Stems: parts of a song ("chowa_8 drums" under "chowa"). Filing, unfiling and review of maybes.
-import type { Track } from '@shared/types';
+import type { Track, TrackVersion } from '@shared/types';
 import { router } from 'expo-router';
 import { Search } from 'lucide-react-native';
 import { useMemo, useRef, useState } from 'react';
@@ -91,6 +91,21 @@ async function foldInto(track: Track, song: Track, title?: string): Promise<Trac
 /** "It's another version of that song": its versions move into the song and it disappears. */
 export async function mergeAsVersion(track: Track, song: Track, title?: string) {
   await mergeManyAsVersions([track], song, title);
+}
+
+/** The other way: one version of a song becomes a stem of it, or a song of its own. */
+export async function splitVersion(track: Track, v: TrackVersion, as: 'stem' | 'song') {
+  try {
+    const { from, made } = await api.splitVersion(track.id, v.id, as);
+    const lib = useLibrary.getState();
+    lib.upsertTrack(from);
+    if (made) lib.upsertTrack(made);
+    ui.toast(as === 'song' ? `${made?.title ?? 'It'} is its own song now` : made ? `${made.title} is a stem now` : 'Added to the stem of the same name');
+  } catch (e) {
+    report(e);
+  } finally {
+    void useLibrary.getState().refresh();
+  }
 }
 
 /** Several tracks become versions of one song (named `title` if given). One at a time: each renumbers the song. */

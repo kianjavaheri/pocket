@@ -1,0 +1,111 @@
+// Checks that the desktop/browser player never reuses a speaker connection that sat idle (it comes back silent).
+// Run: node app/test/web-audio.mjs
+import { createRequire } from 'node:module';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const { build } = createRequire(join(root, 'api/package.json'))('esbuild');
+const out = join(mkdtempSync(join(tmpdir(), 'pocket-audio-')), 'out.mjs');
+await build({
+  stdin: { contents: `export { engine } from './src/lib/engine.web';`, resolveDir: join(root, 'app') },
+  bundle: true, format: 'esm', platform: 'node', outfile: out, logLevel: 'error',
+  plugins: [{ name: 'desktop', setup: (b) => b.onLoad({ filter: /lib\/desktop\.ts$/ }, () => ({ contents: 'export const isDesktop = true;' })) }],
+});
+
+let pass = 0, fail = 0;
+const is = (what, got, want) => (JSON.stringify(got) === JSON.stringify(want) ? pass++ : (fail++, console.log(`FAIL ${what}\n  got  ${JSON.stringify(got)}\n  want ${JSON.stringify(want)}`)));
+
+// A pretend clock: the computer's time, timers, and one audio clock per context.
+let now = 1_000_000, timers = [], id = 0;
+Date.now = () => now;
+globalThis.setTimeout = (fn, ms) => (timers.push({ id: ++id, at: now + ms, fn }), id);
+globalThis.clearTimeout = (t) => void (timers = timers.filter((x) => x.id !== t));
+const contexts = [];
+const param = () => ({ value: 1, setValueAtTime() {}, linearRampToValueAtTime() {}, setTargetAtTime() {} });
+const node = () => ({ gain: param(), connect: (n) => n });
+class Ctx {
+  static stuck = false;
+  constructor(o = {}) { this.sampleRate = o.sampleRate ?? 48000; this.state = 'running'; this.currentTime = 0; this.stuck = Ctx.stuck; this.started = []; contexts.push(this); }
+  createGain() { return node(); }
+  createBufferSource() { const s = { ...node(), start: (_, at) => { this.started.push(at); this.source = s; }, stop() {}, onended: null }; return s; }
+  async resume() { this.state = 'running'; }
+  async close() { this.state = 'closed'; }
+}
+globalThis.AudioContext = Ctx;
+let decodes = 0;
+globalThis.OfflineAudioContext = class { constructor(_, __, rate) { this.rate = rate; } async decodeAudioData() { decodes++; return { duration: 200, length: 200 * this.rate, numberOfChannels: 2, sampleRate: this.rate }; } };
+globalThis.fetch = async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) });
+
+const settle = () => new Promise((r) => setImmediate(r));
+/** Awake: everything runs. Checks the player every 200 ms, as the app does while playing. */
+const awake = async (s, poll = false) => {
+  for (let t = 0; t < s * 1000; t += 200) {
+    now += 200;
+    for (const c of contexts) if (c.state === 'running' && !c.stuck) c.currentTime += 0.2;
+    for (const x of timers.filter((x) => x.at <= now)) { timers = timers.filter((y) => y !== x); x.fn(); }
+    if (poll) await engine.status();
+  }
+  await settle();
+};
+/** Asleep: only the computer's clock moves; timers and audio stand still. */
+const asleep = (s) => { now += s * 1000; };
+const open = () => contexts.filter((c) => c.state !== 'closed').length;
+const at = async () => Math.round((await engine.status()).position);
+const press = async (n) => { engine.unlock(); engine.pause(); await engine.load({ id: n, url: n, filename: n }, 0, null); engine.play(); };
+
+const { engine } = await import(pathToFileURL(out));
+
+await press('a');
+is('plays', contexts[0].started.length, 1);
+await awake(60, true);
+is('one connection for a whole song', contexts.length, 1);
+is('position moves', await at(), 60);
+
+engine.pause();
+await awake(5);
+engine.unlock(); engine.play();
+is('a short pause keeps the connection', contexts.length, 1);
+engine.pause();
+await awake(30);
+is('let go after a while', open(), 0);
+is('position kept', await at(), 60);
+engine.unlock(); engine.play();
+is('a new one to play on', [contexts.length, open()], [2, 1]);
+is('from the same place', Math.round(contexts[1].started[0]), 60);
+is('at the same sample rate', contexts[1].sampleRate, contexts[0].sampleRate);
+
+engine.pause();
+await awake(2);
+asleep(3600);
+await press('b');
+is('slept while paused: another song gets a new connection', [contexts.length, open()], [3, 1]);
+engine.pause();
+asleep(3600);
+engine.unlock(); engine.play();
+is('slept while paused: the same song too', [contexts.length, open()], [4, 1]);
+
+await awake(10, true);
+asleep(3600);
+await awake(1, true);
+is('slept while playing: goes on with a new connection', [contexts.length, open()], [5, 1]);
+is('from about the same place', [Math.abs((await at()) - 11) <= 1, (await engine.status()).playing], [true, true]);
+
+Ctx.stuck = contexts.at(-1).stuck = true;
+await awake(4, true);
+is('stalled: one new connection', contexts.length, 6);
+await awake(20, true);
+is('and no more while that one waits', contexts.length, 6);
+Ctx.stuck = contexts.at(-1).stuck = false;
+await awake(2, true);
+
+engine.stop();
+await awake(30);
+const before = decodes;
+await engine.prepare({ id: 'c', url: 'c', filename: 'c' });
+is('loading ahead leaves the speakers closed', [open(), decodes - before], [0, 1]);
+
+console.log(`${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

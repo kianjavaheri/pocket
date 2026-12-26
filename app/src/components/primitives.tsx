@@ -15,10 +15,26 @@ import {
   type ViewStyle,
 } from 'react-native';
 
+import { create } from 'zustand';
+
+import { kv } from '@/lib/storage';
 import { colors, fonts } from '@/theme';
 
+const HAPTICS_KEY = 'pocket.haptics';
+/** The little tick you feel on taps (iPhone). Can be turned off in Settings. */
+export const useHaptics = create<{ on: boolean; set: (on: boolean) => void }>((set) => ({
+  on: true,
+  set: (on) => {
+    set({ on });
+    void kv.set(HAPTICS_KEY, on);
+  },
+}));
+void kv.get<boolean>(HAPTICS_KEY).then((on) => {
+  if (on === false) useHaptics.setState({ on });
+});
+
 export const haptic = () => {
-  if (Platform.OS === 'ios') void Haptics.selectionAsync();
+  if (Platform.OS === 'ios' && useHaptics.getState().on) void Haptics.selectionAsync();
 };
 
 type Variant = 'title' | 'heading' | 'body' | 'label' | 'caption' | 'eyebrow';
@@ -66,6 +82,7 @@ export function Touchable({
 export function IconButton({
   children,
   onPress,
+  onLongPress,
   label,
   size = web ? 28 : 40,
   active,
@@ -73,6 +90,7 @@ export function IconButton({
 }: {
   children: ReactNode;
   onPress: () => void;
+  onLongPress?: () => void;
   label: string;
   size?: number;
   active?: boolean;
@@ -81,6 +99,7 @@ export function IconButton({
   return (
     <Pressable
       onPress={onPress}
+      onLongPress={onLongPress}
       accessibilityLabel={label}
       {...(web && !hideTitle ? ({ title: label } as object) : null)}
       hitSlop={web ? 2 : 8}
@@ -103,6 +122,7 @@ export function Button({
   disabled,
   icon,
   size = web ? 'sm' : 'md',
+  pill = !web,
   autoFocus,
 }: {
   title: string;
@@ -112,6 +132,8 @@ export function Button({
   disabled?: boolean;
   icon?: ReactNode;
   size?: 'sm' | 'md';
+  /** Fully rounded ends. Always so on the phone. */
+  pill?: boolean;
   autoFocus?: boolean;
 }) {
   const bg = { primary: colors.accent, secondary: colors.surfaceHigh, danger: '#3A1E1C', ghost: 'transparent' }[variant];
@@ -122,7 +144,7 @@ export function Button({
     if (autoFocus && web) ref.current?.focus();
   }, [autoFocus]);
   return (
-    <Touchable onPress={onPress} disabled={disabled || loading} haptics ref={ref} style={[size === 'sm' ? styles.buttonSm : styles.button, { backgroundColor: bg }]}>
+    <Touchable onPress={onPress} disabled={disabled || loading} haptics ref={ref} style={[size === 'sm' ? styles.buttonSm : styles.button, size === 'sm' && pill && styles.pill, { backgroundColor: bg }]}>
       {loading ? (
         <ActivityIndicator color={fg} />
       ) : (
@@ -153,6 +175,7 @@ export function Divider() {
 const styles = StyleSheet.create({
   button: { height: 46, borderRadius: 23, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 20 },
   buttonSm: { height: 30, borderRadius: 7, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12 },
+  pill: { borderRadius: 15, paddingHorizontal: 16 },
   buttonInner: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   field: {
     height: web ? 34 : 44,

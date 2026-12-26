@@ -26,6 +26,10 @@ export async function askAboutExisting(_always?: boolean): Promise<void> {}
 export async function countExisting(): Promise<number> {
   return 0;
 }
+/** Opening at login, and staying open with the window closed. */
+export const useBackground = create(() => ({ openAtLogin: false, keepRunning: false }));
+export async function loadBackground(): Promise<void> {}
+export async function setBackground(_patch: { openAtLogin?: boolean; keepRunning?: boolean }): Promise<void> {}
 export function installZoomShortcuts() {
   return () => {};
 }

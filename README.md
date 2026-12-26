@@ -1,5 +1,8 @@
 # Pocket
 
+The app was called Pocket until December 2026. Hidden names still say `pocket` on purpose (bundle IDs, saved-data
+keys, the Worker, D1 and R2 names): changing them would sign everyone out and lose songs kept only on a device.
+
 Drop a bounce on your computer, hear it on your phone. A personal audio locker for producers:
 upload exports from anywhere, stream or keep them offline on every device, with versions,
 tags, timestamped notes and share links.
@@ -60,6 +63,8 @@ node scripts/smoke.mjs                 # 48 end-to-end checks
 node scripts/smoke-trash.mjs http://localhost:8788          # Recently deleted (local server only)
 node ../app/test/outbox.mjs           # offline edits
 node ../app/test/local-trash.mjs      # Recently deleted, device-only songs
+node ../app/test/phone-start.mjs      # every iPhone screen loads (no browser-only code on start)
+node ../app/test/web-audio.mjs        # desktop playback after sitting idle or asleep
 node ../app/modules/pocket-uploads/test/run.mjs   # iPhone background uploads, run on the Mac against :8788
 
 # App — web against local API
@@ -108,5 +113,8 @@ cd desktop
 npm run dev          # starts Expo web + opens the desktop window
 npm run build        # builds app/dist then bundles Pocket.app / .dmg (on Windows: .msi/.exe)
 ```
+
+Settings → General (desktop app) has **Open Pocket when you log in** and **Keep running when the window is closed**, both off
+to start with. With the second on, closing the window hides it: back via the Dock (Mac) or the icon by the clock (Windows).
 
 Windows installers must be built on Windows (or CI) — `npm run build` there produces them.

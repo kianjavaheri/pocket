@@ -4,7 +4,7 @@ import {
   CloudOff,
   CloudDownload,
   CloudUpload,
-  ImageIcon,
+  MoreHorizontal,
   ArrowUpRight,
   FolderInput,
   GitMerge,
@@ -40,7 +40,7 @@ import { openShareSheet } from './ShareSheet';
 import { openSongInfo } from './SongInfo';
 import { openAddToCollection } from './collections';
 import { moveToCloud, offerMoveToCloud } from './localSongs';
-import { makeOwnSong, openMoveToSong, openTrack } from './stems';
+import { makeOwnSong, mergeAsVersion, openMoveToSong, openTrack } from './stems';
 import { closeTrackSheetIfOpen } from './TrackSheet';
 import { KEPT, toastDeleted } from './trash';
 
@@ -57,57 +57,66 @@ export function shareLink(id: string, title: string) {
   else openShareSheet(id, title);
 }
 
+/**
+ * A song's (or stem's) menu. On the phone the everyday ones are buttons across the top; what's rarely
+ * needed is behind "More", so the list stays short. `extra`: the page's own, e.g. Remove from this collection.
+ */
 export function openTrackActions(track: Track, opts: { withPlay?: boolean; extra?: SheetAction[] } = {}) {
   const dl = useDownloads.getState();
-  const mode = dl.modeFor(track);
   const actions: SheetAction[] = [];
 
   if (opts.withPlay) {
     actions.push({ label: 'Play', icon: <Play {...ic} />, onPress: () => void usePlayer.getState().playTracks([track.id]) });
   }
   if (opts.extra) actions.push(...opts.extra);
+  actions.push(
+    { label: 'Add to collection…', quick: 'Add to', icon: <ListPlus {...ic} />, onPress: () => openAddToCollection([track.id]), separatorBefore: true },
+    { label: 'Tags', quick: 'Tags', icon: <TagIcon {...ic} />, onPress: () => openTagPicker(track) },
+    { label: 'Share…', quick: 'Share', icon: <Link2 {...ic} />, onPress: () => shareLink(track.id, track.title) },
+  );
   if (isLocalId(track.id)) {
-    actions.push({ label: 'Upload to the cloud', icon: <CloudUpload {...ic} />, onPress: () => moveToCloud(track) });
+    actions.push({ label: 'Upload to the cloud', quick: 'Upload', icon: <CloudUpload {...ic} />, onPress: () => moveToCloud(track) });
   } else if (dl.supported) {
     const vid = track.currentVersion?.id;
     const downloaded = vid ? !!dl.files[vid] : false;
-    const downloading = vid ? dl.progress[vid] !== undefined || (mode === 'offline' && !dl.failed[vid]) : false;
+    const downloading = vid ? dl.progress[vid] !== undefined || (dl.modeFor(track) === 'offline' && !dl.failed[vid]) : false;
     actions.push(
-      downloaded
-        ? { label: 'Remove download', icon: <CloudOff {...ic} />, onPress: () => dl.setMode(track.id, 'cloud') }
-        : downloading
-          ? { label: 'Cancel download', icon: <CloudOff {...ic} />, onPress: () => dl.setMode(track.id, 'cloud') }
-          : { label: 'Download', icon: <CloudDownload {...ic} />, onPress: () => dl.setMode(track.id, 'offline') },
+      downloaded || downloading
+        ? { label: downloaded ? 'Remove download' : 'Cancel download', quick: downloaded ? 'Remove' : 'Cancel', icon: <CloudOff {...ic} />, onPress: () => dl.setMode(track.id, 'cloud') }
+        : { label: 'Download', quick: 'Download', icon: <CloudDownload {...ic} />, onPress: () => dl.setMode(track.id, 'offline') },
     );
   }
+  const song = track.parentId ? trackById(track.parentId) : undefined;
+  if (song) {
+    actions.push({ label: `Change to a version of ${song.title}`, icon: <GitMerge {...ic} />, onPress: () => void mergeAsVersion(track, song), separatorBefore: true });
+  }
   actions.push(
-    { label: 'Add to collection…', icon: <ListPlus {...ic} />, onPress: () => openAddToCollection([track.id]), separatorBefore: actions.length > 0 },
-    { label: 'Tags', icon: <TagIcon {...ic} />, onPress: () => openTagPicker(track) },
-    { label: 'Upload new version', icon: <Upload {...ic} />, onPress: () => uploadNewVersion(track) },
-    { label: 'Share…', icon: <Link2 {...ic} />, onPress: () => shareLink(track.id, track.title) },
-    { label: 'Rename', icon: <Pencil {...ic} />, onPress: () => renameTrack(track), separatorBefore: true },
-    { label: 'Song info & cover…', icon: <ImageIcon {...ic} />, onPress: () => openSongInfo(track) },
-    { label: web ? 'Save file…' : 'Share file…', icon: <FileDown {...ic} />, onPress: () => void saveFiles([track]) },
-    ...(!track.parentId && !useLibrary.getState().stems.some((x) => x.parentId === track.id)
-      ? [
-          { label: 'File as a stem of…', icon: <Layers {...ic} />, onPress: () => openMoveToSong(track) },
-          { label: 'Version of another song…', icon: <GitMerge {...ic} />, onPress: () => openMoveToSong(track, null, 'version') },
-        ]
-      : []),
-    { label: 'Delete', icon: <Trash2 {...icDanger} />, destructive: true, onPress: () => deleteTrack(track), separatorBefore: true },
+    { label: 'Upload new version', icon: <Upload {...ic} />, onPress: () => uploadNewVersion(track), separatorBefore: true },
+    { label: 'Rename, info & cover…', icon: <Pencil {...ic} />, onPress: () => openSongInfo(track) },
   );
-  ui.actions({ title: track.title, subtitle: track.versionCount > 1 ? `${track.versionCount} versions` : undefined, actions });
+  const more: SheetAction[] = [{ label: web ? 'Save file…' : 'Share file…', icon: <FileDown {...ic} />, onPress: () => void saveFiles([track]) }];
+  if (track.parentId) {
+    more.push(
+      { label: 'Make its own song', icon: <ArrowUpRight {...ic} />, onPress: () => void makeOwnSong(track) },
+      { label: 'Move to another song…', icon: <FolderInput {...ic} />, onPress: () => openMoveToSong(track, track.parentId) },
+    );
+  } else if (!useLibrary.getState().stems.some((x) => x.parentId === track.id)) {
+    more.push(
+      { label: 'File as a stem of…', icon: <Layers {...ic} />, onPress: () => openMoveToSong(track) },
+      { label: 'Version of another song…', icon: <GitMerge {...ic} />, onPress: () => openMoveToSong(track, null, 'version') },
+    );
+  }
+  if (more.length === 1) actions.push(...more);
+  else actions.push({ label: 'More', opens: true, icon: <MoreHorizontal {...ic} />, onPress: () => ui.actions({ title: track.title, actions: more }) });
+  actions.push({ label: 'Delete', icon: <Trash2 {...icDanger} />, destructive: true, onPress: () => deleteTrack(track), separatorBefore: true });
+  ui.actions({ title: track.title, subtitle: song ? `Stem of ${song.title}` : track.versionCount > 1 ? `${track.versionCount} versions` : undefined, actions });
 }
 
-/** A stem's menu: its own track actions plus open, unfile, or move to another song. */
-export function openStemActions(stem: Track, song: Track | undefined) {
+/** A stem's menu, from its song's page. */
+export function openStemActions(stem: Track) {
   openTrackActions(stem, {
     withPlay: true,
-    extra: [
-      { label: 'Open', icon: <SquareArrowOutUpRight {...ic} />, onPress: () => openTrack(stem.id) },
-      { label: 'Make its own song', icon: <ArrowUpRight {...ic} />, onPress: () => void makeOwnSong(stem) },
-      { label: 'Move to another song…', icon: <FolderInput {...ic} />, onPress: () => openMoveToSong(stem, song?.id) },
-    ],
+    extra: [{ label: 'Open', icon: <SquareArrowOutUpRight {...ic} />, onPress: () => openTrack(stem.id) }],
   });
 }
 

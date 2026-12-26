@@ -7,9 +7,10 @@ import Animated from 'react-native-reanimated';
 import { dragRegion, installScrollbarStyle } from '@/components/desktop/dom';
 import { PlayerBar } from '@/components/desktop/PlayerBar';
 import { importFiles, searchLibrary, Sidebar } from '@/components/desktop/Sidebar';
+import { SettingsWindow } from '@/components/desktop/SettingsWindow';
 import { SidebarResizer } from '@/components/desktop/SidebarResizer';
 import { groupShortcut, TabBar } from '@/components/desktop/TabBar';
-import { closeTab, cycleTab, newEmptyTab, pruneTabs, restoreTabs, showActiveTab, SIDEBAR_MIN, syncTabsToPath, tabBack, tabForward, toggleSidebar, useTabs } from '@/components/desktop/tabs';
+import { closeTab, cycleTab, newEmptyTab, pruneTabs, restoreTabs, SIDEBAR_MIN, syncTabsToPath, tabBack, tabForward, toggleSidebar, useTabs } from '@/components/desktop/tabs';
 import { IconButton, Text, Touchable } from '@/components/primitives';
 import { restoreAppIcon } from '@/lib/appIcon';
 import { installZoomShortcuts, isDesktop, isMacDesktop } from '@/lib/desktop';
@@ -76,6 +77,7 @@ export default function DesktopShell() {
           ) : null}
         </View>
         <PlayerBar />
+        <SettingsWindow />
       </View>
     );
   }
@@ -101,6 +103,7 @@ export default function DesktopShell() {
         </View>
       </View>
       <PlayerBar />
+      <SettingsWindow />
     </View>
   );
 }
@@ -162,7 +165,7 @@ function useTabSync(path: string) {
 function closeActiveTab() {
   if (useUi.getState().dialog) return useUi.getState().close();
   // Settings cover the tab: close those, not a tab you can't see.
-  if (useUi.getState().path === '/profile') return showActiveTab();
+  if (useUi.getState().settings) return useUi.setState({ settings: null });
   closeTab(useTabs.getState().active);
 }
 
@@ -176,6 +179,14 @@ function useShortcuts() {
       if (useUi.getState().dialog) return;
       const mod = e.metaKey || e.ctrlKey;
       const key = e.key.toLowerCase();
+      // Settings are up: only what closes them works, not shortcuts for the page behind.
+      if (useUi.getState().settings) {
+        if ((e.key === 'Escape' && !e.isComposing) || (mod && (key === ',' || (key === 'w' && !e.shiftKey)))) {
+          e.preventDefault();
+          useUi.setState({ settings: null });
+        }
+        return;
+      }
       if (mod && key === 'f') {
         e.preventDefault();
         searchLibrary();
@@ -217,9 +228,7 @@ function useShortcuts() {
         toggleSidebar();
       } else if (mod && e.key === ',') {
         e.preventDefault();
-        router.push('/profile');
-      } else if (!typing && e.key === 'Escape' && useUi.getState().path === '/profile') {
-        showActiveTab();
+        useUi.setState({ settings: 'general' });
       } else if (!typing && e.key === ' ') {
         e.preventDefault();
         usePlayer.getState().toggle();
@@ -244,6 +253,8 @@ function useShortcuts() {
     window.addEventListener('mouseup', onMouse);
     window.addEventListener('pocket:close-tab', closeActiveTab);
     return () => {
+      // Signed out: not open again for whoever signs in next.
+      useUi.setState({ settings: null });
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('mouseup', onMouse);
       window.removeEventListener('pocket:close-tab', closeActiveTab);

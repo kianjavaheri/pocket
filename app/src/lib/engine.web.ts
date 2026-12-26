@@ -7,11 +7,28 @@ import type { Engine, EngineLoop, EngineSource, RemoteCommand } from './engine.t
 /** Decoded audio is ~10 MB per stereo minute; keep a few tracks (current, next, A/B partner). */
 const CACHE_BYTES = (isDesktop ? 900 : 350) * 1024 ** 2;
 const FADE = 0.006;
+/**
+ * The connection to the speakers is only kept this long after the sound stops. The Mac app's web view
+ * switches an idle one off (after sleep, for instance), and it then comes back silent: the clock runs, nothing
+ * is heard. A new one always works, so an old one is never reused.
+ */
+const REST_MS = 20_000;
+/** Clocks further apart than this while playing: the computer slept, or the sound stalled. */
+const STALL_MS = 2500;
 
 type Entry = { promise: Promise<AudioBuffer>; buffer?: AudioBuffer; used: number };
 
 let ctx: AudioContext | null = null;
 let master: GainNode | null = null;
+/** Sample rate songs are decoded at. Stays the same when `ctx` is replaced, so decoded songs still fit. */
+let rate = 0;
+/** When `ctx` was last needed (wall clock: timers and the audio clock stand still while the computer sleeps). */
+let lastUsed = 0;
+let resting: ReturnType<typeof setTimeout> | null = null;
+/** Loads on their way. They were started by a click, which is what lets their `ctx` make sound. */
+let loading = 0;
+/** Both clocks at the last check while playing, and whether a stall was already answered with a new `ctx`. */
+let pulse: { wall: number; audio: number; revived: boolean } | null = null;
 let volume = 1;
 const buffers = new Map<string, Entry>();
 
@@ -32,12 +49,62 @@ const remote: ((e: RemoteCommand) => void)[] = [];
 function context(): AudioContext {
   if (!ctx) {
     const Ctx = globalThis.AudioContext ?? (globalThis as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    ctx = new Ctx({ latencyHint: 'interactive' });
+    ctx = rate ? new Ctx({ latencyHint: 'interactive', sampleRate: rate }) : new Ctx({ latencyHint: 'interactive' });
+    // A headset in a call can report 16 kHz: don't decode music down to that.
+    rate ||= Math.max(44_100, ctx.sampleRate);
     master = ctx.createGain();
     master.gain.value = volume;
     master.connect(ctx.destination);
+    used();
   }
   return ctx;
+}
+
+/** Counts as use now; lets go of the speakers if nothing plays for a while. */
+function used() {
+  lastUsed = Date.now();
+  if (resting) clearTimeout(resting);
+  resting = setTimeout(() => {
+    resting = null;
+    if (playing || loading) used();
+    else drop();
+  }, REST_MS);
+}
+
+/** Close `ctx`. The next sound opens a new one. */
+function drop() {
+  const old = ctx;
+  if (voice) voice.source.onended = null;
+  voice = null;
+  ctx = null;
+  master = null;
+  pulse = null;
+  if (resting) clearTimeout(resting);
+  resting = null;
+  if (old && old.state !== 'closed') old.close().catch(() => {});
+}
+
+/** Something played, and the sound stopped or the computer slept since: go on from there with a new `ctx`. */
+function revive() {
+  if (!playing || !ctx) return;
+  const now = { wall: Date.now(), audio: ctx.currentTime };
+  if (!pulse) {
+    pulse = { ...now, revived: false };
+    return;
+  }
+  const behind = now.wall - pulse.wall - (now.audio - pulse.audio) * 1000;
+  const moved = now.audio > pulse.audio;
+  if (behind > STALL_MS && !pulse.revived) {
+    const at = position();
+    drop();
+    context();
+    engine.unlock();
+    start(at);
+    // Once is enough: if this one doesn't run either, it's waiting for a click.
+    pulse = { wall: Date.now(), audio: 0, revived: true };
+  } else if (moved) {
+    pulse = { ...now, revived: false };
+  }
 }
 
 function evict(keep: string) {
@@ -60,7 +127,10 @@ function decode(src: EngineSource): Promise<AudioBuffer> {
   entry.promise = (async () => {
     const res = await fetch(src.url);
     if (!res.ok) throw new Error(`Couldn't load audio (${res.status})`);
-    const buffer = await context().decodeAudioData(await res.arrayBuffer());
+    const bytes = await res.arrayBuffer();
+    if (!rate) context();
+    // Not with `ctx`: loading ahead mustn't open the speakers or keep them open.
+    const buffer = await new OfflineAudioContext(1, 1, rate).decodeAudioData(bytes);
     entry.buffer = buffer;
     evict(src.id);
     return buffer;
@@ -117,12 +187,14 @@ function start(at: number) {
     voice = null;
     playing = false;
     offset = current?.buffer.duration ?? 0;
+    used();
     ended.forEach((cb) => cb());
   };
   voice = { source, gain };
   offset = at;
   startedAt = t;
   playing = true;
+  pulse = null;
 }
 
 function applyLoop(source: AudioBufferSourceNode) {
@@ -152,7 +224,10 @@ function setMediaSession(meta: { title: string; artist: string; album: string; a
 
 export const engine: Engine = {
   unlock() {
+    const state = ctx?.state as string | undefined;
+    if (ctx && !playing && (Date.now() - lastUsed > REST_MS || state === 'closed' || state === 'interrupted')) drop();
     const c = context();
+    used();
     if (c.state === 'suspended') void c.resume();
   },
   async prepare(src) {
@@ -160,7 +235,11 @@ export const engine: Engine = {
   },
   async load(src, at, nextLoop) {
     const my = ++loads;
-    const buffer = await decode(src);
+    loading++;
+    const buffer = await decode(src).finally(() => {
+      loading--;
+      used();
+    });
     if (my !== loads) throw new Error('Replaced by a newer load');
     silence();
     playing = false;
@@ -179,6 +258,7 @@ export const engine: Engine = {
     offset = position();
     playing = false;
     silence();
+    used();
   },
   seek(seconds) {
     if (!current) return;
@@ -210,8 +290,10 @@ export const engine: Engine = {
     current = null;
     offset = 0;
     loop = null;
+    used();
   },
   async status() {
+    revive();
     return { position: position(), playing };
   },
   setNowPlaying: setMediaSession,
@@ -220,3 +302,8 @@ export const engine: Engine = {
   onRemote: (cb) => void remote.push(cb),
   onState: () => {},
 };
+
+// Headphones in or out while nothing plays: the next song opens the speakers that are there then.
+(globalThis.navigator as Navigator | undefined)?.mediaDevices?.addEventListener?.('devicechange', () => {
+  if (!playing && !loading) drop();
+});
