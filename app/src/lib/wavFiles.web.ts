@@ -16,14 +16,18 @@ const asOpen = (blob: Blob, wav: Wav): OpenFile => ({ wav, read: readerOf(blob),
 const part = (b: Uint8Array) => b as Uint8Array<ArrayBuffer>;
 const breathe = () => new Promise((r) => setTimeout(r, 0));
 
-/** The version's audio. Anything but a WAV is decoded into a 24-bit one first. */
-export async function openSong(v: TrackVersion): Promise<OpenFile> {
+/** The version's file, as it was uploaded. */
+export async function fetchSong(v: TrackVersion): Promise<Blob> {
   const res = await fetch(v.url);
   if (!res.ok) throw new Error("This song couldn't be downloaded.");
-  const blob = await res.blob();
+  return res.blob();
+}
+
+/** An audio file. Anything but a WAV is decoded into a 24-bit one first. */
+export async function openAudio(blob: Blob, durationMs?: number | null): Promise<OpenFile> {
   const wav = await readWav(blob.size, readerOf(blob));
   if (wav) return asOpen(blob, wav);
-  if ((v.durationMs ?? 0) > MAX_MINUTES * 60_000) throw new Error(tooLong('Songs that aren’t WAVs'));
+  if ((durationMs ?? 0) > MAX_MINUTES * 60_000) throw new Error(tooLong('Songs that aren’t WAVs'));
   return decoded(blob, await rateOf(blob), 24);
 }
 

@@ -1,5 +1,4 @@
-// Cutting WAV files without changing the sound: the bytes between two points are copied as they are,
-// at the file's own quality. Only the cut edges get a very short fade, so they don't click.
+// Reading and writing WAV files, sample by sample. The editor's cutting is in edit.ts.
 
 import { barStart, gridOf, NO_BARS, tempoOf, tidyMarkers } from "./bars";
 import type { BarInfo, TrackVersion } from "./types";
@@ -24,13 +23,11 @@ export interface WavFile {
 	read: ReadBytes;
 }
 
-const FADE = 0.003;
 const BLOCK = 4 * 1024 * 1024;
 export const MAX_WAV_BYTES = 0xffffffff - 1024;
 
 const ascii = (b: Uint8Array, at: number, n: number) => String.fromCharCode(...b.subarray(at, at + n));
 const viewOf = (b: Uint8Array) => new DataView(b.buffer, b.byteOffset, b.byteLength);
-export const secondsOf = (w: Wav) => w.frames / w.rate;
 
 /** Null when it isn't a WAV, or stores sound in a way that can't be cut (compressed ones). */
 export async function readWav(size: number, read: ReadBytes): Promise<Wav | null> {
@@ -90,7 +87,7 @@ export function wavHeader(w: Pick<Wav, "rate" | "channels" | "bits" | "float" | 
 }
 
 /** Reads and writes one number of a sample, -1..1. */
-function codec(w: Pick<Wav, "bits" | "float">) {
+export function codec(w: Pick<Wav, "bits" | "float">) {
 	const { bits, float } = w;
 	if (float) return bits === 64
 		? { get: (v: DataView, at: number) => v.getFloat64(at, true), set: (v: DataView, at: number, x: number) => v.setFloat64(at, x, true) }
@@ -125,78 +122,23 @@ export function encode(channels: Float32Array[], bits: 16 | 24, from = 0, to = c
 	return out;
 }
 
-/** A new WAV of everything between two moments (seconds), in blocks. */
-export async function* cut(file: WavFile, start: number, end: number): AsyncGenerator<Uint8Array> {
-	const { wav: w, read } = file;
-	const a = Math.max(0, Math.min(w.frames, Math.round(start * w.rate)));
-	const b = Math.max(a, Math.min(w.frames, Math.round(end * w.rate)));
-	if (b === a) throw new Error("There's nothing between those points.");
-	yield wavHeader(w, b - a);
-	const { get, set } = codec(w);
-	const size = w.bits / 8;
-	const fade = Math.min(Math.round(FADE * w.rate), Math.floor((b - a) / 2));
-	// The file's own beginning and end are left exactly as they are.
-	const [fadeIn, fadeOut] = [a > 0 ? fade : 0, b < w.frames ? fade : 0];
-	const step = Math.max(1, Math.floor(BLOCK / w.frame));
-	for (let f = a; f < b; f += step) {
-		const n = Math.min(step, b - f);
-		let bytes = await read(w.dataStart + f * w.frame, w.dataStart + (f + n) * w.frame);
-		if (bytes.length !== n * w.frame) throw new Error("The file couldn't be read to the end.");
-		const inEnd = Math.min(n, a + fadeIn - f);
-		const outStart = Math.max(0, b - fadeOut - f);
-		if (inEnd > 0 || outStart < n) {
-			bytes = bytes.slice();
-			const v = viewOf(bytes);
-			const scale = (i: number, by: number) => {
-				for (let c = 0; c < w.channels; c++) set(v, i * w.frame + c * size, get(v, i * w.frame + c * size) * by);
-			};
-			for (let i = 0; i < inEnd; i++) scale(i, (f + i - a) / fadeIn);
-			for (let i = outStart; i < n; i++) scale(i, (b - 1 - f - i) / fadeOut);
-		}
-		yield bytes;
-	}
-	if (((b - a) * w.frame) & 1) yield new Uint8Array(1);
-}
-
-/** Quieter than this counts as silence. A reverb tail stays: it's cut only once you couldn't hear it. */
-const SILENCE_DB = -60;
-/** Room left around the sound, so the first hit isn't clipped. */
-const ROOM = 0.01;
-
-/** Where the sound starts and ends, in seconds. Null when there's none. */
-export async function findSound(file: WavFile, db = SILENCE_DB): Promise<{ start: number; end: number } | null> {
+/** All of a WAV's sound as -1..1, one list per channel (the first two at most). */
+export async function samplesOf(file: WavFile, pause: () => Promise<unknown> = async () => {}): Promise<Float32Array<ArrayBuffer>[]> {
 	const { wav: w, read } = file;
 	const { get } = codec(w);
 	const size = w.bits / 8;
-	const level = 10 ** (db / 20);
-	const step = Math.max(1, Math.floor(BLOCK / 4 / w.frame));
-	const loud = (v: DataView, i: number) => {
-		for (let c = 0; c < w.channels; c++) if (Math.abs(get(v, i * w.frame + c * size)) > level) return true;
-		return false;
-	};
-	const load = async (f: number, n: number) => viewOf(await read(w.dataStart + f * w.frame, w.dataStart + (f + n) * w.frame));
-	let first = -1;
-	for (let f = 0; f < w.frames && first < 0; f += step) {
+	const out = Array.from({ length: Math.min(2, w.channels) }, () => new Float32Array(w.frames));
+	const step = Math.max(1, Math.floor(BLOCK / w.frame));
+	for (let f = 0; f < w.frames; f += step) {
 		const n = Math.min(step, w.frames - f);
-		const v = await load(f, n);
-		for (let i = 0; i < n; i++) if (loud(v, i)) {
-			first = f + i;
-			break;
-		}
+		const v = viewOf(await read(w.dataStart + f * w.frame, w.dataStart + (f + n) * w.frame));
+		if (v.byteLength !== n * w.frame) throw new Error("The file couldn't be read to the end.");
+		out.forEach((to, c) => {
+			for (let i = 0, at = c * size; i < n; i++, at += w.frame) to[f + i] = get(v, at);
+		});
+		await pause();
 	}
-	if (first < 0) return null;
-	let last = first;
-	for (let end = w.frames; end > first; end -= step) {
-		const f = Math.max(first, end - step);
-		const v = await load(f, end - f);
-		let i = end - f - 1;
-		while (i >= 0 && !loud(v, i)) i--;
-		if (i >= 0) {
-			last = f + i;
-			break;
-		}
-	}
-	return { start: Math.max(0, first / w.rate - ROOM), end: Math.min(secondsOf(w), (last + 1) / w.rate + ROOM) };
+	return out;
 }
 
 /** The bars and sections of a piece of a version. Counts from 1 again at the first whole bar in it. */

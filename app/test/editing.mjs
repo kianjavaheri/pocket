@@ -12,10 +12,10 @@ const { build } = createRequire(join(root, 'api/package.json'))('esbuild');
 const dir = mkdtempSync(join(tmpdir(), 'pocket-edit-'));
 process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
 await build({
-  stdin: { contents: `export * from './shared/wav'; export * from './shared/mp4'; export { readWavBars, carryBars } from './shared/bars'; export * from './app/src/lib/pieces';`, resolveDir: root },
+  stdin: { contents: `export * from './shared/wav'; export * from './shared/mp4'; export { readWavBars, carryBars } from './shared/bars'; export { render, soundIn, wholeClip } from './shared/edit';`, resolveDir: root },
   bundle: true, format: 'esm', platform: 'node', outfile: join(dir, 'out.mjs'), logLevel: 'error',
 });
-const { readWav, wavHeader, encode, cut, findSound, cutBars, secondsOf, readAudioTrack, aacFile, pcmBytes, readWavBars, carryBars, wholeSong, splitAt, joinBefore, pieceNames, MAX_PIECES } = await import(pathToFileURL(join(dir, 'out.mjs')));
+const { readWav, wavHeader, encode, samplesOf, render, soundIn, wholeClip, cutBars, readAudioTrack, aacFile, pcmBytes, readWavBars, carryBars } = await import(pathToFileURL(join(dir, 'out.mjs')));
 
 let pass = 0, fail = 0;
 const is = (what, got, want) => (JSON.stringify(got) === JSON.stringify(want) ? pass++ : (fail++, console.log(`FAIL ${what}\n  got  ${JSON.stringify(got)}\n  want ${JSON.stringify(want)}`)));
@@ -31,6 +31,16 @@ const open = (path) => {
 };
 const openWav = async (path) => { const { size, read } = open(path); return { wav: await readWav(size, read), read }; };
 const collect = async (gen) => { const out = []; for await (const b of gen) out.push(Buffer.from(b)); return Buffer.concat(out); };
+/** One clip of a file, as the editor saves it. Seconds. */
+const cut = (w, a, b) => {
+  const src = { id: 'w', name: 'w', rate: w.wav.rate, frames: w.wav.frames, timed: null };
+  const frame = (t) => Math.min(w.wav.frames, Math.round(t * w.wav.rate));
+  return render({ clips: [{ ...wholeClip(src), in: frame(a), out: frame(b) }], joined: true, sources: ['w'] }, () => src, () => w, () => samplesOf(w));
+};
+const findSound = async (w) => {
+  const [r] = soundIn(await samplesOf(w), 0, w.wav.frames, w.wav.rate, { db: -60, room: 0.01 });
+  return r ? { start: r[0] / w.wav.rate, end: r[1] / w.wav.rate } : null;
+};
 /** What ffmpeg hears: mono floats. */
 const listen = (path, rate = 48000) => { const b = ff('-i', path, '-ac', '1', '-ar', String(rate), '-f', 'f32le', '-'); return new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.length)); };
 
@@ -168,20 +178,5 @@ ff(...PIC, ...SND, ...H264, '-c:a', 'aac', '-movflags', 'frag_keyframe+empty_moo
   const junk = Buffer.alloc(5000, 7); junk.write('ftyp', 4); junk.writeUInt32BE(20, 0);
   is('junk', await readAudioTrack(5000, async (a, b) => new Uint8Array(junk.subarray(a, b))), null);
 }
-// ---- Chopping.
-{
-  const spans = (ps) => ps.map((p) => [p.start, p.end]);
-  let p = splitAt(wholeSong(60), [20, 40, 20.1, 0, 60, 59.9]);
-  is('cuts, minus the ones too close', spans(p), [[0, 20], [20, 40], [40, 60]]);
-  is('in any order', spans(splitAt(wholeSong(60), [40, 20])), [[0, 20], [20, 40], [40, 60]]);
-  is('named by section, or numbered', pieceNames(p, 'song', [{ atMs: 20000, name: 'Drop' }]), ['song part 1', 'song Drop', 'song part 3']);
-  is('no two names the same', pieceNames(p.map((x) => ({ ...x, name: 'Hit' })), 'song', []), ['Hit', 'Hit 2', 'Hit 3']);
-  p = splitAt(p.map((x, i) => ({ ...x, skip: i === 1 })), [30]);
-  is('both halves of a skipped piece stay skipped', p.map((x) => !!x.skip), [false, true, true, false]);
-  is('joined again', spans(joinBefore(p, p[2].id)), [[0, 20], [20, 40], [40, 60]]);
-  is('nothing before the first', joinBefore(p, p[0].id), p);
-  is('not endless', splitAt(wholeSong(1000), Array.from({ length: 900 }, (_, i) => i + 1)).length, MAX_PIECES);
-}
-near('seconds', secondsOf({ rate: 100, frames: 250 }), 2.5, 0);
 console.log(`editing: ${pass} passed${fail ? `, ${fail} FAILED` : ''}`);
 process.exit(fail ? 1 : 0);

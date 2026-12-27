@@ -132,6 +132,13 @@ export function shortKey(key: string | null | undefined): string {
 
 export type NotesStyle = "text" | "list";
 
+/** A song's text and bullet points. Songs saved before the two were split have one of them, by style. */
+export function generalNotes(t: { notes?: string | null; notesText?: string; notesBullets?: string; notesStyle?: NotesStyle | null }): { text: string; bullets: string } {
+	const list = t.notesStyle === "list";
+	const old = t.notes ?? "";
+	return { text: t.notesText ?? (list ? "" : old), bullets: t.notesBullets ?? (list ? old : "") };
+}
+
 /** A bullet list read from notes text: "- " starts a bullet, other lines continue the one above. */
 export function notesToBullets(text: string): string[] {
 	const out: string[] = [];
@@ -158,10 +165,14 @@ export interface Track {
 	tagIds: string[];
 	/** Signed URL for a custom cover image, or null to render the monogram. */
 	coverUrl: string | null;
-	/** Free-form notes for the whole track (not pinned to a time). */
-	notes: string;
-	/** "list": the notes are bullet points, one per "- " line. */
+	/** Notes for the whole track (not pinned to a time), as text. */
+	notesText?: string;
+	/** Its bullet points, one per "- " line. Separate from the text: neither is ever turned into the other. */
+	notesBullets?: string;
+	/** Which of the two is showing. */
 	notesStyle: NotesStyle;
+	/** Before the two were split: whichever is showing. Still sent for older apps; read `generalNotes(t)`. */
+	notes?: string;
 	/** Song details the owner typed in (null until they do). Shown on lock screens / car displays and written into downloaded files. */
 	artist: string | null;
 	album: string | null;

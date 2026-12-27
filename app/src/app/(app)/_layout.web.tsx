@@ -10,10 +10,12 @@ import { importFiles, searchLibrary, Sidebar } from '@/components/desktop/Sideba
 import { SettingsWindow } from '@/components/desktop/SettingsWindow';
 import { SidebarResizer } from '@/components/desktop/SidebarResizer';
 import { groupShortcut, TabBar } from '@/components/desktop/TabBar';
+import { installTooltips } from '@/components/desktop/tooltips';
 import { closeTab, cycleTab, newEmptyTab, pruneTabs, restoreTabs, SIDEBAR_MIN, syncTabsToPath, tabBack, tabForward, toggleSidebar, useTabs } from '@/components/desktop/tabs';
 import { IconButton, Text, Touchable } from '@/components/primitives';
 import { restoreAppIcon } from '@/lib/appIcon';
 import { installZoomShortcuts, isDesktop, isMacDesktop } from '@/lib/desktop';
+import { pageKeys } from '@/lib/pageKeys';
 import { findTrack, useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
 import { useUi } from '@/stores/ui';
@@ -45,6 +47,9 @@ export default function DesktopShell() {
   if (split && drawer) setDrawer(false);
 
   useShortcuts();
+  // The editor has its own play button. (Something started from elsewhere still needs its bar.)
+  const playing = usePlayer((s) => s.playing);
+  const bar = path === '/editor' && !playing ? null : <PlayerBar />;
 
   if (!split) {
     // Narrow window: one page at a time, sidebar slides over it.
@@ -76,7 +81,7 @@ export default function DesktopShell() {
             </>
           ) : null}
         </View>
-        <PlayerBar />
+        {bar}
         <SettingsWindow />
       </View>
     );
@@ -102,7 +107,7 @@ export default function DesktopShell() {
           <View style={{ flex: 1 }}>{ready ? <Slot /> : null}</View>
         </View>
       </View>
-      <PlayerBar />
+      {bar}
       <SettingsWindow />
     </View>
   );
@@ -171,6 +176,7 @@ function closeActiveTab() {
 
 function useShortcuts() {
   useEffect(() => installZoomShortcuts(), []);
+  useEffect(() => installTooltips(), []);
   useEffect(() => restoreAppIcon(), []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -185,6 +191,11 @@ function useShortcuts() {
           e.preventDefault();
           useUi.setState({ settings: null });
         }
+        return;
+      }
+      // The page's own keys come first (the editor's: its space bar plays the clips, not the song below).
+      if (!typing && !e.isComposing && pageKeys.current?.(e)) {
+        e.preventDefault();
         return;
       }
       if (mod && key === 'f') {

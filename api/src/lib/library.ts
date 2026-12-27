@@ -42,6 +42,7 @@ export interface TrackRow {
 	cover_key: string | null;
 	notes: string | null;
 	notes_style?: string | null;
+	notes_bullets?: string | null;
 	artist?: string | null;
 	album?: string | null;
 	genre?: string | null;
@@ -130,8 +131,7 @@ export async function loadTracks(ctx: Ctx, userId: string, trackId?: string): Pr
 				versionCount: countByTrack.get(t.id) ?? 0,
 				tagIds: tagsByTrack.get(t.id) ?? [],
 				coverUrl: await cover(ctx, t.cover_key),
-				notes: t.notes ?? "",
-				notesStyle: t.notes_style === "list" ? "list" : "text",
+				...notesJson(t),
 				artist: t.artist ?? null,
 				album: t.album ?? null,
 				genre: t.genre ?? null,
@@ -191,4 +191,15 @@ export async function loadLibrary(ctx: Ctx, userId: string): Promise<Library> {
 export async function deleteObjects(bucket: R2Bucket, keys: (string | null | undefined)[]): Promise<void> {
 	const list = keys.filter((k): k is string => !!k);
 	for (let i = 0; i < list.length; i += 1000) await bucket.delete(list.slice(i, i + 1000));
+}
+
+/** The text and the bullet points of a song's row. */
+export const notesOfRow = (t: { notes: string | null; notes_style?: string | null; notes_bullets?: string | null }) =>
+	t.notes_bullets == null && t.notes_style === "list" ? { text: "", bullets: t.notes ?? "" } : { text: t.notes ?? "", bullets: t.notes_bullets ?? "" };
+
+function notesJson(t: Parameters<typeof notesOfRow>[0]) {
+	const { text, bullets } = notesOfRow(t);
+	const list = t.notes_style === "list";
+	// `notes` is for apps from before the two were split.
+	return { notesText: text, notesBullets: bullets, notesStyle: list ? ("list" as const) : ("text" as const), notes: list ? bullets : text };
 }

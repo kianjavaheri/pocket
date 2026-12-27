@@ -1,7 +1,7 @@
 import { StemMatcher } from "../../../shared/stems.ts";
 import { stripAudioExt, stripTitleTrailers, tempoKeyFromFilename, titleFromFilename, titleKey } from "../../../shared/types.ts";
 import { newId } from "../context.ts";
-import { type VersionRow, deleteObjects } from "./library.ts";
+import { type VersionRow, deleteObjects, notesOfRow } from "./library.ts";
 
 type Row = {
 	id: string;
@@ -13,9 +13,13 @@ type Row = {
 	status_auto: number;
 	status: string;
 	notes: string | null;
+	notes_style: string | null;
+	notes_bullets: string | null;
 	cover_key: string | null;
 	created_at: number;
 };
+
+const joinNotes = (a: string, b: string, gap: string) => (!b.trim() || a.includes(b.trim()) ? a : a.trim() ? `${a.trim()}${gap}${b.trim()}` : b.trim());
 
 /**
  * Fold `sources` into `target`: their versions, notes, tags, collection spots, share links and stems
@@ -27,12 +31,14 @@ export async function mergeTracks(DB: D1Database, bucket: R2Bucket, into: Row, s
 	// As it is now: an earlier merge in the same run may have added notes or a cover to it.
 	const target = (await DB.prepare("SELECT * FROM tracks WHERE id = ?").bind(into.id).first<Row>()) ?? into;
 	const stmts: D1PreparedStatement[] = [];
-	let notes = target.notes ?? "";
+	let { text, bullets } = notesOfRow(target);
 	let cover = target.cover_key;
 	let manual = target.status_auto ? null : target.status;
 	const orphanCovers: string[] = [];
 	for (const s of sources) {
-		if (s.notes?.trim() && !notes.includes(s.notes.trim())) notes = notes.trim() ? `${notes.trim()}\n\n${s.notes.trim()}` : s.notes.trim();
+		const theirs = notesOfRow(s);
+		text = joinNotes(text, theirs.text, "\n\n");
+		bullets = joinNotes(bullets, theirs.bullets, "\n");
 		if (!cover && s.cover_key) cover = s.cover_key;
 		else if (s.cover_key) orphanCovers.push(s.cover_key);
 		if (!manual && !s.status_auto) manual = s.status;
@@ -62,6 +68,9 @@ export async function mergeTracks(DB: D1Database, bucket: R2Bucket, into: Row, s
 	}
 	await DB.batch(stmts);
 	stmts.length = 0;
+	// Don't open on an empty side when what came along is on the other one.
+	const list = target.notes_style === "list";
+	const style = (list ? bullets : text).trim() || !(list ? text : bullets).trim() ? (list ? "list" : "text") : list ? "text" : "list";
 	// The same render saved under two names ("flies" and "flies 156BPM C#m") is one version, not two.
 	const dropped = await dropDuplicateVersions(DB, target.id, waitUntil, bucket);
 	stmts.push(
@@ -75,9 +84,9 @@ export async function mergeTracks(DB: D1Database, bucket: R2Bucket, into: Row, s
 			`UPDATE tracks SET
 			   current_version_id = (SELECT id FROM track_versions WHERE track_id = ?1 AND status = 'ready' ORDER BY created_at DESC, id DESC LIMIT 1),
 			   updated_at = MAX(updated_at, COALESCE((SELECT MAX(created_at) FROM track_versions WHERE track_id = ?1 AND status = 'ready'), 0)),
-			   notes = ?2, cover_key = ?3
+			   notes = ?2, cover_key = ?3, notes_bullets = ?4, notes_style = ?5
 			 WHERE id = ?1`,
-		).bind(target.id, notes, cover),
+		).bind(target.id, text, cover, bullets, style),
 	);
 	if (manual) stmts.push(DB.prepare("UPDATE tracks SET status = ?, status_auto = 0 WHERE id = ?").bind(manual, target.id));
 	await DB.batch(stmts);

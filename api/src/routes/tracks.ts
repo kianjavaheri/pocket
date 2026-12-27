@@ -4,7 +4,7 @@ import type { BarInfo, CompleteUploadResponse, CreateUploadResponse, SplitVersio
 import { carryBars, MAX_MARKER_NAME, MAX_MARKERS, roundBpm, sameLength, tidyMarkers } from "../../../shared/bars.ts";
 import { type AppEnv, createRouter, fail, newId, now, originOf } from "../context.ts";
 import { randomToken } from "../lib/crypto.ts";
-import { type TrackRow, type VersionRow, deleteObjects, loadLibrary, loadTracks, toVersion } from "../lib/library.ts";
+import { type TrackRow, type VersionRow, deleteObjects, loadLibrary, loadTracks, notesOfRow, toVersion } from "../lib/library.ts";
 import { fileAsStem, makeOwnSong, mergeAsVersion, regroup, splitVersion, titleTempoKey } from "../lib/stems.ts";
 import { purge, trashTrack, trashVersion } from "../lib/trash.ts";
 import { body, z } from "../lib/validate.ts";
@@ -411,6 +411,9 @@ tracks.patch("/:id", async (c) => {
 		z.object({
 			title: z.string().trim().min(1).max(200).optional(),
 			tagIds: z.array(z.string()).max(50).optional(),
+			notesText: z.string().max(20000).optional(),
+			notesBullets: z.string().max(20000).optional(),
+			/** From apps that don't know the two are separate: whichever is showing. */
 			notes: z.string().max(20000).optional(),
 			notesStyle: z.enum(["text", "list"]).optional(),
 			/** Song details; an empty string or null clears one. */
@@ -452,7 +455,16 @@ tracks.patch("/:id", async (c) => {
 	} else if (input.status === "auto") {
 		stmts.push(DB.prepare("UPDATE tracks SET status_auto = 1 WHERE id = ?").bind(t.id));
 	}
-	if (input.notes !== undefined) stmts.push(DB.prepare("UPDATE tracks SET notes = ? WHERE id = ?").bind(input.notes, t.id));
+	if (input.notes !== undefined || input.notesText !== undefined || input.notesBullets !== undefined || input.notesStyle) {
+		let { text, bullets } = notesOfRow(t);
+		if (input.notes !== undefined) {
+			// An older app switching styles sends the one turned into the other: only fill an empty one with that.
+			const switching = !!input.notesStyle && input.notesStyle !== (t.notes_style === "list" ? "list" : "text");
+			if ((input.notesStyle ?? t.notes_style) === "list") bullets = switching && bullets ? bullets : input.notes;
+			else text = switching && text ? text : input.notes;
+		}
+		stmts.push(DB.prepare("UPDATE tracks SET notes = ?, notes_bullets = ? WHERE id = ?").bind(input.notesText ?? text, input.notesBullets ?? bullets, t.id));
+	}
 	if (input.notesStyle) stmts.push(DB.prepare("UPDATE tracks SET notes_style = ? WHERE id = ?").bind(input.notesStyle, t.id));
 	for (const field of ["artist", "album", "genre", "year"] as const) {
 		const value = input[field];

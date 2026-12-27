@@ -1,4 +1,5 @@
-// iPhone: opens songs and videos as WAVs to cut from (shared/wav.ts does the cutting).
+// iPhone: opens songs and videos as WAVs to cut from (shared/edit.ts does the cutting). Kept for the
+// iPhone editor, which isn't built yet (TODO.md).
 import type { TrackVersion } from '@shared/types';
 import { readWav } from '@shared/wav';
 import { Directory, File, FileMode, Paths } from 'expo-file-system';
@@ -53,6 +54,15 @@ export async function openSong(v: TrackVersion): Promise<OpenFile> {
     drop(dir);
     throw e;
   }
+}
+
+/** For the editor on the computer. The phone has none yet. */
+export async function fetchSong(_v: TrackVersion): Promise<Blob> {
+  throw new Error('Only on the computer.');
+}
+/** An audio file picked or dropped on the computer. */
+export async function openAudio(_file: unknown, _durationMs?: number | null): Promise<OpenFile> {
+  throw new Error('Only on the computer.');
 }
 
 /** Just the sound of a video. */

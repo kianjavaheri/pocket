@@ -10,7 +10,6 @@ import { isDesktop, isMacDesktop, modKey } from '@/lib/desktop';
 import { findTrack, useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
 import { type SheetAction, ui, useUi } from '@/stores/ui';
-import { TOOLS } from '@/components/tools/shared';
 import { colors, fonts } from '@/theme';
 import { dom, dragRegion, leaveField, noSelect } from './dom';
 import {
@@ -44,6 +43,7 @@ import {
   useTabs,
   type WorkspaceTab,
 } from './tabs';
+import { type DropTarget, dropTarget, type StripSpan } from './tabDrop';
 import { useTrackDrag } from './trackDrag';
 
 export const TAB_BAR_HEIGHT = isDesktop ? 46 : 40;
@@ -797,7 +797,7 @@ function Tab({
 // ---------------------------------------------------------------- dragging tabs & groups
 
 type DragPayload = { kind: 'tab'; id: string } | { kind: 'group'; id: string };
-type DragTarget = { kind: 'group-add'; groupId: string; beforeTabId: string | null } | { kind: 'strip'; before: StripItem | null };
+type DragTarget = DropTarget;
 
 interface TabDrag {
   dragging: DragPayload | null;
@@ -809,7 +809,7 @@ interface TabDrag {
   justDropped(): boolean;
 }
 
-/** Pick up and drag a tab or group freely; drop on a group/tab to place it, or anywhere else to cancel. */
+/** Pick up and drag a tab or group freely; drop it anywhere along the strip, or away from it to cancel. */
 function useTabDrag(): TabDrag {
   const [dragging, setDragging] = useState<DragPayload | null>(null);
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
@@ -822,65 +822,57 @@ function useTabDrag(): TabDrag {
   });
 
   useEffect(() => {
-    const nextInOrder = (item: StripItem): StripItem | null => {
-      const { order } = useTabs.getState();
-      const idx = order.findIndex((o) => o.kind === item.kind && o.id === item.id);
-      return idx >= 0 ? (order[idx + 1] ?? null) : null;
+    /** How far above or below the strip still counts as on it. */
+    const REACH = 36;
+    const resolveTarget = (payload: DragPayload, x: number, y: number): DragTarget | null => {
+      const strip = document.querySelector<HTMLElement>('[data-tab-strip]');
+      const bar = strip?.getBoundingClientRect();
+      if (!strip || !bar || y < bar.top - REACH || y > bar.bottom + REACH) return null;
+      const span = (el: Element | null | undefined) => {
+        const r = el?.getBoundingClientRect();
+        return r ? { left: r.left, right: r.right } : null;
+      };
+      const find = (attr: string, id: string) => strip.querySelector(`[${attr}="${CSS.escape(id)}"]`);
+      const { tabs, order } = useTabs.getState();
+      const spans = order.flatMap((o): StripSpan[] => {
+        if (o.kind === 'tab') {
+          const s = span(find('data-tab-id', o.id));
+          return s ? [{ kind: 'tab', id: o.id, ...s }] : [];
+        }
+        const s = span(find('data-group-run', o.id));
+        const chip = span(find('data-group-id', o.id));
+        if (!s || !chip) return [];
+        const members = tabs.filter((t) => t.groupId === o.id);
+        const folded = useTabs.getState().groups.find((g) => g.id === o.id)?.collapsed;
+        return [
+          {
+            kind: 'group',
+            id: o.id,
+            ...s,
+            chip,
+            firstTabId: members.find((t) => t.id !== payload.id)?.id ?? null,
+            tabs: folded ? [] : members.flatMap((t) => { const m = span(find('data-tab-id', t.id)); return m ? [{ id: t.id, ...m }] : []; }),
+          },
+        ];
+      });
+      return dropTarget(payload, x, spans);
     };
 
-    const resolveTarget = (payload: DragPayload, x: number, y: number): DragTarget | null => {
-      const el = document.elementFromPoint(x, y) as HTMLElement | null;
-      if (!el) return null;
-      const { tabs } = useTabs.getState();
-
-      if (payload.kind === 'group') {
-        const gRun = el.closest<HTMLElement>('[data-group-run]');
-        if (gRun) {
-          const gid = gRun.dataset.groupRun!;
-          if (gid === payload.id) return null;
-          const r = gRun.getBoundingClientRect();
-          const item: StripItem = { kind: 'group', id: gid };
-          return { kind: 'strip', before: x < r.left + r.width / 2 ? item : nextInOrder(item) };
-        }
-        const tEl = el.closest<HTMLElement>('[data-tab-id]');
-        if (tEl) {
-          const t = tabs.find((x2) => x2.id === tEl.dataset.tabId);
-          if (t && !t.groupId) {
-            const r = tEl.getBoundingClientRect();
-            const item: StripItem = { kind: 'tab', id: t.id };
-            return { kind: 'strip', before: x < r.left + r.width / 2 ? item : nextInOrder(item) };
-          }
-        }
-        return el.closest('[data-tab-strip]') ? { kind: 'strip', before: null } : null;
-      }
-
-      // Dragging a tab:
-      const chip = el.closest<HTMLElement>('[data-group-id]');
-      if (chip) {
-        const gid = chip.dataset.groupId!;
-        const firstInGroup = tabs.find((t) => t.groupId === gid && t.id !== payload.id);
-        return { kind: 'group-add', groupId: gid, beforeTabId: firstInGroup?.id ?? null };
-      }
-
-      const tEl = el.closest<HTMLElement>('[data-tab-id]');
-      if (tEl) {
-        const id = tEl.dataset.tabId!;
-        const t = tabs.find((x2) => x2.id === id);
-        if (!t) return null;
-        const r = tEl.getBoundingClientRect();
-        const rightHalf = x >= r.left + r.width / 2;
-        if (t.groupId) {
-          const members = tabs.filter((m) => m.groupId === t.groupId);
-          const idx = members.findIndex((m) => m.id === t.id);
-          const beforeTabId = rightHalf ? (members[idx + 1]?.id ?? null) : t.id;
-          return { kind: 'group-add', groupId: t.groupId, beforeTabId };
-        }
-        const item: StripItem = { kind: 'tab', id: t.id };
-        return { kind: 'strip', before: rightHalf ? nextInOrder(item) : item };
-      }
-
-      // Dropped on the strip itself (e.g. just after the last item) places it at the end; outside does nothing.
-      return el.closest('[data-tab-strip]') ? { kind: 'strip', before: null } : null;
+    /** More tabs than fit: holding one at either end scrolls the strip along. */
+    let scrolling = 0;
+    const scrollAt = (x: number) => {
+      cancelAnimationFrame(scrolling);
+      const view = document.querySelector<HTMLElement>('[data-tab-strip]')?.firstElementChild as HTMLElement | null;
+      if (!view || view.scrollWidth <= view.clientWidth) return;
+      const r = view.getBoundingClientRect();
+      const by = x < r.left + 30 ? -8 : x > r.right - 30 ? 8 : 0;
+      if (!by) return;
+      const go = () => {
+        if (!state.current.dragging) return;
+        view.scrollLeft += by;
+        scrolling = requestAnimationFrame(go);
+      };
+      scrolling = requestAnimationFrame(go);
     };
 
     const move = (e: PointerEvent) => {
@@ -896,11 +888,15 @@ function useTabDrag(): TabDrag {
       }
       setPos({ x: e.clientX - p.dx, y: e.clientY - p.dy });
       setOver(resolveTarget(p.payload, e.clientX, e.clientY));
+      scrollAt(e.clientX);
     };
 
-    const end = (commit: boolean) => {
-      const { dragging: activeDrag, over: to } = state.current;
+    const end = (at: { clientX: number; clientY: number } | null) => {
+      const { dragging: activeDrag } = state.current;
+      // Where the pointer is now: a quick drop can come before the last move has been drawn.
+      const to = activeDrag && at ? resolveTarget(activeDrag, at.clientX, at.clientY) : null;
       pending.current = null;
+      cancelAnimationFrame(scrolling);
       if (!activeDrag) return;
       dropped.current = true;
       setTimeout(() => (dropped.current = false), 0);
@@ -910,7 +906,7 @@ function useTabDrag(): TabDrag {
       document.body.style.setProperty('user-select', '');
       document.body.style.setProperty('-webkit-user-select', '');
       document.body.style.setProperty('cursor', '');
-      if (!commit || !to) return;
+      if (!to) return;
       if (activeDrag.kind === 'group') {
         if (to.kind === 'strip') moveGroup(activeDrag.id, to.before);
         return;
@@ -919,10 +915,10 @@ function useTabDrag(): TabDrag {
       else moveTabToStrip(activeDrag.id, to.before);
     };
 
-    const up = () => end(true);
-    const cancel = () => end(false);
+    const up = (e: PointerEvent) => end(e);
+    const cancel = () => end(null);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && state.current.dragging) end(false);
+      if (e.key === 'Escape' && state.current.dragging) end(null);
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
@@ -1008,7 +1004,7 @@ function useTabLabel(path: string): { icon: ReactNode; title: string } {
   if (path === '/recent') return { icon: tabIc(History), title: 'Recently played' };
   if (path === '/review') return { icon: tabIc(Layers), title: 'Unsorted' };
   if (path === '/deleted') return { icon: tabIc(Trash2), title: 'Recently deleted' };
-  if (path.startsWith('/tools')) return { icon: tabIc(Scissors), title: TOOLS.find((t) => t.path === path)?.title ?? 'Tools' };
+  if (path === '/editor') return { icon: tabIc(Scissors), title: 'Editor' };
   if (path === '/collections') return { icon: tabIc(Layers), title: 'Collections' };
   return { icon: tabIc(Library), title: 'Library' };
 }

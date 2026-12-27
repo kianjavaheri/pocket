@@ -2,7 +2,7 @@
 // anything with a "local-" id here), so every screen works the same for both.
 import { carryBars, roundBpm, sameLength } from '@shared/bars';
 import { StemMatcher } from '@shared/stems';
-import { autoStatus, type Note, type NoteKind, tempoKeyFromFilename, titleFromFilename, titleKey, type SplitVersionResponse, type Track, type TrackVersion, TRASH_DAYS, type TrashItem } from '@shared/types';
+import { autoStatus, generalNotes, type Note, type NoteKind, tempoKeyFromFilename, titleFromFilename, titleKey, type SplitVersionResponse, type Track, type TrackVersion, TRASH_DAYS, type TrashItem } from '@shared/types';
 
 import type { TrackPatch, VersionPatch } from './api';
 import { ApiError } from './apiError';
@@ -215,7 +215,8 @@ export const local = {
               status: 'idea',
               statusAuto: true,
               tagIds: [],
-              notes: '',
+              notesText: '',
+              notesBullets: '',
               notesStyle: 'text',
               artist: null,
               album: null,
@@ -256,8 +257,11 @@ export const local = {
     const track = { ...rec.track };
     if (p.title !== undefined) track.title = p.title.trim() || track.title;
     if (p.tagIds) track.tagIds = [...new Set(p.tagIds)];
-    if (p.notes !== undefined) track.notes = p.notes;
-    if (p.notesStyle) track.notesStyle = p.notesStyle;
+    if (p.notesText !== undefined || p.notesBullets !== undefined || p.notesStyle) {
+      const had = generalNotes(track);
+      delete track.notes;
+      Object.assign(track, { notesText: p.notesText ?? had.text, notesBullets: p.notesBullets ?? had.bullets, notesStyle: p.notesStyle ?? track.notesStyle });
+    }
     if (p.status === 'auto') track.statusAuto = true;
     else if (p.status) Object.assign(track, { status: p.status, statusAuto: false });
     for (const k of ['artist', 'album', 'genre'] as const) if (p[k] !== undefined) track[k] = p[k]?.trim() || null;
@@ -526,6 +530,12 @@ export const local = {
       .map((v, i) => ({ ...v, versionNumber: i + 1 }));
     const a = into.track;
     const b = from.track;
+    const [mine, theirs] = [generalNotes(a), generalNotes(b)];
+    const joined = {
+      notes: undefined,
+      notesText: [mine.text.trim(), theirs.text.trim()].filter(Boolean).join('\n\n'),
+      notesBullets: [mine.bullets.trim(), theirs.bullets.trim()].filter(Boolean).join('\n'),
+    };
     const next: LocalRecord = {
       ...into,
       versions,
@@ -536,7 +546,7 @@ export const local = {
       track: {
         ...a,
         title: title?.trim() || a.title,
-        notes: [a.notes.trim(), b.notes.trim()].filter(Boolean).join('\n\n'),
+        ...joined,
         tagIds: [...new Set([...a.tagIds, ...b.tagIds])],
         artist: a.artist ?? b.artist,
         album: a.album ?? b.album,
@@ -575,7 +585,9 @@ export const local = {
         title: titleFromFilename(v.filename),
         statusAuto: true,
         tagIds: [],
-        notes: '',
+        notes: undefined,
+        notesText: '',
+        notesBullets: '',
         artist: null,
         album: null,
         genre: null,

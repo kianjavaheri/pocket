@@ -2,9 +2,15 @@
 
 Ideas we've agreed to build, but not yet.
 
-## Tools (beta), what's left
-- Audio from video, Trim and Chop are built (Tools in the sidebar, or Profile on the iPhone). They save WAV only; MP3 would need an encoder.
-- Fades, and a zoomed-in view for exact edits.
+## High priority
+- **The editor on the iPhone.** It's only on the computer so far. The clip logic (`shared/edit.ts`) and the native
+  file reader (`app/src/lib/wavFiles.ts`, `AudioConverter.swift`) can be used as they are; it needs a touch timeline and playback.
+
+## Editor (beta), what's left
+- Projects are saved on one computer only; they don't sync, and undo doesn't go back past reopening one.
+- It saves WAV only; MP3 would need an encoder.
+- One track: clips play one after the other, not on top of each other.
+- "Open in the editor" in a song's menu.
 
 ## Feedback still to come
 - A friend is going to list what bothered them in other music apps they've used. Add those here when they arrive.

@@ -1,4 +1,5 @@
 import { Upload } from 'lucide-react-native';
+import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
@@ -6,20 +7,20 @@ import { fromBrowserFile } from '@/lib/source';
 import { VIDEO_EXTENSIONS } from '@/lib/wavFiles.types';
 import { thisDevice, useUploadTo } from '@/lib/uploadTo';
 import { useAuth } from '@/stores/auth';
-import { useDroppedVideo } from '@/stores/droppedVideo';
+import { useDroppedFiles } from '@/stores/droppedFiles';
 import { ui, useUi } from '@/stores/ui';
 import { isAudioFile } from '@/stores/uploads';
 import { colors, fonts } from '@/theme';
 import { addSongs } from './localSongs';
 import { Text } from './primitives';
 
-const VIDEO_PAGE = '/tools/video';
+const EDITOR = '/editor';
 
 /** Drop audio files anywhere on the window to upload them. */
 export function DropZone() {
   const [over, setOver] = useState(false);
   const device = useUploadTo((s) => s.to === 'device');
-  const onVideo = useUi((s) => s.path === VIDEO_PAGE);
+  const editing = useUi((s) => s.path === EDITOR);
   const signedIn = useAuth((s) => s.status === 'signedIn');
 
   useEffect(() => {
@@ -48,12 +49,18 @@ export function DropZone() {
       depth = 0;
       setOver(false);
       const files = Array.from(e.dataTransfer?.files ?? []);
-      const video = files.find((f) => f.type.startsWith('video/') || VIDEO_EXTENSIONS.includes(f.name.split('.').pop()?.toLowerCase() ?? ''));
-      if (video && useUi.getState().path === VIDEO_PAGE) return useDroppedVideo.setState({ file: { name: video.name, size: video.size, blob: video } });
+      if (useUi.getState().path === EDITOR) return useDroppedFiles.setState({ files });
+      const videos = files.filter((f) => f.type.startsWith('video/') || VIDEO_EXTENSIONS.includes(f.name.split('.').pop()?.toLowerCase() ?? ''));
       const audio = files.filter((f) => isAudioFile(f.name));
       if (!audio.length) {
-        ui.toast(video ? 'For the sound of a video, open Tools → Audio from video' : 'Drop WAV, MP3, M4A, FLAC or AIFF files');
-        return;
+        if (!videos.length) return ui.toast('Drop WAV, MP3, M4A, FLAC or AIFF files');
+        return ui.toast('Pocket keeps songs. The editor can take the sound out of a video.', {
+          label: 'Open in the editor',
+          onPress: () => {
+            useDroppedFiles.setState({ files: videos });
+            router.push('/editor');
+          },
+        });
       }
       addSongs(audio.map(fromBrowserFile));
       if (audio.length < files.length) ui.toast(`Skipped ${files.length - audio.length} non-audio file(s)`);
@@ -75,8 +82,8 @@ export function DropZone() {
     <View pointerEvents="none" style={styles.overlay}>
       <View style={styles.box}>
         <Upload size={40} color={colors.accent} strokeWidth={1.4} />
-        <Text style={{ fontFamily: fonts.semibold, fontSize: 22, letterSpacing: -0.5 }}>{onVideo ? 'Drop a video to get its sound' : device ? `Drop to keep on ${thisDevice}` : 'Drop to upload'}</Text>
-        {onVideo ? null : <Text variant="caption">Same-name re-exports are saved as new versions</Text>}
+        <Text style={{ fontFamily: fonts.semibold, fontSize: 22, letterSpacing: -0.5 }}>{editing ? 'Drop to add to the editor' : device ? `Drop to keep on ${thisDevice}` : 'Drop to upload'}</Text>
+        {editing ? <Text variant="caption">Songs and videos</Text> : <Text variant="caption">Same-name re-exports are saved as new versions</Text>}
       </View>
     </View>
   );

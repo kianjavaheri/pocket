@@ -1,4 +1,4 @@
-import { bulletsToNotes, notesToBullets, type NotesStyle, type Track } from '@shared/types';
+import { bulletsToNotes, generalNotes, notesToBullets, type NotesStyle, type Track } from '@shared/types';
 import { AlignLeft, List, X } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
 import { Platform, StyleSheet, TextInput, View } from 'react-native';
@@ -17,23 +17,25 @@ const MAX_BULLETS = 12;
 const report = (e: unknown) => ui.toast(e instanceof ApiError ? e.message : 'Could not save notes.');
 const PLACEHOLDER = 'Lyrics, mix to-dos, ideas… anything not tied to a moment in the track.';
 
-async function save(track: Track, patch: { notes?: string; notesStyle?: NotesStyle }) {
+type Notes = { text: string; bullets: string; style: NotesStyle };
+type NotesPatch = { notesText?: string; notesBullets?: string; notesStyle?: NotesStyle };
+const notesOf = (t: Track): Notes => ({ ...generalNotes(t), style: t.notesStyle ?? 'text' });
+/** Only what changed: writing in one never touches the other, here or on another device. */
+const diff = (from: Notes, to: Notes): NotesPatch => ({
+  ...(to.text !== from.text ? { notesText: to.text } : {}),
+  ...(to.bullets !== from.bullets ? { notesBullets: to.bullets } : {}),
+  ...(to.style !== from.style ? { notesStyle: to.style } : {}),
+});
+const same = (a: Notes, b: Notes) => a.text === b.text && a.bullets === b.bullets && a.style === b.style;
+
+async function save(track: Track, patch: NotesPatch) {
   const updated = await api.updateTrack(track.id, patch);
   useLibrary.getState().upsertTrack(updated);
 }
 
 /**
- * Switching styles keeps what's written: text becomes one bullet (or one per "- " line if it was
- * written that way), and bullets become "- " lines of text, so switching back restores them.
- */
-function convert(notes: string, to: NotesStyle): string {
-  if (to === 'text') return notes;
-  return bulletsToNotes(notesToBullets(notes));
-}
-
-/**
- * Free-form notes for the whole track (lyrics, mix to-dos, ideas): not pinned to a time. Either
- * a text area or bullet points. Desktop: edits inline and saves as you type. iPhone: tap to edit
+ * Free-form notes for the whole track (lyrics, mix to-dos, ideas): not pinned to a time. A text
+ * area and a list of bullet points, kept apart: the switch only picks which one shows. Desktop: edits inline and saves as you type. iPhone: tap to edit
  * in a bottom sheet (which rides above the keyboard).
  */
 export function GeneralNotes({ track, title = 'Notes' }: { track: Track; title?: string }) {
@@ -67,94 +69,83 @@ export function NotesStyleToggle({ style, onChange }: { style: NotesStyle; onCha
   );
 }
 
-type Snapshot = { text: string; style: NotesStyle };
 /** Keystrokes this close together undo as one step. */
 const TYPING_GROUP_MS = 800;
-/** "type" (coalesced into one undo step per burst) or "action" (its own step: new/deleted point, style switch). */
+/** "type" (coalesced into one undo step per burst) or "action" (its own step: new/deleted point). */
 type EditKind = 'type' | 'action';
 
 function InlineNotes({ track, title }: { track: Track; title: string }) {
-  const [text, setText] = useState(track.notes ?? '');
-  const [style, setStyle] = useState<NotesStyle>(track.notesStyle ?? 'text');
+  const [notes, setNotes] = useState<Notes>(() => notesOf(track));
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
-  const focused = useRef(false);
-  const dirty = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const box = useRef<React.ComponentRef<typeof View>>(null);
-  // ⌘Z / ⌘⇧Z (⌘Y): our own history so it covers adding/deleting points and switching styles, not just typing.
-  const history = useRef({ past: [] as Snapshot[], future: [] as Snapshot[], lastAt: 0, lastKind: 'action' as EditKind });
-  const current = useRef<Snapshot>({ text, style });
-  useEffect(() => {
-    current.current = { text, style };
-  });
+  // ⌘Z / ⌘⇧Z (⌘Y): our own history so it covers adding/deleting points too, not just typing.
+  const history = useRef({ past: [] as Notes[], future: [] as Notes[], lastAt: 0, lastKind: 'action' as EditKind });
+  const current = useRef<Notes>(notes);
+  /** What's saved (or on its way there). Different from `current` = something here isn't saved yet. */
+  const saved = useRef<Notes>(notes);
+
+  const show = (next: Notes) => {
+    current.current = next;
+    setNotes(next);
+  };
 
   // Take edits from other devices, unless there's something here that isn't saved yet. (Just having
   // the cursor in the box doesn't count: saving later would write the old text over the new one.)
+  const { text: savedText, bullets: savedBullets, style: savedStyle } = notesOf(track);
   useEffect(() => {
-    if (dirty.current) return;
-    setText(track.notes ?? '');
-    setStyle(track.notesStyle ?? 'text');
-  }, [track.notes, track.notesStyle]);
+    if (!same(saved.current, current.current)) return;
+    const next = { text: savedText, bullets: savedBullets, style: savedStyle };
+    saved.current = next;
+    current.current = next;
+    setNotes(next);
+  }, [savedText, savedBullets, savedStyle]);
 
-  const flush = async (patch: { notes?: string; notesStyle?: NotesStyle }) => {
+  const flush = async () => {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
-    if (!dirty.current && !patch.notesStyle) return;
-    dirty.current = false;
+    const before = saved.current;
+    const now = current.current;
+    if (same(before, now)) return;
+    saved.current = now;
     setStatus('saving');
     try {
-      await save(track, patch);
+      await save(track, diff(before, now));
       setStatus('saved');
     } catch (e) {
-      dirty.current = true;
+      // Counts as unsaved again, so the next try sends it.
+      saved.current = before;
       setStatus('idle');
       report(e);
     }
   };
 
-  const record = (kind: EditKind) => {
+  const change = (part: Partial<Notes>, kind: EditKind = 'type') => {
     const h = history.current;
-    const now = Date.now();
-    if (!(kind === 'type' && h.lastKind === 'type' && now - h.lastAt < TYPING_GROUP_MS)) {
+    const at = Date.now();
+    if (!(kind === 'type' && h.lastKind === 'type' && at - h.lastAt < TYPING_GROUP_MS)) {
       h.past.push(current.current);
       if (h.past.length > 200) h.past.shift();
     }
     h.future = [];
-    h.lastAt = now;
+    h.lastAt = at;
     h.lastKind = kind;
-  };
-
-  const change = (v: string, kind: EditKind = 'type') => {
-    record(kind);
-    setText(v);
-    dirty.current = true;
+    show({ ...current.current, ...part });
     setStatus('idle');
     if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => void flush({ notes: v }), SAVE_AFTER_MS);
+    timer.current = setTimeout(() => void flush(), SAVE_AFTER_MS);
   };
 
-  const switchStyle = (to: NotesStyle) => {
-    record('action');
-    const next = convert(text, to);
-    setStyle(to);
-    setText(next);
-    dirty.current = true;
-    void flush({ notes: next, notesStyle: to });
+  const switchStyle = (style: NotesStyle) => {
+    // What's typed next is a new undo step, not part of the burst from before.
+    history.current.lastKind = 'action';
+    show({ ...current.current, style });
+    void flush();
   };
 
   // Leaving the page (or closing the window) mid-sentence saves what's there.
   useEffect(() => {
-    const saveNow = () => {
-      if (timer.current) clearTimeout(timer.current);
-      timer.current = null;
-      if (!dirty.current) return;
-      dirty.current = false;
-      const { text: notes, style: notesStyle } = current.current;
-      save(track, { notes, notesStyle }).catch((e) => {
-        dirty.current = true;
-        report(e);
-      });
-    };
+    const saveNow = () => void flush();
     window.addEventListener('pagehide', saveNow);
     // Couldn't save while offline: try again as soon as there's a connection.
     window.addEventListener('online', saveNow);
@@ -163,7 +154,7 @@ function InlineNotes({ track, title }: { track: Track; title: string }) {
       window.removeEventListener('online', saveNow);
       saveNow();
     };
-    // Only the ids matter, and the editor is keyed by track.
+    // flush only reads refs and the track it was made for; the editor is keyed by track.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -173,15 +164,13 @@ function InlineNotes({ track, title }: { track: Track; title: string }) {
     let armed = false;
     const inside = (n: EventTarget | null) => !!n && ((box.current as unknown as HTMLElement | null)?.contains(n as Node) ?? false);
     const onDown = (e: PointerEvent) => (armed = inside(e.target));
-    const restore = (from: Snapshot[], to: Snapshot[]) => {
+    const restore = (from: Notes[], to: Notes[]) => {
       const snap = from.pop();
       if (!snap) return;
       to.push(current.current);
       history.current.lastKind = 'action';
-      setText(snap.text);
-      setStyle(snap.style);
-      dirty.current = true;
-      void flush({ notes: snap.text, notesStyle: snap.style });
+      show(snap);
+      void flush();
     };
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || !(armed || inside(document.activeElement))) return;
@@ -205,26 +194,18 @@ function InlineNotes({ track, title }: { track: Track; title: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const focus = {
-    onFocus: () => (focused.current = true),
-    onBlur: (value: string) => {
-      focused.current = false;
-      void flush({ notes: value });
-    },
-  };
-
   return (
     <View ref={box}>
       <View style={styles.head}>
         <Text style={styles.title}>{title}</Text>
         <View style={{ flex: 1 }} />
         <Text style={styles.status}>{status === 'saving' ? 'Saving…' : status === 'saved' ? 'Saved' : ''}</Text>
-        <NotesStyleToggle style={style} onChange={switchStyle} />
+        <NotesStyleToggle style={notes.style} onChange={switchStyle} />
       </View>
-      {style === 'list' ? (
-        <BulletEditor text={text} onChange={change} {...focus} />
+      {notes.style === 'list' ? (
+        <BulletEditor text={notes.bullets} onChange={(bullets, kind) => change({ bullets }, kind)} onLeave={() => void flush()} />
       ) : (
-        <Field multiline value={text} onChangeText={(v) => change(v)} onFocus={focus.onFocus} onBlur={() => focus.onBlur(text)} placeholder={PLACEHOLDER} style={styles.area} />
+        <Field multiline value={notes.text} onChangeText={(text) => change({ text })} onBlur={() => void flush()} placeholder={PLACEHOLDER} style={styles.area} />
       )}
     </View>
   );
@@ -237,10 +218,10 @@ type InputRef = React.ComponentRef<typeof TextInput>;
  * and it becomes a real (white) point you're typing in, with a new ghost below. Enter starts a new
  * point, Backspace on an empty one removes it, and each point has an × to delete it.
  */
-function BulletEditor({ text, onChange, onFocus, onBlur }: { text: string; onChange: (v: string, kind: EditKind) => void; onFocus: () => void; onBlur: (v: string) => void }) {
+function BulletEditor({ text, onChange, onLeave }: { text: string; onChange: (v: string, kind: EditKind) => void; onLeave: () => void }) {
   const parse = (t: string) => notesToBullets(t);
   // Edited as a list (re-reading the text on every keystroke would eat trailing spaces); taken
-  // from the text again only when it changes from outside (another device, the style switch, undo).
+  // from the text again only when it changes from outside (another device, undo).
   const [bullets, setBullets] = useState(() => parse(text));
   const [seen, setSeen] = useState(text);
   if (text !== seen) {
@@ -273,8 +254,9 @@ function BulletEditor({ text, onChange, onFocus, onBlur }: { text: string; onCha
         setBullets(kept);
         const t = bulletsToNotes(kept);
         setSeen(t);
-        onBlur(t);
-      } else onBlur(text);
+        if (t !== text) onChange(t, 'type');
+      }
+      onLeave();
     }, 0);
   const startNew = () => {
     focusAt.current = bullets.length;
@@ -304,7 +286,6 @@ function BulletEditor({ text, onChange, onFocus, onBlur }: { text: string; onCha
               'type',
             )
           }
-          onFocus={onFocus}
           onBlur={leave}
           onKeyPress={(e) => {
             const ne = e.nativeEvent as unknown as KeyboardEvent;
@@ -416,8 +397,8 @@ function GhostRow({ first, onPress }: { first: boolean; onPress: () => void }) {
 }
 
 function TapToEditNotes({ track, title }: { track: Track; title: string }) {
-  const notes = track.notes ?? '';
-  const style = track.notesStyle ?? 'text';
+  const { style, ...both } = notesOf(track);
+  const notes = style === 'list' ? both.bullets : both.text;
   const bullets = style === 'list' ? notesToBullets(notes).filter((b) => b.trim()) : [];
   const edit = async () => {
     const next = await ui.prompt({
@@ -430,12 +411,12 @@ function TapToEditNotes({ track, title }: { track: Track; title: string }) {
     });
     if (next === null || next === notes) return;
     try {
-      await save(track, { notes: style === 'list' ? convert(next, 'list') : next });
+      await save(track, style === 'list' ? { notesBullets: bulletsToNotes(notesToBullets(next)) } : { notesText: next });
     } catch (e) {
       report(e);
     }
   };
-  const switchStyle = (to: NotesStyle) => void save(track, { notes: convert(notes, to), notesStyle: to }).catch(report);
+  const switchStyle = (to: NotesStyle) => void save(track, { notesStyle: to }).catch(report);
   return (
     <View>
       <View style={styles.head}>
@@ -470,7 +451,7 @@ const styles = StyleSheet.create({
   head: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8, minHeight: 24 },
   title: { fontFamily: fonts.semibold, fontSize: 12, color: colors.textDim },
   status: { fontSize: 11, color: colors.textFaint },
-  area: { minHeight: 132, paddingTop: 10, paddingBottom: 10, lineHeight: 19, textAlignVertical: 'top' },
+  area: { minHeight: 132, paddingTop: 10, paddingBottom: 10, lineHeight: 19, textAlignVertical: 'top', ...(web ? ({ overflowX: 'hidden', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } as object) : null) },
   list: { minHeight: 132, gap: 1, marginHorizontal: -8 },
   editRow: { alignItems: 'center', minHeight: 30, paddingLeft: 10, paddingRight: 4, paddingVertical: 5, borderRadius: 6 },
   dotOn: { backgroundColor: colors.text, marginTop: 0, alignSelf: 'flex-start', top: 7 },

@@ -386,7 +386,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
     cycleRepeat() {
       const cur = get().repeat;
-      get().setRepeat(cur === 'off' ? 'one' : cur === 'one' ? 'all' : 'off');
+      get().setRepeat(cur === 'off' ? 'all' : cur === 'all' ? 'one' : 'off');
     },
 
     setRepeat(repeat) {

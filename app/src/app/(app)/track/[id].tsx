@@ -1,7 +1,7 @@
 import { barAt, barText, gridOf, mapTime, snapLoop } from '@shared/bars';
 import type { Note, NoteKind, Track, TrackVersion } from '@shared/types';
 import { router, useLocalSearchParams } from 'expo-router';
-import { ArrowUpRight, CalendarDays, Check, ChevronDown, CloudDownload, Layers, Link2, ListTodo, MessageCircle, Metronome, MessageSquarePlus, MoreHorizontal, Pause, Pencil, Play, Plus, Share, SkipBack, SkipForward, Tag as TagIcon, Trash2, Upload } from 'lucide-react-native';
+import { ArrowUpRight, CalendarDays, Check, ChevronDown, CloudDownload, Layers, Link2, ListFilter, ListTodo, MessageCircle, Metronome, MessageSquarePlus, MoreHorizontal, Pause, Pencil, Play, Plus, Share, SkipBack, SkipForward, Tag as TagIcon, Trash2, Upload } from 'lucide-react-native';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, ScrollView, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
 import { GestureDetector, type LongPressGesture, ScrollView as GHScrollView } from 'react-native-gesture-handler';
@@ -100,6 +100,7 @@ function useTrack(id: string, onDeleted?: () => void) {
 
   const [allVersions, setVersions] = useState<TrackVersion[]>([]);
   const [allNotes, setNotes] = useState<Note[]>([]);
+  const [noteFilter, setNoteFilter] = useState(ALL_NOTES);
   /** Note being edited inline (desktop). */
   const [editing, setEditing] = useState<string | null>(null);
   /** The version A/B flips to: whichever one you came from. */
@@ -112,6 +113,7 @@ function useTrack(id: string, onDeleted?: () => void) {
     setShownId(id);
     setVersions([]);
     setNotes([]);
+    setNoteFilter(ALL_NOTES);
     setEditing(null);
     setPartnerId(null);
   }
@@ -161,8 +163,9 @@ function useTrack(id: string, onDeleted?: () => void) {
     const from = n.versionId && n.versionId !== playingVersion?.id ? versions.find((v) => v.id === n.versionId) : undefined;
     return from ? Math.round(mapTime(ms / 1000, from, playingVersion) * 1000) : ms;
   };
-  const notes = allNotes
-    .filter((n) => n.trackId === id)
+  const songNotes = allNotes.filter((n) => n.trackId === id);
+  const notes = songNotes
+    .filter((n) => passes(n, noteFilter))
     .map((n) => ({ ...n, atMs: noteAt(n, n.atMs), endMs: n.endMs != null ? noteAt(n, n.endMs) : null }))
     .sort((a, b) => a.atMs - b.atMs);
   const duration = playerDuration || (playingVersion?.durationMs ?? 0) / 1000;
@@ -208,6 +211,8 @@ function useTrack(id: string, onDeleted?: () => void) {
     try {
       const n = await api.addNote({ trackId: track.id, versionId: playingVersion?.id ?? null, ...spot, body, kind });
       setNotes((prev) => [...prev, n].sort((a, b) => a.atMs - b.atMs));
+      // A note you just wrote never disappears behind the filter.
+      if (!passes(n, noteFilter)) setNoteFilter(ALL_NOTES);
       syncTodos();
       return true;
     } catch (e) {
@@ -281,6 +286,23 @@ function useTrack(id: string, onDeleted?: () => void) {
   const promptEditNote = async (n: Note) => {
     const body = await ui.prompt({ title: `Note at ${noteTime(n)}`, initial: n.body, confirmLabel: 'Save', multiline: true });
     if (body) await editNote(n, body);
+  };
+
+  const filterMenu = () => {
+    const who = (value: NoteFilter['who'], label: string) => ({ label, selected: noteFilter.who === value, onPress: () => setNoteFilter({ ...noteFilter, who: value }) });
+    const kind = (value: NoteFilter['kind'], label: string) => ({ label, selected: noteFilter.kind === value, onPress: () => setNoteFilter({ ...noteFilter, kind: value }) });
+    ui.actions({
+      title: 'Show notes',
+      actions: [
+        who('all', 'From everyone'),
+        who('others', 'From others'),
+        who('mine', 'Not from others'),
+        { ...kind('all', 'To-dos and comments'), separatorBefore: true },
+        kind('todo', 'To-dos'),
+        kind('open', 'Unfinished to-dos'),
+        kind('comment', 'Comments'),
+      ],
+    });
   };
 
   const kindAction = (n: Note, ic: object) =>
@@ -378,7 +400,7 @@ function useTrack(id: string, onDeleted?: () => void) {
   return {
     track, item, playing, buffering, position, duration, progress, versions, notes, playingVersion, playPause, seek, playVersion, saveNote, deleteNote, editNote,
     promptEditNote, noteMenu, noteMenuDesktop, editing, setEditing, versionMenu, abPartner, loop, noteSpot, toggleDone, onVersionChanged, marks, loopFrac, onLoopChange,
-    grid, bars, spanText, noteTime,
+    grid, bars, spanText, noteTime, noteFilter, filterMenu, noteTotal: songNotes.length, showAllNotes: () => setNoteFilter(ALL_NOTES),
   };
 }
 
@@ -558,8 +580,9 @@ function MobileTrack(
           <GeneralNotes track={track} />
         </View>
 
-        {notes.length ? (
-          <Section title="Timestamped notes" action={{ label: 'Add', onPress: addNote }}>
+        {d.noteTotal ? (
+          <Section title="Timestamped notes" extra={<NoteFilterButton d={d} />} action={{ label: 'Add', onPress: addNote }}>
+            {notes.length ? null : <NothingShown d={d} />}
             {notes.map((n) => (
               <Touchable key={n.id} onPress={() => d.seek(duration ? n.atMs / 1000 / duration : 0)} onLongPress={() => d.noteMenu(n)} style={styles.noteRow}>
                 <NoteMark note={n} onToggle={() => d.toggleDone(n)} />
@@ -786,6 +809,8 @@ function DesktopTrack(d: TrackData) {
           <View style={twoCol ? styles.cell : styles.cellStacked}>
             <View style={styles.cellHead}>
               <Text style={styles.colTitle}>Timestamped notes</Text>
+              <View style={{ flex: 1 }} />
+              {d.noteTotal ? <NoteFilterButton d={d} /> : null}
             </View>
             <View style={styles.composer}>
               <Field
@@ -811,6 +836,7 @@ function DesktopTrack(d: TrackData) {
                 <Text style={{ fontFamily: fonts.medium, fontSize: 12, color: asTodo ? TODO_COLOR : colors.textDim }}>To-do</Text>
               </Touchable>
             </View>
+            {d.noteTotal && !notes.length ? <NothingShown d={d} /> : null}
             {notes.map((n) =>
               d.editing === n.id ? (
                 <NoteEditor key={n.id} note={n} time={d.noteTime(n)} onDone={(body) => { d.setEditing(null); if (body !== null) void d.editNote(n, body); }} />
@@ -879,6 +905,37 @@ const COMMENT_COLOR = '#8E8C88';
 const timeText = (atMs: number, endMs: number | null) => (endMs != null ? `${formatDuration(atMs)}–${formatDuration(endMs)}` : formatDuration(atMs) || '0:00');
 /** Crossed out. (A plain note never is, even if it was a finished to-do before.) */
 const isDone = (n: Note) => n.kind === 'todo' && n.doneAt != null;
+
+type NoteFilter = { who: 'all' | 'others' | 'mine'; kind: 'all' | 'todo' | 'open' | 'comment' };
+const ALL_NOTES: NoteFilter = { who: 'all', kind: 'all' };
+/** A name on a note = someone wrote it through a share link. */
+const passes = (n: Note, f: NoteFilter) =>
+  (f.who === 'all' || (f.who === 'others') === !!n.authorName) &&
+  (f.kind === 'all' || (f.kind === 'comment' ? n.kind === 'comment' : n.kind === 'todo' && (f.kind === 'todo' || !isDone(n))));
+const WHO_LABEL = { all: '', others: 'From others', mine: 'Not from others' };
+const KIND_LABEL = { all: '', todo: 'To-dos', open: 'Unfinished', comment: 'Comments' };
+
+function NoteFilterButton({ d }: { d: TrackData }) {
+  const label = [WHO_LABEL[d.noteFilter.who], KIND_LABEL[d.noteFilter.kind]].filter(Boolean).join(' · ');
+  const color = label ? colors.accent : colors.textDim;
+  return (
+    <Touchable onPress={d.filterMenu} accessibilityLabel="Filter notes" style={[styles.filter, !!label && { backgroundColor: `${colors.accent}1F` }]}>
+      <ListFilter size={web ? 13 : 15} color={color} strokeWidth={2} />
+      <Text style={{ fontFamily: fonts.medium, fontSize: web ? 12 : 14, color }}>{label || 'Filter'}</Text>
+    </Touchable>
+  );
+}
+
+function NothingShown({ d }: { d: TrackData }) {
+  return (
+    <View style={{ flexDirection: 'row', gap: 6, paddingVertical: 6 }}>
+      <Text style={{ fontSize: web ? 12.5 : 14, color: colors.textDim }}>{d.noteTotal === 1 ? 'The only note is hidden.' : `All ${d.noteTotal} notes are hidden.`}</Text>
+      <Touchable onPress={d.showAllNotes}>
+        <Text style={{ fontFamily: fonts.medium, fontSize: web ? 12.5 : 14, color: colors.text }}>Show all</Text>
+      </Touchable>
+    </View>
+  );
+}
 
 /** To-dos get a checkbox; plain notes get a quiet bubble so they read as "not a task". */
 function NoteMark({ note, onToggle }: { note: Note; onToggle: () => void }) {
@@ -1191,11 +1248,12 @@ function HoverRow({
   );
 }
 
-function Section({ title, action, children }: { title: string; action?: { label: string; onPress: () => void }; children: React.ReactNode }) {
+function Section({ title, extra, action, children }: { title: string; extra?: React.ReactNode; action?: { label: string; onPress: () => void }; children: React.ReactNode }) {
   return (
     <View style={{ marginTop: 28 }}>
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
         <Text style={styles.colTitle}>{title}</Text>
+        {extra ? <View style={{ flex: 1, alignItems: 'flex-end', marginRight: 14 }}>{extra}</View> : null}
         {action ? (
           <Touchable onPress={action.onPress}>
             <Text style={{ fontFamily: fonts.medium, color: colors.textDim, fontSize: 14 }}>{action.label}</Text>
@@ -1237,6 +1295,7 @@ const styles = StyleSheet.create({
   cell: { flex: 1, minWidth: 0 },
   /** One under the other: as tall as what's in it (sharing the height made them overlap). */
   cellStacked: { minWidth: 0, flexGrow: 0, flexShrink: 0, flexBasis: 'auto' },
+  filter: { flexDirection: 'row', alignItems: 'center', gap: 5, height: web ? 24 : 30, paddingHorizontal: 8, borderRadius: 7, marginRight: web ? -4 : 0 },
   cellHead: { flexDirection: 'row', alignItems: 'center', minHeight: 24, marginBottom: 8 },
   dNote: { flexDirection: 'row', gap: 10, paddingVertical: 4, marginTop: 1 },
   composer: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 },

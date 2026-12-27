@@ -10,7 +10,7 @@ import { Avatar } from '@/components/Cover';
 import { addSongs } from '@/components/localSongs';
 import { IconButton, Text } from '@/components/primitives';
 import { createTag } from '@/components/TagManager';
-import { BetaTag } from '@/components/tools/shared';
+import { BetaTag } from '@/components/tools/BetaTag';
 import { UploadTray } from '@/components/UploadTray';
 import { chooseWatchFolder, isDesktop, isMacDesktop, modKey, useWatcher } from '@/lib/desktop';
 import { pickAudio } from '@/lib/pick';
@@ -21,7 +21,7 @@ import { useUi } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
 import { dom, dragRegion } from './dom';
 import { TAB_BAR_HEIGHT } from './TabBar';
-import { openInNewTab, toggleSidebar } from './tabs';
+import { activateTab, openInNewTab, toggleSidebar, useTabs } from './tabs';
 import { focusListSearch } from './TrackTable';
 
 export async function importFiles() {
@@ -144,7 +144,13 @@ export function Sidebar({ style, onNavigate, hideToggle }: { style?: object; onN
         {!collections.length ? <Hint label="New collection" sub="A pack for an artist, or a playlist" onPress={() => void createCollection()} /> : null}
 
         <SectionHead title="Extras" />
-        <NavRow path="/tools" under icon={ic(Scissors)} label="Tools" tag={<BetaTag />} onPress={nav('/tools')} />
+        <NavRow path="/editor" icon={ic(Scissors)} label="Editor" tag={<BetaTag />} onPress={() => {
+            // There's one project, so one tab with it is enough.
+            const open = useTabs.getState().tabs.find((t) => t.path === '/editor');
+            if (!open) return nav('/editor')();
+            activateTab(open.id);
+            onNavigate?.();
+          }} />
       </ScrollView>
 
       <View style={{ paddingHorizontal: 8 }}>

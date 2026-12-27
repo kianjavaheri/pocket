@@ -37,7 +37,8 @@ import { kv } from './storage';
 export interface TrackPatch {
   title?: string;
   tagIds?: string[];
-  notes?: string;
+  notesText?: string;
+  notesBullets?: string;
   notesStyle?: NotesStyle;
   status?: TrackStatus | 'auto';
   artist?: string | null;

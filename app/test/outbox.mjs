@@ -30,7 +30,7 @@ let n = 0;
 const load = async () => import(`${pathToFileURL(out)}?${n++}`);
 
 const srv = { online: true, broken: 0, log: [], delay: 0, loseAnswer: false, tracks: {}, notes: {}, versions: {}, tags: ['a', 'b', 'c'] };
-const mk = (id, x = {}) => (srv.tracks[id] = { id, title: id, notes: '', notesStyle: 'text', tagIds: [], status: 'idea', statusAuto: true, versionCount: 1, artist: null, album: null, genre: null, year: null, currentVersion: { id: `${id}-v1`, bpm: 100, key: null, bpmManual: false, keyManual: false }, ...x });
+const mk = (id, x = {}) => (srv.tracks[id] = { id, title: id, notesText: '', notesBullets: '', notesStyle: 'text', tagIds: [], status: 'idea', statusAuto: true, versionCount: 1, artist: null, album: null, genre: null, year: null, currentVersion: { id: `${id}-v1`, bpm: 100, key: null, bpmManual: false, keyManual: false }, ...x });
 let ApiErr;
 async function send(method, path, body) {
   await sleep(srv.delay);
@@ -85,8 +85,8 @@ is('merge: from nothing', mt('', 'mine', 'theirs'), 'theirs\nmine');
 is('merge: I cleared it, they added', mt('1\n2', '', '1\n2\n3').includes('3'), true);
 
 // ---- online
-const t = m.outbox.track(structuredClone(mk('s1', { notes: 'one' })));
-is('online: shown as is', t.notes, 'one');
+const t = m.outbox.track(structuredClone(mk('s1', { notesText: 'one', notesBullets: '- a' })));
+is('online: shown as is', t.notesText, 'one');
 is('online: saved', (await m.outbox.updateTrack('s1', { title: 'New' })).title, 'New');
 is('online: no extra requests', srv.log, ['PATCH /api/tracks/s1']);
 is('online: refusal reaches the caller', await m.outbox.updateTrack('s1', { title: 'refused' }).catch((e) => e.message), 'No.');
@@ -98,15 +98,15 @@ is('online: nothing left behind', [store.has('pocket.outbox.u'), toasts], [false
 
 // ---- edits that overtake each other
 srv.delay = 15;
-const typed = ['one\nt', 'one\ntw', 'one\ntwo'].map((notes) => m.outbox.updateTrack('s1', { notes }));
+const typed = ['one\nt', 'one\ntw', 'one\ntwo'].map((notesText) => m.outbox.updateTrack('s1', { notesText }));
 await Promise.all(typed);
 srv.delay = 0;
-is('typing: last one wins', srv.tracks.s1.notes, 'one\ntwo');
+is('typing: last one wins', srv.tracks.s1.notesText, 'one\ntwo');
 
 // ---- offline
 srv.online = false;
-const off = await m.outbox.updateTrack('s1', { notes: 'one\ntwo\nmine', tagIds: ['a'], status: 'done' });
-is('offline: shown', [off.notes, off.tagIds, off.status, off.statusAuto], ['one\ntwo\nmine', ['a'], 'done', false]);
+const off = await m.outbox.updateTrack('s1', { notesText: 'one\ntwo\nmine', notesBullets: '- a\n- mine', notesStyle: 'list', tagIds: ['a'], status: 'done' });
+is('offline: shown', [off.notesText, off.notesBullets, off.notesStyle, off.tagIds, off.status, off.statusAuto], ['one\ntwo\nmine', '- a\n- mine', 'list', ['a'], 'done', false]);
 await m.outbox.updateTrack('s1', { artist: 'Me' });
 is('offline: told once', toasts.length, 1);
 is('offline: one edit per song', m.useOutbox.getState().waiting, 1);
@@ -123,11 +123,12 @@ await sleep(5);
 m.outbox.reset();
 m = await start();
 is('restart: still waiting', m.useOutbox.getState().waiting, 5);
-Object.assign(srv.tracks.s1, { notes: 'one\ntheirs\ntwo', tagIds: ['b'], title: 'Renamed elsewhere' });
+Object.assign(srv.tracks.s1, { notesText: 'one\ntheirs\ntwo', notesBullets: '- theirs\n- a', tagIds: ['b'], title: 'Renamed elsewhere' });
 let synced = 0;
 m.outbox.setOnSynced(() => synced++);
 await back(m);
-is('back: notes combined', srv.tracks.s1.notes, 'one\ntheirs\ntwo\nmine');
+is('back: notes combined', srv.tracks.s1.notesText, 'one\ntheirs\ntwo\nmine');
+is('back: bullet points combined on their own', srv.tracks.s1.notesBullets, '- theirs\n- a\n- mine');
 is('back: tags combined', srv.tracks.s1.tagIds, ['b', 'a']);
 is('back: their title stays', [srv.tracks.s1.title, srv.tracks.s1.artist, srv.tracks.s1.status], ['Renamed elsewhere', 'Me', 'done']);
 is('back: notes', [srv.notes[note.id].body, srv.notes[n2.id].doneAt], ['kick fine', 1]);

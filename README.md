@@ -52,10 +52,15 @@ shared/   Dependency-free TS shared by api/ and app/: wire types, design tokens,
   (hashed in D1, 180-day sliding expiry).
 - **Passwords**: changing one takes the current password, or signing in with Apple again (iPhone).
   It signs out every other device. Forgotten ones use an emailed code (see “Password emails”).
-- **Tools (beta)**: audio from video, trim and chop. `shared/wav.ts` cuts WAVs without re-encoding and
-  `shared/mp4.ts` finds the sound in MP4/MOV without reading the picture. Other formats are decoded first
-  (`app/src/lib/wavFiles.web.ts`; on the iPhone `modules/pocket-analysis/ios/AudioConverter.swift`).
-  Results are always new versions, songs or files.
+- **Editor (beta, computer only)**: `/editor`, in the sidebar. Songs and videos become clips on one track, modelled
+  on FL Studio's playlist. `shared/edit.ts` holds every clip operation and writes the result (files of the same kind
+  are copied byte for byte; mixed ones become 24-bit at the highest rate). `app/src/components/editor/` is the page:
+  `store.ts` (project and undo), `transport.ts` (playback), `timeline.ts` (canvas), `save.ts`, `projects.ts` (projects save themselves
+  in the browser's IndexedDB `pocket-editor`, with a copy of every file in them; nothing is uploaded). `shared/mp4.ts` finds
+  the sound in MP4/MOV without reading the picture; other formats are decoded first (`app/src/lib/wavFiles.web.ts`).
+  `wavFiles.ts` and `AudioConverter.swift` do that on the iPhone, for the editor it doesn't have yet.
+- **Song notes**: text and bullet points are two separate things (`notesText`, `notesBullets`); `notesStyle` is which
+  one shows. The old `notes` field is still sent and accepted for app builds from before the split.
 - **Share links**: `/s/<token>` is a standalone player page; links can be revoked.
 
 ## Develop

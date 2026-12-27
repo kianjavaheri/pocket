@@ -1,7 +1,7 @@
 // Edits to songs, versions and notes on their way to the server. Each one is written down first and
 // sent right away; without a connection it waits here (across restarts) and goes out once there is one.
 // Until then everything the server says is shown with the waiting edits on top.
-import { autoStatus, type BarInfo, type Note, type NoteKind, type Track, type TrackVersion } from '@shared/types';
+import { autoStatus, type BarInfo, generalNotes, type Note, type NoteKind, type Track, type TrackVersion } from '@shared/types';
 import { create } from 'zustand';
 
 import type { TrackPatch } from './api';
@@ -14,7 +14,7 @@ export type NewNote = { trackId: string; versionId: string | null; atMs: number;
 export type TempoKeyPatch = { bpm?: number | null; key?: string | null; bars?: BarInfo | null };
 
 type Change =
-  | { kind: 'track'; trackId: string; patch: TrackPatch; base: { notes?: string; tagIds?: string[] } }
+  | { kind: 'track'; trackId: string; patch: TrackPatch; base: { notesText?: string; notesBullets?: string; tagIds?: string[] } }
   | { kind: 'version'; trackId: string; versionId: string; patch: TempoKeyPatch }
   | { kind: 'noteAdd'; note: Note }
   | { kind: 'noteUpdate'; noteId: string; patch: NotePatch; at: number }
@@ -88,7 +88,11 @@ function patchTrack(t: Track, op: Extract<Op, { kind: 'track' }>): Track {
   const next = { ...t, ...rest, ...(title ? { title } : {}) };
   for (const k of ['artist', 'album', 'genre'] as const) if (next[k] === '') next[k] = null;
   if (tagIds) next.tagIds = withTags(t.tagIds, op.base.tagIds, tagIds);
-  if (op.patch.notes !== undefined && op.base.notes !== undefined) next.notes = mergeText(op.base.notes, op.patch.notes, t.notes);
+  const had = generalNotes(t);
+  if (op.patch.notesText !== undefined) next.notesText = mergeText(op.base.notesText ?? had.text, op.patch.notesText, had.text);
+  if (op.patch.notesBullets !== undefined) next.notesBullets = mergeText(op.base.notesBullets ?? had.bullets, op.patch.notesBullets, had.bullets);
+  // A copy saved before the two were split: settle which one it was before the style changes.
+  if (op.patch.notesStyle) Object.assign(next, { notesText: next.notesText ?? had.text, notesBullets: next.notesBullets ?? had.bullets });
   if (status === 'auto') Object.assign(next, { statusAuto: true, status: autoStatus(t.versionCount) });
   else if (status) Object.assign(next, { statusAuto: false, status });
   return next;
@@ -135,10 +139,12 @@ async function deliver(op: Op): Promise<void> {
   switch (op.kind) {
     case 'track': {
       const patch = { ...op.patch };
-      if (op.late && (patch.notes !== undefined || patch.tagIds)) {
+      if (op.late && (patch.notesText !== undefined || patch.notesBullets !== undefined || patch.tagIds)) {
         // Someone may have changed it on another device meanwhile: add to what's there, don't replace it.
         const now = await send<Track>('GET', `/api/tracks/${op.trackId}`);
-        if (patch.notes !== undefined) patch.notes = mergeText(op.base.notes ?? '', patch.notes, now.notes).slice(0, 20000);
+        const there = generalNotes(now);
+        if (patch.notesText !== undefined) patch.notesText = mergeText(op.base.notesText ?? '', patch.notesText, there.text).slice(0, 20000);
+        if (patch.notesBullets !== undefined) patch.notesBullets = mergeText(op.base.notesBullets ?? '', patch.notesBullets, there.bullets).slice(0, 20000);
         if (patch.tagIds) patch.tagIds = withTags(now.tagIds, op.base.tagIds, patch.tagIds);
       }
       const put = () => send<Track>('PATCH', `/api/tracks/${op.trackId}`, patch);
@@ -419,7 +425,8 @@ export const outbox = {
   async updateTrack(id: string, patch: TrackPatch): Promise<Track> {
     const known = tracks.get(id);
     const shown = known && showTrack(known);
-    const base = { ...(patch.notes !== undefined ? { notes: shown?.notes } : {}), ...(patch.tagIds ? { tagIds: shown?.tagIds } : {}) };
+    const had = shown && generalNotes(shown);
+    const base = { ...(patch.notesText !== undefined ? { notesText: had?.text } : {}), ...(patch.notesBullets !== undefined ? { notesBullets: had?.bullets } : {}), ...(patch.tagIds ? { tagIds: shown?.tagIds } : {}) };
     await save({ kind: 'track', trackId: id, patch, base });
     const now = tracks.get(id);
     if (!now) throw gone();

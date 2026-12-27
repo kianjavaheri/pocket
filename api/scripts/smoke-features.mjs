@@ -86,6 +86,17 @@ assert(up.track.currentVersion.bpm === 72 && up.track.currentVersion.bpmManual, 
 r = await api("PATCH", `/api/tracks/${trackId}/versions/${up.track.currentVersion.id}`, { bpm: null });
 assert(r.json.bpm === null && !r.json.bpmManual && !r.json.analyzed, "clearing manual bpm re-arms detection");
 
+// --- general notes: text and bullet points apart, older apps still work
+const gen = async (patch) => { const x = (await api("PATCH", `/api/tracks/${trackId}`, patch)).json; return [x.notesText, x.notesBullets, x.notesStyle, x.notes].join("|"); };
+let g = await gen({ notesText: "words" });
+assert(g === "words||text|words", `text: ${g}`);
+g = await gen({ notesStyle: "list", notesBullets: "- a" });
+assert(g === "words|- a|list|- a", `points beside it: ${g}`);
+g = await gen({ notes: "- b" });
+assert(g === "words|- b|list|- b", `older app edits what's showing: ${g}`);
+g = await gen({ notes: "- b", notesStyle: "text" });
+assert(g === "words|- b|text|words", `older app switching replaces nothing: ${g}`);
+
 // --- notes: kinds, ranges, done, to-do list
 r = await api("POST", "/api/notes", { trackId, atMs: 30000, body: "kick too loud", kind: "todo" });
 assert(r.json.kind === "todo", "marked as a to-do");

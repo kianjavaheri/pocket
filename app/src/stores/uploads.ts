@@ -1,5 +1,5 @@
 import { nativeUploads, type NativeUpload } from '../../modules/pocket-uploads';
-import { AUDIO_EXTENSIONS, type CompleteUploadResponse, type CreateUploadRequest, type Track, type TrackVersion } from '@shared/types';
+import { AUDIO_EXTENSIONS, type CompleteUploadResponse, type CreateUploadRequest, generalNotes, type Track, type TrackVersion } from '@shared/types';
 import { create } from 'zustand';
 
 import { api, API_URL, ApiError, direct } from '@/lib/api';
@@ -302,7 +302,8 @@ export const useUploads = create<UploadsState>((set, get) => {
           const track = await direct.updateTrack(cloudId, {
             title: t.title,
             tagIds: t.tagIds.filter((x) => known.has(x)),
-            notes: t.notes,
+            notesText: generalNotes(t).text,
+            notesBullets: generalNotes(t).bullets,
             notesStyle: t.notesStyle,
             status: t.statusAuto ? 'auto' : t.status,
             artist: t.artist,
