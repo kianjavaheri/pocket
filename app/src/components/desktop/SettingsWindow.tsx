@@ -15,7 +15,8 @@ import { useSeekStyle } from '@/components/seekStyle';
 import { askToSignOut, fmtBytes, renameMe, REPEAT_OPTIONS, storageOf } from '@/components/settingsActions';
 import { setSpelling, type Spelling, useSpelling } from '@/components/tempoKeyFilter';
 import { API_URL } from '@/lib/api';
-import { askAboutExisting, chooseWatchFolder, clearWatchFolder, isDesktop, isMacDesktop, loadBackground, setBackground, useBackground, useWatcher } from '@/lib/desktop';
+import { isDesktop, isMacDesktop, loadBackground, setBackground, useBackground } from '@/lib/desktop';
+import { askAboutExisting, chooseWatchFolder, clearWatchFolder, useWatcher } from '@/lib/exportWatcher';
 import { type Sort, SORT_LABEL, sortChoices, useSort } from '@/lib/libraryView';
 import { useOutbox } from '@/lib/outbox';
 import { thisDevice, type UploadTo, useUploadTo } from '@/lib/uploadTo';
@@ -185,7 +186,7 @@ function useSections(): Section[] {
         items: [
           {
             label: watcher.folder ? 'Folder' : 'Watch an export folder',
-            description: watcher.folder ?? 'Pick the folder FL Studio renders to. New exports upload by themselves, and a re-render with the same name becomes a new version.',
+            description: watcher.folder ?? 'Pick the folder FL Studio renders to. New exports in it, and in the folders inside it, upload by themselves.',
             words: 'watch fl studio render bounce export',
             error: watcher.error,
             control: <Button title={watcher.folder ? 'Change' : 'Choose folder'} variant={watcher.folder ? 'secondary' : 'primary'} onPress={() => void chooseWatchFolder()} />,
@@ -194,7 +195,7 @@ function useSections(): Section[] {
             ? [
                 {
                   label: 'Upload',
-                  description: 'A re-render with the same name becomes a new version.',
+                  description: 'The same name in the same folder becomes a new version. The same name in another folder is a song of its own.',
                   words: 'watch existing new exports',
                   control: (
                     <Dropdown

@@ -55,10 +55,13 @@ shared/   Dependency-free TS shared by api/ and app/: wire types, design tokens,
 - **Editor (beta, computer only)**: `/editor`, in the sidebar. Songs and videos become clips on one track, modelled
   on FL Studio's playlist. `shared/edit.ts` holds every clip operation and writes the result (files of the same kind
   are copied byte for byte; mixed ones become 24-bit at the highest rate). `app/src/components/editor/` is the page:
-  `store.ts` (project and undo), `transport.ts` (playback), `timeline.ts` (canvas), `save.ts`, `projects.ts` (projects save themselves
+  `store.ts` (project and undo), `transport.ts` (playback), `timeline.ts` (canvas), `Export.tsx` (the Export button
+  and its panel, ⌘E), `exporting.ts` (an export's progress), `save.ts` (makes the files), `projects.ts` (projects save themselves
   in the browser's IndexedDB `pocket-editor`, with a copy of every file in them; nothing is uploaded). `shared/mp4.ts` finds
   the sound in MP4/MOV without reading the picture; other formats are decoded first (`app/src/lib/wavFiles.web.ts`).
   `wavFiles.ts` and `AudioConverter.swift` do that on the iPhone, for the editor it doesn't have yet.
+- **Producers**: `tracks.producer`, apart from the artist; several names separated by commas (`producersOf` in
+  `shared/types.ts`). Shown as a pill in the song list, picked from a song's menu, filtered with the Producer button.
 - **Song notes**: text and bullet points are two separate things (`notesText`, `notesBullets`); `notesStyle` is which
   one shows. The old `notes` field is still sent and accepted for app builds from before the split.
 - **Share links**: `/s/<token>` is a standalone player page; links can be revoked.
@@ -80,7 +83,8 @@ node ../app/test/outbox.mjs           # offline edits
 node ../app/test/local-trash.mjs      # Recently deleted, device-only songs
 node ../app/test/phone-start.mjs      # every iPhone screen loads (no browser-only code on start)
 node ../app/test/web-audio.mjs        # desktop playback after sitting idle or asleep
-node ../app/test/export-folder.mjs    # what the desktop export folder uploads
+node ../app/test/export-folder.mjs    # the desktop export folder: uploads, moves, copies, deletes, collections
+(cd ../desktop/src-tauri && cargo test --lib)   # moving and deleting files on disk
 node ../app/test/bars.mjs             # tempo and markers from WAVs, bar counting (add a .wav path to see what one says)
 node ../app/test/resume.mjs           # opens where you left off
 node ../app/modules/pocket-uploads/test/run.mjs   # iPhone background uploads, run on the Mac against :8788
@@ -135,7 +139,20 @@ your Mac, set *Product → Scheme → Edit Scheme → Run → Build Configuratio
 
 Tauri shell around the web build (overlay title bar — no visible title bar, traffic lights sit in
 the sidebar), plus an **export-folder watcher**: sidebar → “Watch export folder…” (or Profile →
-Export folder) → pick FL Studio's render folder; new/re-rendered audio uploads automatically.
+Export folder) → pick FL Studio's render folder; new/re-rendered audio uploads automatically, also from
+the folders inside it.
+
+**Files** (sidebar, desktop app only) shows that folder as it is on disk. Moving, renaming and deleting there
+does it to the real files (`desktop/src-tauri/src/files.rs`, nothing outside the folder, never over another
+file). Which song a file belongs to is kept per computer and account:
+
+- The same name in the same folder is a new version. The same name in another folder is a song of its own, and
+  Pocket asks in a corner whether it's a version; the answer is remembered for that file.
+- Moved, renamed or copied files keep their song, wherever that was done.
+- Files deleted outside Pocket: it asks whether to keep their songs.
+- Right-click a folder → **Turn into a collection**, which can keep adding the folder's new songs.
+
+The rules are in `app/src/lib/exportFiles.ts`, the watching in `exportWatcher.web.ts`, the page in `app/src/components/files/`.
 
 ```sh
 cd desktop

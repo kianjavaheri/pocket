@@ -1,5 +1,5 @@
 // BPM and key filters: the panels behind the BPM and Key pills (a sheet on the phone, a popover on desktop).
-import { useMemo, useState } from 'react';
+import { type ReactNode, useMemo, useState } from 'react';
 import { type GestureResponderEvent, Platform, StyleSheet, View } from 'react-native';
 import { create } from 'zustand';
 
@@ -246,18 +246,6 @@ function KeyPanel({ initial, onChange }: { initial: KeyFilter | null; onChange: 
 
   return (
     <View style={styles.panel}>
-      <Segments
-        value={spelling}
-        options={[
-          { id: 'sharps', label: 'Sharps' },
-          { id: 'flats', label: 'Flats' },
-        ]}
-        onChange={(id) => {
-          setSpelling(id);
-          // The pill spells it out too.
-          if (filter.root !== null) onChange({ ...filter });
-        }}
-      />
       <View style={{ gap: GAP }}>
         <View style={styles.keys}>
           <View style={{ flex: 0.5 }} />
@@ -288,7 +276,21 @@ function KeyPanel({ initial, onChange }: { initial: KeyFilter | null; onChange: 
           </View>
         ))}
       </View>
-      <Footer canClear={filter.root !== null || filter.mode !== null} onClear={() => pick({ root: null, mode: null })} onDone={ui.dismiss} />
+      <Footer canClear={filter.root !== null || filter.mode !== null} onClear={() => pick({ root: null, mode: null })} onDone={ui.dismiss}>
+        <Segments
+          small
+          value={spelling}
+          options={[
+            { id: 'sharps', label: '♯', name: 'Sharps' },
+            { id: 'flats', label: '♭', name: 'Flats' },
+          ]}
+          onChange={(id) => {
+            setSpelling(id);
+            // The pill spells it out too.
+            if (filter.root !== null) onChange({ ...filter });
+          }}
+        />
+      </Footer>
     </View>
   );
 }
@@ -309,32 +311,44 @@ function Choice({ label, active, dim, dark, onPress }: { label: string; active: 
 
 // ---------------------------------------------------------------- shared
 
-/** Two pills side by side, like the filters above the library. */
-function Segments<T extends string>({ value, options, onChange }: { value: T; options: { id: T; label: string }[]; onChange: (id: T) => void }) {
+/** A switch between two: as wide as the panel, or `small` with just a sign on each side. */
+function Segments<T extends string>({ value, options, onChange, small }: { value: T; options: { id: T; label: string; name?: string }[]; onChange: (id: T) => void; small?: boolean }) {
   return (
-    <View style={styles.segments}>
+    <View style={[styles.segments, small && styles.segmentsSmall]}>
+      <View
+        pointerEvents="none"
+        style={[
+          styles.segmentOn,
+          { width: `${100 / options.length}%`, left: `${(100 / options.length) * options.findIndex((o) => o.id === value)}%` },
+          web && ({ transition: 'left .24s cubic-bezier(.3,1.2,.5,1)' } as object),
+        ]}
+      />
       {options.map((o) => (
         <Touchable
           key={o.id}
           onPress={() => onChange(o.id)}
           haptics
           accessibilityRole="button"
+          accessibilityLabel={o.name ?? o.label}
           accessibilityState={{ selected: value === o.id }}
+          {...(web && o.name ? { dataSet: { hint: o.name } } : null)}
           hitSlop={{ top: 6, bottom: 6 }}
-          style={[styles.segment, value === o.id && { backgroundColor: colors.text }]}>
-          <Text style={{ fontFamily: fonts.medium, fontSize: web ? 12 : 13, color: value === o.id ? colors.accentText : colors.text }}>{o.label}</Text>
+          style={styles.segment}>
+          <Text style={{ fontFamily: fonts.medium, fontSize: small ? (web ? 14 : 17) : web ? 12.5 : 14, color: value === o.id ? colors.text : colors.textDim }}>{o.label}</Text>
         </Touchable>
       ))}
     </View>
   );
 }
 
-function Footer({ canClear, onClear, onDone }: { canClear: boolean; onClear: () => void; onDone: () => void }) {
+function Footer({ canClear, onClear, onDone, children }: { canClear: boolean; onClear: () => void; onDone: () => void; children?: ReactNode }) {
   return (
     <View style={styles.footer}>
       <Touchable onPress={onClear} disabled={!canClear} haptics hitSlop={8}>
         <Text style={{ fontFamily: fonts.medium, fontSize: web ? 13 : 15, color: colors.textDim }}>Clear</Text>
       </Touchable>
+      <View style={{ flex: 1 }} />
+      {children}
       <Button title="Done" size="sm" pill onPress={onDone} />
     </View>
   );
@@ -344,8 +358,11 @@ const GAP = web ? 5 : 7;
 const LINE = web ? '#2E2E33' : '#2A2A2F';
 const styles = StyleSheet.create({
   panel: { gap: web ? 12 : 18, paddingTop: web ? 6 : 4, paddingBottom: web ? 2 : 4 },
-  segments: { flexDirection: 'row', gap: web ? 6 : 8 },
-  segment: { height: web ? 26 : 32, paddingHorizontal: web ? 12 : 16, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: web ? '#26262A' : colors.surfaceHigh },
+  segments: { flexDirection: 'row', height: web ? 32 : 40, borderRadius: web ? 9 : 12, backgroundColor: web ? '#101012' : colors.bg },
+  segmentsSmall: { width: web ? 60 : 84, height: web ? 28 : 36, marginRight: web ? 8 : 12 },
+  segment: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  // The gap around it is a border in the switch's own color, so it stays exactly half of it.
+  segmentOn: { position: 'absolute', top: 0, bottom: 0, borderRadius: web ? 9 : 12, borderWidth: 2, borderColor: web ? '#101012' : colors.bg, backgroundColor: web ? '#34343A' : '#2A2A2F' },
   fields: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   field: { flex: 1, minWidth: 0, textAlign: 'center', fontVariant: ['tabular-nums'], backgroundColor: web ? '#101012' : colors.bg },
   slider: { height: web ? 20 : 32, justifyContent: 'center' },
@@ -364,7 +381,6 @@ const styles = StyleSheet.create({
   footer: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
     paddingTop: web ? 10 : 14,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: LINE,

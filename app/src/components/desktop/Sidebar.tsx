@@ -1,6 +1,6 @@
-import { STATUS_COLORS, TRACK_STATUSES, type Collection } from '@shared/types';
+import { STATUS_COLORS, TRACK_STATUSES, type Collection, type Track } from '@shared/types';
 import { router } from 'expo-router';
-import { FolderSync, History, Layers, Library, ListTodo, PanelLeft, Plus, Scissors, Search, Settings } from 'lucide-react-native';
+import { AudioLines, Folder, FolderSync, History, Layers, Library, ListTodo, PanelLeft, Plus, Search, Settings, Volume2 } from 'lucide-react-native';
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 
@@ -10,15 +10,19 @@ import { Avatar } from '@/components/Cover';
 import { addSongs } from '@/components/localSongs';
 import { IconButton, Text } from '@/components/primitives';
 import { createTag } from '@/components/TagManager';
-import { BetaTag } from '@/components/tools/BetaTag';
 import { UploadTray } from '@/components/UploadTray';
-import { chooseWatchFolder, isDesktop, isMacDesktop, modKey, useWatcher } from '@/lib/desktop';
+import { isDesktop, isMacDesktop, modKey } from '@/lib/desktop';
+import { chooseWatchFolder, useWatcher } from '@/lib/exportWatcher';
+import { recentlyPlayed } from '@/lib/history';
+import { filterTracks, useSort } from '@/lib/libraryView';
 import { pickAudio } from '@/lib/pick';
 import { useAuth } from '@/stores/auth';
+import { useDownloads } from '@/stores/downloads';
 import { useLibrary, useStemSuggestions } from '@/stores/library';
+import { usePlayer } from '@/stores/player';
 import { openTodoCount, useTodos } from '@/stores/todos';
-import { useUi } from '@/stores/ui';
-import { colors, fonts } from '@/theme';
+import { ui, useUi } from '@/stores/ui';
+import { colors, fonts, playingBg } from '@/theme';
 import { dom, dragRegion } from './dom';
 import { TAB_BAR_HEIGHT } from './TabBar';
 import { activateTab, openInNewTab, toggleSidebar, useTabs } from './tabs';
@@ -27,6 +31,27 @@ import { focusListSearch } from './TrackTable';
 export async function importFiles() {
   addSongs(await pickAudio(true));
 }
+
+/** Double-click: plays that page's songs, in the order it shows them. */
+const playPage = (path: string, songs: Track[]) => {
+  const list = filterTracks(songs, { sort: useSort.getState().sort }, useDownloads.getState().files).filter((t) => t.currentVersion);
+  if (list.length) void usePlayer.getState().playTracks(list.map((t) => t.id), undefined, path);
+  else ui.toast('There’s nothing to play there yet.');
+};
+const playAllSongs = () => playPage('/', useLibrary.getState().tracks);
+const playStatus = (id: string) => playPage(`/status/${id}`, useLibrary.getState().tracks.filter((t) => t.status === id));
+const playTag = (id: string) => {
+  const { tracks, stems } = useLibrary.getState();
+  playPage(`/tag/${id}`, [...tracks, ...stems].filter((t) => t.tagIds.includes(id)));
+};
+const playRecent = () => {
+  const ids = recentlyPlayed().slice(0, 100);
+  if (ids.length) void usePlayer.getState().playTracks(ids, undefined, '/recent');
+};
+
+/** Whether what's on was started from this page (not just whether the song is in it). */
+const usePlayingFrom = (path: string) => usePlayer((s) => (s.from === path && s.queue.length ? (s.playing || s.buffering ? 'playing' : 'paused') : null));
+const Playing = ({ state }: { state: 'playing' | 'paused' | null }) => (state === 'playing' ? <Volume2 size={12} color={colors.on} strokeWidth={2.2} /> : null);
 
 /** ⌘F: search the list on screen, or the whole library from a track page. */
 export function searchLibrary() {
@@ -37,7 +62,7 @@ export function searchLibrary() {
 }
 
 /**
- * Desktop navigation. Library sits on top as the main destination; the views below it (to-do,
+ * Desktop navigation. Library sits on top as the main destination; the views below it (files, to-do,
  * recently played, statuses, tags) give everyone something useful here even before they make a
  * collection, and collections follow.
  */
@@ -67,6 +92,13 @@ export function Sidebar({ style, onNavigate, hideToggle }: { style?: object; onN
   const nav = (path: string) => (newTab?: boolean) => {
     if (newTab) openInNewTab(path);
     else router.push(path as '/');
+    onNavigate?.();
+  };
+  /** The editor has one project open at a time, and Files one folder: one tab with it is enough. */
+  const navOnce = (path: string) => () => {
+    const open = useTabs.getState().tabs.find((t) => t.path === path);
+    if (!open) return nav(path)();
+    activateTab(open.id);
     onNavigate?.();
   };
   const ic = (Icon: typeof Library) => <Icon size={15} color={colors.textDim} strokeWidth={1.8} />;
@@ -107,8 +139,15 @@ export function Sidebar({ style, onNavigate, hideToggle }: { style?: object; onN
             onNavigate?.();
           }}
         />
+        {isDesktop ? <NavRow path="/files" icon={ic(Folder)} label="Files" onPress={navOnce('/files')} /> : null}
         <NavRow path="/todo" icon={ic(ListTodo)} label="To-do" count={todoCount} onPress={nav('/todo')} />
-        <NavRow path="/recent" icon={ic(History)} label="Recently played" onPress={nav('/recent')} />
+        <NavRow path="/recent" icon={ic(History)} label="Recently played" onPress={nav('/recent')} onPlay={playRecent} />
+        <NavRow
+          path="/editor"
+          icon={ic(AudioLines)}
+          label="Editor"
+          onPress={navOnce('/editor')}
+        />
         {review ? <NavRow path="/review" icon={ic(Layers)} label="Unsorted" count={review} countColor="#F2B880" onPress={nav('/review')} /> : null}
 
         <SectionHead title="Status" />
@@ -120,6 +159,7 @@ export function Sidebar({ style, onNavigate, hideToggle }: { style?: object; onN
             label={s.label}
             count={statusCounts.get(s.id) ?? 0}
             onPress={nav(`/status/${s.id}`)}
+            onPlay={() => playStatus(s.id)}
           />
         ))}
 
@@ -132,6 +172,7 @@ export function Sidebar({ style, onNavigate, hideToggle }: { style?: object; onN
             label={t.name}
             count={tagCounts.get(t.id) ?? 0}
             onPress={nav(`/tag/${t.id}`)}
+            onPlay={() => playTag(t.id)}
             onMenu={() => openTagActions(t.id)}
           />
         ))}
@@ -142,15 +183,6 @@ export function Sidebar({ style, onNavigate, hideToggle }: { style?: object; onN
           <CollectionRow key={c.id} collection={c} onPress={nav(`/collections/${c.id}`)} />
         ))}
         {!collections.length ? <Hint label="New collection" sub="A pack for an artist, or a playlist" onPress={() => void createCollection()} /> : null}
-
-        <SectionHead title="Extras" />
-        <NavRow path="/editor" icon={ic(Scissors)} label="Editor" tag={<BetaTag />} onPress={() => {
-            // There's one project, so one tab with it is enough.
-            const open = useTabs.getState().tabs.find((t) => t.path === '/editor');
-            if (!open) return nav('/editor')();
-            activateTab(open.id);
-            onNavigate?.();
-          }} />
       </ScrollView>
 
       <View style={{ paddingHorizontal: 8 }}>
@@ -168,8 +200,13 @@ function useHover() {
   return [hover, { onMouseEnter: () => setHover(true), onMouseLeave: () => setHover(false) }] as const;
 }
 
-const clickProps = (onPress: (newTab?: boolean) => void, onMenu?: () => void) => ({
-  onClick: (e: MouseEvent) => onPress(e.metaKey || e.ctrlKey),
+const clickProps = (onPress: (newTab?: boolean) => void, onMenu?: () => void, onPlay?: () => void) => ({
+  // The first click of a double-click already opened the page.
+  onClick: (e: MouseEvent) => {
+    const newTab = e.metaKey || e.ctrlKey;
+    if (onPlay && e.detail > 1) return void (e.detail === 2 && !newTab && onPlay());
+    onPress(newTab);
+  },
   onAuxClick: (e: MouseEvent) => e.button === 1 && onPress(true),
   onContextMenu: onMenu
     ? (e: MouseEvent) => {
@@ -183,19 +220,24 @@ const clickProps = (onPress: (newTab?: boolean) => void, onMenu?: () => void) =>
 /** The main destination: bigger, with a filled background, so it reads as "home" rather than a filter. */
 function LibraryButton({ count, onPress }: { count: number; onPress: (newTab?: boolean) => void }) {
   const active = useUi((s) => s.path === '/');
+  const from = usePlayingFrom('/');
   const [hover, hoverProps] = useHover();
   return (
     <View
-      {...dom({ ...clickProps(onPress), ...hoverProps, 'aria-current': active ? 'page' : undefined })}
-      style={[styles.library, active ? { backgroundColor: colors.surfaceHigh, borderColor: '#2E2E33' } : hover ? { backgroundColor: colors.surfaceHigh } : null]}>
+      {...dom({ ...clickProps(onPress, undefined, playAllSongs), ...hoverProps, 'aria-current': active ? 'page' : undefined })}
+      style={[styles.library, active ? { backgroundColor: colors.surfaceHigh, borderColor: '#2E2E33' } : hover ? { backgroundColor: colors.surfaceHigh } : from ? { backgroundColor: playingBg } : null]}>
       <View style={styles.libraryIcon}>
         <Library size={15} color={colors.accentText} strokeWidth={2} />
       </View>
-      <Text style={{ flex: 1, fontFamily: fonts.semibold, fontSize: 13.5, color: colors.text }}>Library</Text>
+      <Text style={{ flex: 1, fontFamily: fonts.semibold, fontSize: 13.5, color: from ? colors.on : colors.text }}>Library</Text>
+      <Playing state={from} />
       <Text style={styles.count}>{count}</Text>
     </View>
   );
 }
+
+const rowFill = (active: boolean, hover: boolean, playing: boolean) =>
+  active ? { backgroundColor: colors.surfaceHigh } : hover ? { backgroundColor: colors.hover } : playing ? { backgroundColor: playingBg } : null;
 
 function NavRow({
   path,
@@ -205,7 +247,7 @@ function NavRow({
   countColor,
   onPress,
   onMenu,
-  tag,
+  onPlay,
   under,
 }: {
   path: string;
@@ -215,21 +257,23 @@ function NavRow({
   countColor?: string;
   onPress: (newTab?: boolean) => void;
   onMenu?: () => void;
-  tag?: ReactNode;
+  /** Double-click. */
+  onPlay?: () => void;
   /** Also lit up on the pages under it. */
   under?: boolean;
 }) {
   const active = useUi((s) => s.path === path || (!!under && s.path.startsWith(`${path}/`)));
+  const from = usePlayingFrom(path);
   const [hover, hoverProps] = useHover();
   return (
     <View
-      {...dom({ ...clickProps(onPress, onMenu), ...hoverProps, 'aria-current': active ? 'page' : undefined })}
-      style={[styles.navRow, active ? { backgroundColor: colors.surfaceHigh } : hover ? { backgroundColor: colors.hover } : null]}>
+      {...dom({ ...clickProps(onPress, onMenu, onPlay), ...hoverProps, 'aria-current': active ? 'page' : undefined })}
+      style={[styles.navRow, rowFill(active, hover, !!from)]}>
       <View style={styles.navIcon}>{icon}</View>
-      <Text numberOfLines={1} style={{ flex: 1, fontSize: 13, color: colors.text }}>
+      <Text numberOfLines={1} style={{ flex: 1, fontSize: 13, color: from ? colors.on : colors.text }}>
         {label}
       </Text>
-      {tag}
+      <Playing state={from} />
       {count ? <Text style={[styles.count, countColor ? { color: countColor } : null]}>{count}</Text> : null}
     </View>
   );
@@ -237,22 +281,22 @@ function NavRow({
 
 function CollectionRow({ collection: c, onPress }: { collection: Collection; onPress: (newTab?: boolean) => void }) {
   const active = useUi((s) => s.path === `/collections/${c.id}`);
+  const from = usePlayingFrom(`/collections/${c.id}`);
   const [hover, hoverProps] = useHover();
   return (
     <View
       {...dom({
-        ...clickProps(onPress, () => openCollectionActions(c)),
-        // Double-click plays it, like a playlist (the first click already opened it).
-        onClick: (e: MouseEvent) => (e.detail === 2 ? playCollection(c) : e.detail === 1 && onPress(e.metaKey || e.ctrlKey)),
+        ...clickProps(onPress, () => openCollectionActions(c), () => playCollection(c)),
         ...hoverProps,
       })}
-      style={[styles.navRow, { height: 36 }, active ? { backgroundColor: colors.surfaceHigh } : hover ? { backgroundColor: colors.hover } : null]}>
+      style={[styles.navRow, { height: 36 }, rowFill(active, hover, !!from)]}>
       <View style={[styles.navIcon, { width: 24 }]}>
         <CollectionCover collection={c} size={24} />
       </View>
-      <Text numberOfLines={1} style={{ flex: 1, fontSize: 13, color: colors.text }}>
+      <Text numberOfLines={1} style={{ flex: 1, fontSize: 13, color: from ? colors.on : colors.text }}>
         {c.name}
       </Text>
+      <Playing state={from} />
       {c.trackIds.length ? <Text style={styles.count}>{c.trackIds.length}</Text> : null}
     </View>
   );
@@ -296,9 +340,10 @@ function Hint({ label, sub, onPress }: { label: string; sub?: string; onPress: (
 
 function SidebarFooter({ onNavigate }: { onNavigate?: () => void }) {
   const user = useAuth((s) => s.user);
-  const watcher = useWatcher();
+  const folder = useWatcher((s) => s.folder);
+  const active = useWatcher((s) => s.active);
   const inSettings = useUi((s) => !!s.settings);
-  const folderName = watcher.folder?.split(/[\\/]/).filter(Boolean).pop();
+  const folderName = folder?.split(/[\\/]/).filter(Boolean).pop();
   const go = (fn: () => void) => () => {
     fn();
     onNavigate?.();
@@ -307,7 +352,7 @@ function SidebarFooter({ onNavigate }: { onNavigate?: () => void }) {
     <View style={styles.footer}>
       {isDesktop ? (
         <FooterRow
-          icon={<FolderSync size={14} color={watcher.active ? '#9FD8A4' : colors.textFaint} strokeWidth={1.8} />}
+          icon={<FolderSync size={14} color={active ? '#9FD8A4' : colors.textFaint} strokeWidth={1.8} />}
           label={folderName ? `Watching ${folderName}` : 'Watch export folder…'}
           dim={!folderName}
           onPress={go(() => (folderName ? useUi.setState({ settings: 'export' }) : void chooseWatchFolder()))}

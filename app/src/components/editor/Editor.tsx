@@ -1,5 +1,6 @@
 import * as E from '@shared/edit';
 import { formatDuration } from '@shared/design';
+import type { Track as Song } from '@shared/types';
 import { useFocusEffect } from 'expo-router';
 import {
   ChevronLeft,
@@ -42,14 +43,15 @@ import { usePlayer } from '@/stores/player';
 import { ui } from '@/stores/ui';
 import { colors } from '@/theme';
 import { installEditorCss } from './css';
-import { close, copyProject, deleteProject, loadProjects, openProject, type Project, renameProject, saveNow, sizeOf, useProjects } from './projects';
-import { saveTo, savesOnlySelected, songsUsed } from './save';
-import { type Source, sourceOf } from './sources';
+import { ExportButton, exportByKey } from './Export';
+import { copyProject, deleteProject, leave, loadProjects, openProject, type Project, renameProject, saveNow, sizeOf, useProjects } from './projects';
+import { type SavedSource, type Source, sourceOf } from './sources';
 import {
   addFiles,
   addSong,
   change,
   copy,
+  dismissProblem,
   duplicate,
   paste,
   projectName,
@@ -117,11 +119,18 @@ const pickSong = () =>
     ),
   });
 
+/** "Open in editor" on a song: a project of its own, unless the one that's open has the song in it. */
+async function openSong(t: Song) {
+  if (useEditor.getState().edit.sources.some((id) => sourceOf(id).song?.id === t.id)) return;
+  if (t.currentVersion && (await leave())) void addSong(t, t.currentVersion);
+}
+
 export function Editor() {
   const empty = useEditor((s) => !s.edit.sources.length && !s.edit.clips.length);
   const opening = useEditor((s) => s.opening);
   const undoable = useEditor((s) => s.past.length > 0);
   const dropped = useDroppedFiles((s) => s.files);
+  const wanted = useDroppedFiles((s) => s.song);
   const [view, setView] = useState<Timeline | null>(null);
 
   useEffect(() => {
@@ -129,6 +138,11 @@ export function Editor() {
     useDroppedFiles.setState({ files: [] });
     addFiles(dropped);
   }, [dropped]);
+  useEffect(() => {
+    if (!wanted) return;
+    useDroppedFiles.setState({ song: null });
+    void openSong(wanted);
+  }, [wanted]);
 
   useFocusEffect(
     useCallback(() => {
@@ -150,8 +164,9 @@ export function Editor() {
   return (
     <div className="ed">
       <Head empty={empty} />
+      <Problems />
       {empty ? (
-        <Empty opening={opening} undoable={undoable} />
+        <Start opening={opening} undoable={undoable} />
       ) : (
         <>
           <Files />
@@ -180,6 +195,7 @@ function onKey(e: KeyboardEvent, view: Timeline | null): boolean {
     if (key === 'z') return (e.shiftKey ? redo() : undo(), true);
     if (key === 'y') return (redo(), true);
     if (!edit.clips.length || e.shiftKey) return false;
+    if (key === 'e') return (exportByKey(), true);
     if (key === 'a') return (useEditor.setState({ sel: edit.clips.map((c) => c.id) }), true);
     if (key === 'd' || key === 'b') return (duplicate(), true);
     if (key === 'c') return copy();
@@ -229,42 +245,6 @@ function Head({ empty }: { empty: boolean }) {
   const saved = useEditor((s) => s.saved);
   const canUndo = useEditor((s) => s.past.length > 0);
   const canRedo = useEditor((s) => s.future.length > 0);
-  const [saving, setSaving] = useState<'pocket' | 'computer' | null>(null);
-
-  const save = (where: 'pocket' | 'computer', what: Parameters<typeof saveTo>[0]) => {
-    if (saving) return;
-    setSaving(where);
-    // Lets the spinner show before the work starts.
-    setTimeout(() => {
-      saveTo(what)
-        .catch((e: Error) => ui.toast(e.message || 'That didn’t work. Try again.'))
-        .finally(() => setSaving(null));
-    }, 30);
-  };
-  const toPocket = () => {
-    const { edit } = useEditor.getState();
-    const heard = edit.clips.filter((c) => !c.muted).length;
-    const songs = songsUsed(edit).slice(0, 5);
-    if (heard < 2 && !songs.length) return save('pocket', 'song');
-    ui.actions({
-      title: 'Add to Pocket',
-      actions: [
-        { label: 'As a new song', onPress: () => save('pocket', 'song') },
-        ...songs.map((t) => ({ label: `As a new version of “${t.title}”`, onPress: () => save('pocket', { versionOf: t.id }) })),
-        ...(heard > 1 ? [{ label: savesOnlySelected() ? 'The selected clips, each as its own song' : 'Each clip as its own song', separatorBefore: true, onPress: () => save('pocket', 'songs') }] : []),
-      ],
-    });
-  };
-  const toComputer = () => {
-    if (useEditor.getState().edit.clips.filter((c) => !c.muted).length < 2) return save('computer', 'file');
-    ui.actions({
-      title: 'Save to this computer',
-      actions: [
-        { label: 'As one file', onPress: () => save('computer', 'file') },
-        { label: savesOnlySelected() ? 'The selected clips, each as its own file' : 'Each clip as its own file', onPress: () => save('computer', 'files') },
-      ],
-    });
-  };
 
   return (
     <div className="ed-row ed-head">
@@ -272,7 +252,7 @@ function Head({ empty }: { empty: boolean }) {
         <h1 style={{ margin: 0, font: '16px InterTight_600SemiBold', letterSpacing: -0.3 }}>Editor</h1>
       ) : (
         <>
-          <B label="All projects" className="ed-sq" onClick={close}>
+          <B label="All projects" className="ed-sq" onClick={() => void leave()}>
             <ChevronLeft size={16} color="currentColor" />
           </B>
           <input
@@ -303,130 +283,177 @@ function Head({ empty }: { empty: boolean }) {
           <B label="Redo" keys={redoKeys} className="ed-sq ed-redo" disabled={!canRedo} onClick={redo}>
             <Redo2 size={15} color="currentColor" />
           </B>
-          <div style={{ width: 6 }} />
-          <B label="Save to this computer" disabled={!!saving} onClick={toComputer}>
-            {saving === 'computer' ? <span className="ed-spin" /> : null}Save to this computer
-          </B>
-          <B label="Add to Pocket" className="ed-main" disabled={!!saving} onClick={toPocket}>
-            {saving === 'pocket' ? <span className="ed-spin" /> : null}Add to Pocket
-          </B>
+          <div style={{ width: 2 }} />
         </>
       )}
+      <ExportButton ready={!empty} />
     </div>
   );
 }
 
-function Empty({ opening, undoable }: { opening: string[]; undoable: boolean }) {
-  return (
-    <div className="ed-start">
-    <div className="ed-empty">
-      <div className="ed-wave">
-        {[14, 26, 40, 22, 34, 44, 28, 18, 32, 14].map((h, i) => (
-          <i key={i} style={{ height: h, animationDelay: `${-i * 0.23}s`, animationDuration: opening.length ? '.5s' : undefined }} />
-        ))}
-      </div>
-      {opening.length ? (
-        <>
-          <h2>Opening {opening[0]}</h2>
-          <p>Long files take a few seconds.</p>
-        </>
-      ) : (
-        <>
-          <h2>Drop songs or videos here</h2>
-          <p>Cut them into clips, put the clips in order, and save the result as a song or a file. Videos keep only their sound. Nothing is uploaded until you add it to Pocket.</p>
-          <div className="ed-row">
-            <B label="From this computer" className="ed-main" onClick={pickFiles}>
-              <FolderOpen size={15} color="currentColor" />
-              From this computer
-            </B>
-            <B label="From your library" onClick={pickSong}>
-              <Library size={15} color="currentColor" />
-              From your library
-            </B>
-            {undoable ? (
-              <B label="Undo" onClick={undo}>
-                <Undo2 size={15} color="currentColor" />
-                Undo
-              </B>
-            ) : null}
-          </div>
-        </>
-      )}
-    </div>
-    {opening.length ? null : <Projects />}
-    </div>
-  );
-}
+const Wave = ({ fast }: { fast?: boolean }) => (
+  <div className="ed-wave">
+    {[14, 26, 40, 22, 34, 44, 28, 18, 32, 14].map((h, i) => (
+      <i key={i} style={{ height: h, animationDelay: `${-i * 0.23}s`, animationDuration: fast ? '.5s' : undefined }} />
+    ))}
+  </div>
+);
 
-function Projects() {
+const Pick = () => (
+  <div className="ed-row">
+    <B label="From this computer" className="ed-main" onClick={(e) => (e.stopPropagation(), pickFiles())}>
+      <FolderOpen size={15} color="currentColor" />
+      From this computer
+    </B>
+    <B label="From your library" onClick={(e) => (e.stopPropagation(), pickSong())}>
+      <Library size={15} color="currentColor" />
+      From your library
+    </B>
+  </div>
+);
+
+/** Nothing open: your projects, and the way to start one. Files can be dropped anywhere on the page. */
+function Start({ opening, undoable }: { opening: string[]; undoable: boolean }) {
   const list = useProjects((s) => s.list);
   const user = useAuth((s) => s.user?.id);
   useEffect(() => void loadProjects(), [user]);
-  if (!list?.length) return null;
-  const menu = (p: Project) =>
-    ui.actions({
-      title: p.name,
-      actions: [
-        { label: 'Open', onPress: () => void openProject(p) },
-        { label: 'Rename', onPress: () => void ui.prompt({ title: 'Rename project', initial: p.name, confirmLabel: 'Rename' }).then((name) => (name ? renameProject(p, name) : undefined)) },
-        { label: 'Duplicate', onPress: () => void copyProject(p) },
-        {
-          label: 'Delete',
-          destructive: true,
-          separatorBefore: true,
-          onPress: () =>
-            void ui
-              .confirm({ title: `Delete “${p.name}”?`, message: 'The project is deleted for good. Songs and files you made with it stay.', confirmLabel: 'Delete', destructive: true })
-              .then((yes) => (yes ? deleteProject(p) : undefined)),
-        },
-      ],
-    });
+  const undoButton = undoable ? (
+    <B label="Undo" onClick={undo}>
+      <Undo2 size={15} color="currentColor" />
+      Undo
+    </B>
+  ) : null;
+
+  if (opening.length) {
+    return (
+      <div className="ed-hero">
+        <Wave fast />
+        <h2>Opening {opening[0]}</h2>
+        <p>Long files take a few seconds.</p>
+      </div>
+    );
+  }
+  if (!list) return null;
+  if (!list.length) {
+    return (
+      <div className="ed-hero">
+        <Wave />
+        <h2>Drop songs or videos here</h2>
+        <p>Cut them into clips, put the clips in order, and save the result as a song or a file. Videos keep only their sound. Nothing is uploaded until you add it to Pocket.</p>
+        <Pick />
+        {undoButton}
+      </div>
+    );
+  }
   return (
-    <div className="ed-projects">
+    <div className="ed-start">
+      <div className="ed-new">
+        <Wave />
+        <div>
+          <h2>New project</h2>
+          <p>Drop songs or videos anywhere on this page.</p>
+        </div>
+        <div className="ed-space" />
+        {undoButton}
+        <Pick />
+      </div>
       <h3>Projects</h3>
       <div className="ed-grid">
         {list.map((p) => (
-          <div
-            key={p.id}
-            className="ed-project"
-            role="button"
-            tabIndex={0}
-            onClick={() => void openProject(p)}
-            onKeyDown={(e) => e.key === 'Enter' && e.target === e.currentTarget && void openProject(p)}
-            onContextMenu={(e) => (e.preventDefault(), menu(p))}>
-            <Strip p={p} />
-            <div className="ed-row">
-              <div style={{ minWidth: 0, flex: 1 }}>
-                <strong>{p.name}</strong>
-                <em>
-                  {formatDuration(p.length * 1000)} · {p.edit.clips.length} {p.edit.clips.length === 1 ? 'clip' : 'clips'} · {when(p.savedAt)} · {fmtBytes(Math.max(1024 ** 2, sizeOf(p)))}
-                </em>
-              </div>
-              <B label="More" className="ed-sq ed-quiet" onClick={(e) => (e.stopPropagation(), menu(p))}>
-                <MoreHorizontal size={15} color="currentColor" />
-              </B>
-            </div>
-          </div>
+          <Card key={p.id} p={p} />
         ))}
       </div>
-      <p>Projects save by themselves and stay on this computer.</p>
+      <p className="ed-foot">Projects save by themselves and stay on this computer.</p>
     </div>
   );
 }
 
-/** What the track looks like, small. */
-function Strip({ p }: { p: Project }) {
-  const all = new Map(p.sources.map((s) => [s.id, s]));
-  const per = 100 / (p.length || 1);
+function projectMenu(p: Project) {
+  ui.actions({
+    title: p.name,
+    actions: [
+      { label: 'Open', onPress: () => void openProject(p) },
+      { label: 'Rename', onPress: () => void ui.prompt({ title: 'Rename project', initial: p.name, confirmLabel: 'Rename' }).then((name) => (name ? renameProject(p, name) : undefined)) },
+      { label: 'Duplicate', onPress: () => void copyProject(p) },
+      {
+        label: 'Delete',
+        destructive: true,
+        separatorBefore: true,
+        onPress: () =>
+          void ui
+            .confirm({ title: `Delete “${p.name}”?`, message: 'The project is deleted for good. Songs and files you made with it stay.', confirmLabel: 'Delete', destructive: true })
+            .then((yes) => (yes ? deleteProject(p) : undefined)),
+      },
+    ],
+  });
+}
+
+function Card({ p }: { p: Project }) {
+  // The first video on the track gives the card its picture.
+  const poster = p.edit.clips.map((c) => p.sources.find((s) => s.id === c.src)?.poster).find(Boolean);
   return (
-    <svg className="ed-strip" viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden>
+    <div
+      className="ed-project"
+      role="button"
+      tabIndex={0}
+      onClick={() => void openProject(p)}
+      onKeyDown={(e) => e.key === 'Enter' && e.target === e.currentTarget && void openProject(p)}
+      onContextMenu={(e) => (e.preventDefault(), projectMenu(p))}>
+      <div className="ed-look" data-video={!!poster}>
+        {poster ? <img src={poster} alt="" draggable={false} /> : null}
+        <Clips p={p} />
+        <em>{formatDuration(p.length * 1000)}</em>
+      </div>
+      <div className="ed-row">
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <strong>{p.name}</strong>
+          <small>
+            {when(p.savedAt)} · {p.edit.clips.length} {p.edit.clips.length === 1 ? 'clip' : 'clips'} · {fmtBytes(Math.max(1024 ** 2, sizeOf(p)))}
+          </small>
+        </div>
+        <B label="More" className="ed-sq ed-quiet" onClick={(e) => (e.stopPropagation(), projectMenu(p))}>
+          <MoreHorizontal size={16} color="currentColor" />
+        </B>
+      </div>
+    </div>
+  );
+}
+
+/** The track as it is in the project, small: every clip in its color, with its waveform. */
+function Clips({ p }: { p: Project }) {
+  const all = new Map(p.sources.map((s) => [s.id, s]));
+  const per = 1000 / (p.length || 1);
+  return (
+    <svg viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden>
       {p.edit.clips.map((c) => {
         const src = all.get(c.src);
-        const w = src ? ((c.out - c.in) / src.rate) * per : 0;
-        return <rect key={c.id} x={c.at * per} y={0} width={Math.max(0.4, w - 0.4)} height={10} fill={src?.color ?? colors.textFaint} opacity={c.muted ? 0.25 : 0.8} />;
+        if (!src) return null;
+        const seconds = (c.out - c.in) / src.rate;
+        const w = Math.max(2, seconds * per - 3);
+        const x = c.at * per;
+        return (
+          <g key={c.id} opacity={c.muted ? 0.3 : 1} fill={src.color}>
+            <rect x={x} width={w} height={100} opacity={0.2} />
+            <path d={wavePath(src, c, x, w)} />
+          </g>
+        );
       })}
     </svg>
   );
+}
+function wavePath(src: SavedSource, c: E.Clip, x: number, w: number): string {
+  if (!src.shape?.length || !src.frames) return `M${x} 48h${w}v4h${-w}z`;
+  const n = Math.max(2, Math.round(w / 5));
+  const top: string[] = [];
+  const under: string[] = [];
+  for (let i = 0; i < n; i++) {
+    const at = (f: number) => Math.floor(((c.in + (c.out - c.in) * f) / src.frames!) * src.shape!.length);
+    const loud = Math.max(1, ...src.shape.slice(at(i / n), Math.max(at(i / n) + 1, at((i + 1) / n)))) * Math.min(1, c.gain);
+    const px = (x + (w * i) / (n - 1)).toFixed(1);
+    top.push(`${px} ${(50 - loud * 0.4).toFixed(1)}`);
+    under.unshift(`${px} ${(50 + loud * 0.4).toFixed(1)}`);
+  }
+  return `M${[...top, ...under].join('L')}z`;
 }
 
 function when(t: number) {
@@ -434,6 +461,27 @@ function when(t: number) {
   const ago = Math.round((day(new Date()) - day(new Date(t))) / 86_400_000);
   if (ago <= 0) return new Date(t).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
   return ago === 1 ? 'Yesterday' : new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+/** What couldn't be added, and why. It stays until it's closed: a message that goes by itself is easy to miss. */
+function Problems() {
+  const problems = useEditor((s) => s.problems);
+  if (!problems.length) return null;
+  return (
+    <div className="ed-problems" role="alert">
+      {problems.map((p) => (
+        <div key={p.id} className="ed-problem">
+          <VolumeX size={16} color="currentColor" />
+          <span>
+            <b>{p.name}</b> {p.text}
+          </span>
+          <B label="Close" className="ed-sq ed-quiet" onClick={() => dismissProblem(p.id)}>
+            <X size={14} color="currentColor" />
+          </B>
+        </div>
+      ))}
+    </div>
+  );
 }
 
 function Files() {

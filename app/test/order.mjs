@@ -54,6 +54,16 @@ is('clicks flip', [nextSort('bpm', 'recent'), nextSort('bpm', 'bpm'), nextSort('
 is('a third click gives a collection its own order back', nextSort('bpm', 'bpmDesc', true), 'manual');
 is('menus list a column sort only while it is on', [sortChoices('name').length, sortChoices('bpm').length, sortChoices('manual').length], [5, 6, 5]);
 
+// File types and producers
+const p = (id, filename, producer) => ({ ...t(id, 1, 1), producer, currentVersion: { createdAt: 1, filename } });
+const made = [p('a', 'x.MP3', 'Kian, Jared'), p('b', 'no ending', null), p('c', 'v1.2 mix.wav', 'jared'), p('d', 'y.flac'), p('e', 'z.wav', 'Jar')];
+const find = (o) => filterTracks(made, { sort: 'name', ...o }).map((x) => x.id).join('');
+is('file type, unknown last both ways', [find({ sort: 'type' }), find({ sort: 'typeDesc' })], ['daceb', 'ceadb']);
+is('one producer, however it is written', [find({ producer: 'Jared' }), find({ producer: 'KIAN' }), find({ producer: 'Ki' })], ['ac', 'a', '']);
+is('by producer, nobody last both ways', [find({ sort: 'producer' }), find({ sort: 'producerDesc' })], ['ecabd', 'acebd']);
+is('nobody filled in', [find({ producer: '' }), find({ producer: null })], ['bd', 'abcde']);
+is('search finds producers too', find({ query: 'jared' }), 'ac');
+
 const list = ['a', 'b', 'c', 'd'];
 is('to the top', moveTo(list, 'd', 0), ['d', 'a', 'b', 'c']);
 is('second from the top', moveTo(list, 'd', 1), ['a', 'd', 'b', 'c']);

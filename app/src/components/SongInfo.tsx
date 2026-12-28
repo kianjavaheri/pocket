@@ -1,6 +1,6 @@
-// Song details: cover, title, artist, album, genre, year. For one song or many at once.
+// Song details: cover, title, artist, producer, album, genre, year. For one song or many at once.
 // They show on the lock screen and car displays, and are written into downloaded MP3 and WAV files.
-import type { Track } from '@shared/types';
+import { joinProducers, type Track } from '@shared/types';
 import { ImageIcon, Trash2 } from 'lucide-react-native';
 import { useMemo, useRef, useState } from 'react';
 import { Platform, type ScrollView, StyleSheet, View } from 'react-native';
@@ -12,6 +12,7 @@ import { findTrack, useLibrary } from '@/stores/library';
 import { ui } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
 import { Cover } from './Cover';
+import { NO_PRODUCERS } from './patchAll';
 import { Button, Field, Text } from './primitives';
 import { SheetScroll } from './SheetScroll';
 
@@ -19,10 +20,11 @@ const web = Platform.OS === 'web';
 const report = (e: unknown) => ui.toast(e instanceof ApiError ? e.message : 'Something went wrong.');
 const songs = (n: number) => `${n} ${n === 1 ? 'song' : 'songs'}`;
 
-type Key = 'title' | 'artist' | 'album' | 'genre' | 'year';
+type Key = 'title' | 'artist' | 'album' | 'genre' | 'year' | 'producer';
 const FIELDS: { key: Key; label: string; placeholder: string }[] = [
   { key: 'title', label: 'Title', placeholder: 'Song name' },
   { key: 'artist', label: 'Artist', placeholder: 'Who made it' },
+  { key: 'producer', label: 'Producer', placeholder: 'Who produced it (commas for more)' },
   { key: 'album', label: 'Album', placeholder: 'Album, EP or pack' },
   { key: 'genre', label: 'Genre', placeholder: 'e.g. Trap, R&B' },
   { key: 'year', label: 'Year', placeholder: String(new Date().getFullYear()) },
@@ -108,11 +110,12 @@ function SongInfo({ ids }: { ids: string[] }) {
 
   const save = async () => {
     if (!yearOk || !titleOk) return;
-    const patch: Pick<TrackPatch, 'title' | 'artist' | 'album' | 'genre' | 'year'> = {};
+    const patch: Pick<TrackPatch, 'title' | 'artist' | 'album' | 'genre' | 'year' | 'producer'> = {};
     for (const k of touched) {
       const v = values[k]?.trim() ?? '';
       if (k === 'year') patch.year = v ? Number(v) : null;
       else if (k === 'title') patch.title = v;
+      else if (k === 'producer') patch.producer = joinProducers([v]);
       else patch[k] = v || null;
     }
     if (!Object.keys(patch).length) return ui.dismiss();
@@ -131,6 +134,7 @@ function SongInfo({ ids }: { ids: string[] }) {
       }
     });
     if (failed) report(failed);
+    else if (patch.producer && results.some((r) => r.status === 'fulfilled' && r.value.producer === undefined)) ui.toast(NO_PRODUCERS);
     else if (tracks.length > 1) ui.toast(`Updated ${songs(tracks.length)}`);
   };
 
@@ -215,7 +219,7 @@ function SongInfo({ ids }: { ids: string[] }) {
         </View>
 
         <Text variant="caption" style={{ marginTop: 14, fontSize: web ? 12 : 13, lineHeight: web ? 17 : 18 }}>
-          Shown on the lock screen and in the car, and saved into downloaded MP3 and WAV files.
+          Shown on the lock screen and in the car, and saved into downloaded MP3 and WAV files. The producer is only shown in Pocket.
         </Text>
       </SheetScroll>
 
@@ -232,5 +236,5 @@ const styles = StyleSheet.create({
   coverRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
   mixed: { borderRadius: 8, backgroundColor: colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' },
   fieldRow: { flexDirection: web ? 'row' : 'column', alignItems: web ? 'center' : 'stretch', gap: web ? 10 : 6 },
-  label: { width: web ? 56 : undefined, fontFamily: fonts.medium, fontSize: web ? 12.5 : 13, color: colors.textDim },
+  label: { width: web ? 60 : undefined, fontFamily: fonts.medium, fontSize: web ? 12.5 : 13, color: colors.textDim },
 });

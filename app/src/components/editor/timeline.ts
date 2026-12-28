@@ -233,22 +233,24 @@ export class Timeline {
     const z = this.zoom;
     this.zoom = ease(z, this.toZoom, 20, this.toZoom * 0.0005);
     if (this.anchor) {
-      this.scroll = this.anchor.t - (this.anchor.x - PAD) / this.zoom;
-      this.toScroll = this.scroll;
-      if (this.zoom === this.toZoom) {
-        this.anchor = null;
-        this.toScroll = clamp(this.scroll, 0, this.maxScroll());
-      }
+      // Never past the beginning or the end, not even on the way: it would have to slide back afterwards.
+      this.scroll = this.toScroll = clamp(this.anchor.t - (this.anchor.x - PAD) / this.zoom, 0, this.maxScroll());
+      if (this.zoom === this.toZoom) this.anchor = null;
     } else if (this.drag?.kind !== 'edge') {
       const { playing } = useEditor.getState();
       if (playing && this.follow && !this.drag && !this.fitted) {
         const p = position();
         const wide = this.room() / this.zoom;
         // A page at a time, like turning one.
-        if (p > this.toScroll + wide * 0.95 || p < this.toScroll) this.toScroll = clamp(p - wide * 0.05, 0, Math.max(0, total() - wide * 0.5));
+        if (p > this.toScroll + wide * 0.95 || p < this.toScroll) this.toScroll = clamp(p - wide * 0.05, 0, this.maxScroll());
       }
       if (!this.drag && this.toScroll > this.maxScroll(this.toZoom) && !playing) this.toScroll = this.maxScroll(this.toZoom);
-      this.scroll = ease(this.scroll, this.toScroll, 18, 0.2 / this.zoom);
+      // Zooming to somewhere (everything, the selected clips): one movement around the moment that both views
+      // have in the same place, so nothing swings by on the way.
+      if (this.zoom !== z && Math.abs(z / this.toZoom - 1) > 0.002) {
+        const still = (this.scroll * z - this.toScroll * this.toZoom) / (z - this.toZoom);
+        this.scroll = still - ((still - this.scroll) * z) / this.zoom;
+      } else this.scroll = ease(this.scroll, this.toScroll, 18, 0.2 / this.zoom);
     }
 
     // Clips glide to their place; new ones fade in, deleted ones fade out.

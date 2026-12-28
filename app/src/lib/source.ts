@@ -2,7 +2,7 @@
 import { fetch } from 'expo/fetch';
 import { File, FileMode } from 'expo-file-system';
 
-import type { AudioAnalysis, BarInfo } from '@shared/types';
+import type { AudioAnalysis, BarInfo, Track } from '@shared/types';
 
 import { analyzeAudio } from '../../modules/pocket-analysis';
 
@@ -29,7 +29,9 @@ export interface UploadSource {
   /** Render date (ms) for back-catalog imports; the server files the version by it. */
   exportedAt?: number;
   /** Called once the server has the file (also when it was skipped as a duplicate). */
-  onUploaded?: () => void;
+  onUploaded?: (track: Track) => void;
+  /** Asked when its turn comes: the song it's a version of, or that it's a new one whatever it's called. */
+  place?: () => Promise<{ trackId?: string; newSong?: string }>;
   /** Called when it failed or was cancelled instead. A failed one can be retried from the list. */
   onDropped?: (why: 'failed' | 'cancelled') => void;
   /** Runs right before uploading (and again on a retry). Throws an error named "SourceChanged" if the file isn't what it was; it's then dropped quietly. */

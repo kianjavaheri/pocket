@@ -101,7 +101,7 @@ export function IconButton({
       onPress={onPress}
       onLongPress={onLongPress}
       accessibilityLabel={label}
-      {...(web && !hideTitle ? ({ title: label } as object) : null)}
+      {...(web && !hideTitle ? ({ dataSet: { hint: label } } as object) : null)}
       hitSlop={web ? 2 : 8}
       style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
         { width: size, height: size, alignItems: 'center', justifyContent: 'center', borderRadius: web ? 6 : size / 2 },

@@ -21,6 +21,8 @@ export interface UploadItem {
   error?: string;
   trackId?: string;
   versionNumber?: number;
+  /** The song already had this exact audio, as `versionNumber`: nothing was added. */
+  same?: boolean;
   /** See UploadSource.key. */
   key?: string;
   /** Kept on this device, not uploaded. */
@@ -160,7 +162,10 @@ export const useUploads = create<UploadsState>((set, get) => {
         await source.prepare?.();
         // Decode for waveform, duration, tempo/key/loudness in parallel with the upload.
         const analysis = measureFile(source);
-        const req = { trackId, exportedAt: source.exportedAt, ...(source.newSong && !trackId ? { title: source.newSong, forceNewTrack: true } : {}) };
+        const place = trackId ? undefined : await source.place?.();
+        const into = trackId ?? place?.trackId;
+        const newSong = place?.newSong ?? source.newSong;
+        const req = { trackId: into, exportedAt: source.exportedAt, ...(newSong && !into ? { title: newSong, forceNewTrack: true } : {}) };
         if (nativeUploads && source.uri) {
           await handOver(id, job, source, req, analysis);
           return 'handed over';
@@ -173,8 +178,8 @@ export const useUploads = create<UploadsState>((set, get) => {
           (sent) => patch(id, { sent }),
           () => patch(id, { status: 'finishing', sent: source.size }),
         );
-        source.onUploaded?.();
         landed(id, done, versionNumber, source.quiet);
+        source.onUploaded?.(done);
       },
     };
     return job;
@@ -187,7 +192,7 @@ export const useUploads = create<UploadsState>((set, get) => {
     useDownloads.getState().sync();
     if (duplicateOfVersion && !quiet) ui.toast(`Same audio as v${duplicateOfVersion}, skipped`);
     const song = track.parentId ? findTrack(useLibrary.getState(), track.parentId) : undefined;
-    patch(id, { status: 'done', trackId: track.id, versionNumber: duplicateOfVersion ?? uploadedVersionNumber ?? versionNumber, stemOf: song?.title });
+    patch(id, { status: 'done', trackId: track.id, versionNumber: duplicateOfVersion ?? uploadedVersionNumber ?? versionNumber, same: !!duplicateOfVersion, stemOf: song?.title });
     // A new song can adopt stems uploaded before it; pick up the regrouping once things settle.
     if (!track.parentId) refreshSoon();
   };
@@ -254,7 +259,7 @@ export const useUploads = create<UploadsState>((set, get) => {
       const { track, versionNumber, duplicateOfVersion, filed } = await local.add(source, await measureFile(source), trackId);
       [track, ...(filed ?? [])].forEach(useLibrary.getState().upsertTrack);
       if (duplicateOfVersion) ui.toast(`Same audio as v${duplicateOfVersion}, skipped`);
-      patch(id, { status: 'done', trackId: track.id, versionNumber });
+      patch(id, { status: 'done', trackId: track.id, versionNumber, same: !!duplicateOfVersion });
     },
   });
 
@@ -310,6 +315,7 @@ export const useUploads = create<UploadsState>((set, get) => {
             album: t.album,
             genre: t.genre,
             year: t.year,
+            producer: t.producer,
           });
           const versions = await api.versions(cloudId);
           const byId = new Map(versions.map((v) => [v.id, v]));

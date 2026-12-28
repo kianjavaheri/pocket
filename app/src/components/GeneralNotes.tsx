@@ -55,7 +55,7 @@ export function NotesStyleToggle({ style, onChange }: { style: NotesStyle; onCha
         haptics
         accessibilityLabel={label}
         accessibilityState={{ selected: on }}
-        {...(web ? ({ title: label } as object) : null)}
+        {...(web ? ({ dataSet: { hint: label } } as object) : null)}
         style={[styles.seg, on && { backgroundColor: colors.surfaceHigh }]}>
         <Icon size={size} color={on ? colors.text : colors.textFaint} strokeWidth={2} />
       </Touchable>

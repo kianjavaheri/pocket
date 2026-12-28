@@ -78,7 +78,7 @@ let persisted = false;
 let told = false;
 
 /** Writes down what's on the track now. */
-export function saveNow(): Promise<void> {
+export function saveNow(savedAt = Date.now()): Promise<void> {
   clearTimeout(timer);
   timer = undefined;
   const s = useEditor.getState();
@@ -93,14 +93,13 @@ export function saveNow(): Promise<void> {
   const mine = sessionNow();
   // Taken now: by the time it's written the project may be closed.
   const sources = [...new Set([...s.edit.sources, ...s.edit.clips.map((c) => c.src)])].map(sourceOf);
-  const project: Project = {
+  const project: Omit<Project, 'sources'> = {
     id,
     userId: user,
     name: projectName(s).trim() || 'Untitled',
     named: s.name !== null,
-    savedAt: Date.now(),
+    savedAt,
     edit: s.edit,
-    sources: sources.map(toSave),
     length: E.totalOf(s.edit, sourceOf),
     snap: s.snap,
   };
@@ -117,8 +116,9 @@ export function saveNow(): Promise<void> {
       const copy = await copyOf(src.original);
       await run('readwrite', (_, files) => void files.put(copy, key));
     }
-    await run('readwrite', (projects) => void projects.put(project));
-    useProjects.setState(({ list }) => ({ list: list && [project, ...list.filter((p) => p.id !== id)] }));
+    const whole: Project = { ...project, sources: await Promise.all(sources.map(toSave)) };
+    await run('readwrite', (projects) => void projects.put(whole));
+    useProjects.setState(({ list }) => ({ list: list && [whole, ...list.filter((p) => p.id !== id)].sort((a, b) => b.savedAt - a.savedAt) }));
     told = false;
     if (mine === sessionNow() && !timer) useEditor.setState({ saved: 'yes' });
   });
@@ -184,6 +184,19 @@ export function close() {
   closeProject();
   if (id) void tidy(id);
 }
+/** Closes it, unless that would lose work that couldn't be saved. */
+export async function leave(): Promise<boolean> {
+  if (useEditor.getState().saved === 'failed') {
+    await saveNow();
+    if (
+      useEditor.getState().saved === 'failed' &&
+      !(await ui.confirm({ title: 'Leave without saving?', message: 'This project couldn’t be saved, so your latest changes will be lost.', confirmLabel: 'Leave', destructive: true }))
+    )
+      return false;
+  }
+  close();
+  return true;
+}
 /** Files that were taken out of the project. They stay while it's open: undo can bring them back. */
 const tidy = (id: string) =>
   (queue = queue.then(async () => {
@@ -213,6 +226,8 @@ async function bringBack(p: Project, mine: number) {
     }
     if (mine !== sessionNow()) return;
     useEditor.setState({ edit: p.edit, name: p.named ? p.name : null, snap: p.snap, project: p.id, saved: 'yes', opening: [] });
+    // From before cards had pictures.
+    if (p.sources.some((s) => !s.shape)) void saveNow(p.savedAt);
   } catch (e) {
     if (mine !== sessionNow()) return;
     closeProject();

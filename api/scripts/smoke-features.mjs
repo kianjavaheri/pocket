@@ -169,6 +169,20 @@ await api("PATCH", `/api/shares/${tok}`, { expiresInMs: 60000, password: null })
 r = await api("GET", "/api/shares");
 assert(r.json[0].expiresAt > Date.now(), "expiry set");
 
+// --- who produced it: its own field, apart from the artist
+r = await api("GET", `/api/tracks/${trackId}`);
+assert(r.json.producer === null, "no producer to begin with");
+r = await api("PATCH", `/api/tracks/${trackId}`, { artist: "Someone", producer: " Kian, Jared " });
+assert(r.json.producer === "Kian, Jared" && r.json.artist === "Someone", `producer ${r.text}`);
+r = await api("GET", "/api/library");
+assert(r.json.tracks.find((t) => t.id === trackId)?.producer === "Kian, Jared", "producer in the library");
+const other = (await upload("quite another tune.wav", new Uint8Array(5000).fill(9), { peaks: peaksB })).track;
+r = await api("PATCH", `/api/tracks/${trackId}`, { producer: "" });
+assert(r.json.producer === null && r.json.artist === "Someone", "producer cleared");
+await api("PATCH", `/api/tracks/${other.id}`, { producer: "Jared" });
+r = await api("PATCH", `/api/tracks/${other.id}`, { versionOf: trackId });
+assert(r.json.id === trackId && r.json.producer === "Jared", "a merged song brings its producer along");
+
 // --- cleanup
 r = await api("DELETE", `/api/tracks/${trackId}`);
 assert(r.status === 204, "delete track");

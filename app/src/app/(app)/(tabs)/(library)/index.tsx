@@ -19,6 +19,7 @@ import { UploadTray } from '@/components/UploadTray';
 import { API_URL } from '@/lib/api';
 import { type BpmRange, type Filter, FILTER_LABEL, type KeyFilter, SORT_LABEL, sortChoices, useSort, useVisibleTracks } from '@/lib/libraryView';
 import { bpmLabel, keyLabel, openBpmFilter, openKeyFilter } from '@/components/tempoKeyFilter';
+import { openProducerFilter, producerFilterLabel } from '@/components/producers';
 import { openTagManager } from '@/components/TagManager';
 import { useDownloads } from '@/stores/downloads';
 import { useLibrary } from '@/stores/library';
@@ -41,13 +42,15 @@ export default function Library() {
   const [bpm, setBpm] = useState<BpmRange | null>(null);
   const [musicalKey, setMusicalKey] = useState<KeyFilter | null>(null);
   const hasTempoKey = useLibrary((s) => s.tracks.some((t) => t.currentVersion?.bpm || t.currentVersion?.key));
+  const [producer, setProducer] = useState<string | null>(null);
+  const hasProducers = useLibrary((s) => s.tracks.some((t) => t.producer));
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState('');
   // Filter off the keystroke path so typing never waits on the list re-render.
   const deferredQuery = useDeferredValue(query);
   const bottom = useBottomChrome();
 
-  const visible = useVisibleTracks({ query: deferredQuery, tagFilter, filter, sort, bpm, musicalKey });
+  const visible = useVisibleTracks({ query: deferredQuery, tagFilter, filter, sort, bpm, musicalKey, producer });
   const visibleIds = useMemo(() => visible.map((t) => t.id), [visible]);
   const sel = useSelection(visibleIds);
 
@@ -121,13 +124,14 @@ export default function Library() {
             <Pill
               key={f}
               label={FILTER_LABEL[f]}
-              active={filter === f && !tagFilter && (f !== 'all' || (!bpm && !musicalKey))}
+              active={filter === f && !tagFilter && (f !== 'all' || (!bpm && !musicalKey && producer === null))}
               onPress={() => {
                 setFilter(f);
                 setTagFilter(null);
                 if (f === 'all') {
                   setBpm(null);
                   setMusicalKey(null);
+                  setProducer(null);
                 }
               }}
             />
@@ -137,6 +141,9 @@ export default function Library() {
               <Pill menu label={bpm ? bpmLabel(bpm) : 'BPM'} active={!!bpm} onPress={() => openBpmFilter(bpm, setBpm)} />
               <Pill menu label={musicalKey ? keyLabel(musicalKey) : 'Key'} active={!!musicalKey} onPress={() => openKeyFilter(musicalKey, setMusicalKey)} />
             </>
+          ) : null}
+          {hasProducers || producer !== null ? (
+            <Pill menu label={producerFilterLabel(producer)} active={producer !== null} onPress={() => openProducerFilter(useLibrary.getState().tracks, producer, setProducer)} />
           ) : null}
           {tags.map((t) => (
             <Pill
@@ -170,7 +177,7 @@ export default function Library() {
             <StemReviewBanner />
           </>
         }
-        ListEmptyComponent={loaded ? <EmptyState filtered={!!(query || tagFilter || filter !== 'all' || bpm || musicalKey)} error={error} /> : undefined}
+        ListEmptyComponent={loaded ? <EmptyState filtered={!!(query || tagFilter || filter !== 'all' || bpm || musicalKey || producer !== null)} error={error} /> : undefined}
         contentInsetAdjustmentBehavior="never"
         contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: bottom + (sel.selecting ? SELECT_BAR_H + 10 : 0) }}
         refreshControl={<RefreshControl {...pull} tintColor={colors.textDim} />}

@@ -28,6 +28,8 @@ export interface Source extends EditSource {
   color: string;
   /** Its picture. */
   video: { url: string; el: HTMLVideoElement } | null;
+  /** A frame of it, for its project's card. */
+  poster: Promise<string | null> | null;
   /** The song in Pocket it came from. */
   song: { id: string; version: TrackVersion } | null;
 }
@@ -44,6 +46,11 @@ export interface SavedSource {
   timed: EditSource['timed'];
   song: Source['song'];
   file: { name: string; type: string; size: number };
+  /** Its length in samples. */
+  frames?: number;
+  /** How loud it is from start to end (0 to 100), and a frame of its video: for the project's card. */
+  shape?: number[];
+  poster?: string | null;
 }
 
 const all = new Map<string, Source>();
@@ -98,9 +105,20 @@ export async function reopen(s: SavedSource, blob: Blob): Promise<Source> {
   const file = isVideo(original) ? await openVideo({ name: original.name, size: original.size, file: original }) : await openAudio(original);
   return finish(s.name, file, { original, timed: s.timed, song: s.song }, s);
 }
-export const toSave = (s: Source): SavedSource => ({ id: s.id, name: s.name, color: s.color, rate: s.rate, timed: s.timed, song: s.song, file: { name: s.original.name, type: s.original.type, size: s.original.size } });
+export const toSave = async (s: Source): Promise<SavedSource> => ({
+  id: s.id,
+  name: s.name,
+  color: s.color,
+  rate: s.rate,
+  timed: s.timed,
+  song: s.song,
+  file: { name: s.original.name, type: s.original.type, size: s.original.size },
+  frames: s.frames,
+  shape: shapeOf(s),
+  poster: await s.poster,
+});
 
-async function finish(name: string, file: OpenFile, more: { original: File; timed?: EditSource['timed']; song?: Source['song'] }, as?: { id: string; color: string }): Promise<Source> {
+async function finish(name: string, file: OpenFile, more: { original: File; timed?: EditSource['timed']; song?: Source['song'] }, as?: SavedSource): Promise<Source> {
   const { rate, frames } = file.wav;
   if (!frames) throw new Error('There’s no sound in this file.');
   const minutes = [...all.values()].reduce((t, s) => t + s.frames / s.rate / 60, frames / rate / 60);
@@ -113,6 +131,7 @@ async function finish(name: string, file: OpenFile, more: { original: File; time
   channels.forEach((c, i) => buffer.copyToChannel(c, i));
   const near = peaksOf(channels, 128);
   await breathe();
+  const video = isVideo(more.original) ? pictureOf(more.original) : null;
   const source: Source = {
     // Saved with the project: never the same as one in another project.
     id: as?.id ?? `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`,
@@ -125,7 +144,8 @@ async function finish(name: string, file: OpenFile, more: { original: File; time
     buffer,
     peaks: [near, coarser(near, 16)],
     color: as?.color ?? tints[(++count * 3) % tints.length]!,
-    video: isVideo(more.original) ? pictureOf(more.original) : null,
+    video,
+    poster: as?.poster ? Promise.resolve(as.poster) : video && posterOf(video.url),
     song: more.song ?? null,
   };
   all.set(source.id, source);
@@ -142,6 +162,50 @@ function pictureOf(f: File): Source['video'] {
   el.preload = 'auto';
   return { url, el };
 }
+
+/** A frame from a little way in: the first one is often black. */
+function posterOf(url: string): Promise<string | null> {
+  const el = document.createElement('video');
+  return new Promise<string | null>((done) => {
+    // Some videos have sound we can read and a picture we can't.
+    const late = setTimeout(() => done(null), 5000);
+    const end = (picture: string | null) => (clearTimeout(late), done(picture));
+    el.onerror = () => end(null);
+    el.onloadeddata = () => (el.currentTime = Math.min(1, (el.duration || 0) / 4));
+    el.onseeked = () => {
+      const canvas = document.createElement('canvas');
+      const by = Math.min(1, 640 / el.videoWidth);
+      canvas.width = Math.round(el.videoWidth * by);
+      canvas.height = Math.round(el.videoHeight * by);
+      try {
+        canvas.getContext('2d')!.drawImage(el, 0, 0, canvas.width, canvas.height);
+        end(canvas.width ? canvas.toDataURL('image/jpeg', 0.75) : null);
+      } catch {
+        end(null);
+      }
+    };
+    el.muted = true;
+    el.playsInline = true;
+    el.preload = 'auto';
+    el.src = url;
+  }).finally(() => el.removeAttribute('src'));
+}
+
+const SHAPE = 1200;
+function shapeOf({ peaks: [p], frames }: Source): number[] {
+  const n = Math.min(SHAPE, p.min.length);
+  const out = new Array<number>(n).fill(0);
+  let top = 0;
+  for (let i = 0; i < p.min.length; i++) {
+    const v = Math.max(-p.min[i]!, p.max[i]!);
+    const b = Math.min(n - 1, Math.floor(((i * p.step) / frames) * n));
+    if (v > out[b]!) out[b] = v;
+    if (v > top) top = v;
+  }
+  return out.map((v) => Math.round((v / (top || 1)) * 100));
+}
+/** Nothing to hear in it from start to end (a recording with the microphone off). */
+export const isSilent = ({ peaks: [, p] }: Source) => p.max.every((v, i) => v < 0.0005 && p.min[i]! > -0.0005);
 
 function peaksOf(channels: Float32Array[], step: number): Peaks {
   const n = Math.ceil(channels[0]!.length / step);

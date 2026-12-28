@@ -6,7 +6,8 @@ import { TableEmpty, TrackTable } from '@/components/desktop/TrackTable';
 import { Button } from '@/components/primitives';
 import { StemReviewBanner } from '@/components/StemReview';
 import { UploadTray } from '@/components/UploadTray';
-import { chooseWatchFolder, isDesktop, useWatcher } from '@/lib/desktop';
+import { isDesktop } from '@/lib/desktop';
+import { chooseWatchFolder, useWatcher } from '@/lib/exportWatcher';
 import { useLibrary } from '@/stores/library';
 import { colors } from '@/theme';
 

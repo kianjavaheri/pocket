@@ -6,6 +6,7 @@ import { useMemo, useRef, useState } from 'react';
 import { Platform, StyleSheet, type TextInput, View } from 'react-native';
 
 import { api, ApiError } from '@/lib/api';
+import { trackMerged } from '@/lib/exportWatcher';
 import { trackById, useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
 import { ui, useUi } from '@/stores/ui';
@@ -80,6 +81,7 @@ async function foldInto(track: Track, song: Track, title?: string): Promise<Trac
   lib.upsertTrack(merged);
   usePlayer.getState().replaceTrack(track.id, merged);
   if (web) replaceTrackInTabs(track.id, song.id);
+  trackMerged(track.id, song.id);
   lib.removeTrack(track.id);
   // Wherever it was open, show the song instead.
   const path = useUi.getState().path;

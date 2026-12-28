@@ -11,6 +11,7 @@ import { Cover } from './Cover';
 import { DownloadBadge } from './DownloadControl';
 import { IconButton, Text, Touchable } from './primitives';
 import { SelectTick } from './SelectMode';
+import { producerText } from './producers';
 import { stemCountLabel } from './stems';
 import { statusInk, statusLabel } from './trackBits';
 
@@ -62,6 +63,7 @@ export const TrackRow = memo(function TrackRow({
             {caption ?? <Text style={{ color: statusInk(track.status) }}>{statusLabel(track.status)}</Text>}
             {duration ? ` · ${duration}` : ''}
             {stemCount ? ` · ${stemCountLabel(stemCount)}` : ''}
+            {track.producer ? ` · ${producerText(track)}` : ''}
           </Text>
           {shownTags.map((t) => (
             <View key={t.id} style={[styles.tag, { backgroundColor: tint(t.color) }]}>

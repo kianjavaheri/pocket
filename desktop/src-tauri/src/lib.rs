@@ -1,3 +1,5 @@
+mod files;
+
 #[cfg(target_os = "macos")]
 mod macos_zoom {
   use std::sync::{
@@ -443,7 +445,13 @@ pub fn run() {
       set_app_icon,
       background::background_settings,
       background::set_open_at_login,
-      background::set_keep_running
+      background::set_keep_running,
+      files::scan_folder,
+      files::move_path,
+      files::make_folder,
+      files::move_to_trash,
+      files::reveal,
+      files::same_files
     ])
     .manage(ZoomState::default())
     .manage(background::KeepRunning::default())

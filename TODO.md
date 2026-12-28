@@ -5,12 +5,17 @@ Ideas we've agreed to build, but not yet.
 ## High priority
 - **The editor on the iPhone.** It's only on the computer so far. The clip logic (`shared/edit.ts`) and the native
   file reader (`app/src/lib/wavFiles.ts`, `AudioConverter.swift`) can be used as they are; it needs a touch timeline and playback.
+- **Folders on the iPhone.** The Files page shows real files, so it's on the computer only. The phone could show the same
+  folders to look through (nothing to move there).
+
+## Files, what's left
+- What's known about each file is kept on one computer; a second computer with the same folder asks its own questions.
+- Deleting there goes to the Trash, and ⌘Z can't take it back out.
 
 ## Editor (beta), what's left
 - Projects are saved on one computer only; they don't sync, and undo doesn't go back past reopening one.
 - It saves WAV only; MP3 would need an encoder.
 - One track: clips play one after the other, not on top of each other.
-- "Open in the editor" in a song's menu.
 
 ## Feedback still to come
 - A friend is going to list what bothered them in other music apps they've used. Add those here when they arrive.

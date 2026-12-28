@@ -132,6 +132,18 @@ export function shortKey(key: string | null | undefined): string {
 
 export type NotesStyle = "text" | "list";
 
+/** The people a song says it's produced by, each once. */
+export function producersOf(t: { producer?: string | null }): string[] {
+	const seen = new Set<string>();
+	return (t.producer ?? "")
+		.split(",")
+		.map((name) => name.trim().replace(/\s+/g, " "))
+		.filter((name) => name && !seen.has(name.toLowerCase()) && seen.add(name.toLowerCase()));
+}
+/** As it's stored; null for nobody. */
+export const joinProducers = (names: string[]): string | null => producersOf({ producer: names.join(",") }).join(", ") || null;
+export const hasProducer = (t: { producer?: string | null }, name: string) => producersOf(t).some((x) => x.toLowerCase() === name.toLowerCase());
+
 /** A song's text and bullet points. Songs saved before the two were split have one of them, by style. */
 export function generalNotes(t: { notes?: string | null; notesText?: string; notesBullets?: string; notesStyle?: NotesStyle | null }): { text: string; bullets: string } {
 	const list = t.notesStyle === "list";
@@ -178,6 +190,8 @@ export interface Track {
 	album: string | null;
 	genre: string | null;
 	year: number | null;
+	/** Who produced it, several separated by commas; read `producersOf(t)`. Missing from older servers. */
+	producer?: string | null;
 	/** Set on stems: the song this is a part of. Stems stay out of the main track list. */
 	parentId: string | null;
 	/** Pocket thinks this may be a stem of that song and is waiting for the owner to say. */
@@ -313,6 +327,8 @@ export interface UploadCheckRequest {
 	files: { filename: string; sizeBytes: number; modifiedAt?: number }[];
 }
 export interface UploadCheckResponse {
+	/** For each of `existing`: the song it's in. (Not sent by servers from before 2026-12-28.) */
+	tracks?: string[];
 	/** Indexes into `files` that already exist as a version. */
 	existing: number[];
 }

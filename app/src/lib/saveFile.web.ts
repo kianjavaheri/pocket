@@ -2,7 +2,8 @@
 import type { Track } from '@shared/types';
 
 import { trackById, useLibrary } from '@/stores/library';
-import { isDesktop, markSaved } from './desktop';
+import { isDesktop } from './desktop';
+import { markSaved } from './exportWatcher';
 import { isLocalId } from './localLibrary';
 import type { UploadSource } from './source';
 
@@ -47,7 +48,7 @@ export async function saveSongFiles(picked: Track[]): Promise<number> {
     const target = await dialog.save({ defaultPath: await path.join(await path.downloadDir(), safeName(t.currentVersion!.filename)) });
     if (!target) return 0;
     await fs.writeFile(target, await fetchBytes(t));
-    await markSaved(target).catch(() => {});
+    await markSaved(target, t.id).catch(() => {});
     return 1;
   }
   const folder = await dialog.open({ directory: true, defaultPath: await path.downloadDir(), title: `Save ${tracks.length} songs to…` });
@@ -56,7 +57,7 @@ export async function saveSongFiles(picked: Track[]): Promise<number> {
     const bytes = await fetchBytes(t);
     const target = await freeName(folder, safeName(t.currentVersion!.filename));
     await fs.writeFile(target, bytes);
-    await markSaved(target).catch(() => {});
+    await markSaved(target, t.id).catch(() => {});
   }
   return tracks.length;
 }
@@ -96,7 +97,7 @@ export async function saveMade(files: UploadSource[]): Promise<number> {
   const path = await import('@tauri-apps/api/path');
   const write = async (target: string, f: UploadSource) => {
     await fs.writeFile(target, new Uint8Array(await (await bytes(f)).arrayBuffer()));
-    await markSaved(target).catch(() => {});
+    await markSaved(target, null).catch(() => {});
   };
   if (files.length === 1) {
     const target = await dialog.save({ defaultPath: await path.join(await path.downloadDir(), safeName(files[0]!.name)) });

@@ -60,7 +60,8 @@ export async function mergeTracks(DB: D1Database, bucket: R2Bucket, into: Row, s
 				   artist = COALESCE(artist, (SELECT artist FROM tracks WHERE id = ?2)),
 				   album = COALESCE(album, (SELECT album FROM tracks WHERE id = ?2)),
 				   genre = COALESCE(genre, (SELECT genre FROM tracks WHERE id = ?2)),
-				   year = COALESCE(year, (SELECT year FROM tracks WHERE id = ?2))
+				   year = COALESCE(year, (SELECT year FROM tracks WHERE id = ?2)),
+				   producer = COALESCE(producer, (SELECT producer FROM tracks WHERE id = ?2))
 				 WHERE id = ?1`,
 			).bind(target.id, s.id),
 			DB.prepare("DELETE FROM tracks WHERE id = ?").bind(s.id),

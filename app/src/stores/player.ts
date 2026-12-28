@@ -29,6 +29,8 @@ export type RepeatMode = 'off' | 'one' | 'all';
 interface PlayerState {
   queue: QueueItem[];
   index: number;
+  /** The page the queue was started from (its path: a tag, a collection…), or null for a single song. */
+  from: string | null;
   playing: boolean;
   /** Loading the track (first play downloads/decodes it; after that it's instant). */
   buffering: boolean;
@@ -50,7 +52,7 @@ interface PlayerState {
   upNext: number | null;
 
   /** No `startIndex`: from the top, or a random song when shuffle is on. */
-  playTracks(trackIds: string[], startIndex?: number): Promise<void>;
+  playTracks(trackIds: string[], startIndex?: number, from?: string | null): Promise<void>;
   toggleShuffle(): void;
   toggleFollowPlayback(): void;
   toggleStayOnTrack(): void;
@@ -69,7 +71,7 @@ interface PlayerState {
   /** Keep playback and the queue intact when `oldTrackId` is merged as a version of `merged`. */
   replaceTrack(oldTrackId: string, merged: Track): void;
   /** Put back what was on when Pocket was closed, paused. Nothing loads until play is pressed. */
-  restore(queue: QueueItem[], index: number, position: number, duration: number, loop: Loop | null): void;
+  restore(queue: QueueItem[], index: number, position: number, duration: number, loop: Loop | null, from?: string | null): void;
   /** Take songs that no longer exist out of the queue (never the one playing). */
   dropMissing(): void;
 }
@@ -309,6 +311,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
   return {
     queue: [],
     index: 0,
+    from: null,
     playing: false,
     buffering: false,
     position: 0,
@@ -322,7 +325,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     repeat: 'off' as RepeatMode,
     upNext: null,
 
-    async playTracks(trackIds, startIndex) {
+    async playTracks(trackIds, startIndex, from = null) {
       const items: QueueItem[] = [];
       let start = 0;
       trackIds.forEach((id, i) => {
@@ -332,6 +335,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
         items.push({ trackId: id, version: t.currentVersion });
       });
       if (startIndex == null && get().shuffle && items.length) start = Math.floor(Math.random() * items.length);
+      if (items.length) set({ from });
       await load(items, start, 0, true);
     },
 
@@ -349,16 +353,17 @@ export const usePlayer = create<PlayerState>((set, get) => {
         );
         return;
       }
+      set({ from: null });
       await load([{ trackId, version, pinned }], 0, atSeconds, true);
     },
 
-    restore(queue, index, position, duration, loop) {
+    restore(queue, index, position, duration, loop, from = null) {
       const item = queue[index];
       if (!item || get().queue.length) return;
       const length = item.version.durationMs ? item.version.durationMs / 1000 : duration;
       played = [index];
       // A newer mix may have come in meanwhile, and be shorter.
-      set({ queue, index, position: length && position >= length ? 0 : position, duration: length, loop: loop?.trackId === item.trackId ? loop : null });
+      set({ queue, index, from, position: length && position >= length ? 0 : position, duration: length, loop: loop?.trackId === item.trackId ? loop : null });
       set({ upNext: pickNext() });
     },
 
@@ -452,7 +457,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       engine.stop();
       played = [];
       setInUse(null);
-      set({ queue: [], index: 0, upNext: null, playing: false, buffering: false, position: 0, duration: 0 });
+      set({ queue: [], index: 0, from: null, upNext: null, playing: false, buffering: false, position: 0, duration: 0 });
     },
     setVolume(v) {
       const volume = Math.min(1, Math.max(0, v));

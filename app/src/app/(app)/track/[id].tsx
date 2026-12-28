@@ -17,6 +17,8 @@ import { Avatar, Cover } from '@/components/Cover';
 import { DialogHost, Toast } from '@/components/Sheet';
 import { type SheetDrive, useSheetDismiss } from '@/components/sheetDismiss';
 import { ShuffleButton } from '@/components/ShuffleButton';
+import { ProducerPill } from '@/components/ProducerPill';
+import { openProducers, producerText } from '@/components/producers';
 import { openCoverMenu, openSongInfo, useCoverBusy } from '@/components/SongInfo';
 import { dom } from '@/components/desktop/dom';
 import { followTrackInActiveTab } from '@/components/desktop/tabs';
@@ -492,6 +494,13 @@ function MobileTrack(
               {track.artist}
             </Text>
           ) : null}
+          {track.producer ? (
+            <Touchable onPress={() => openProducers([track.id])} accessibilityLabel={`Produced by ${track.producer}. Change`} hitSlop={6}>
+              <Text numberOfLines={1} style={{ fontSize: 14, color: colors.textDim, marginTop: -4 }}>
+                {producerText(track)}
+              </Text>
+            </Touchable>
+          ) : null}
           <View style={styles.subline}>
             {track.parentId ? <StemOf track={track} /> : <StatusPill track={track} />}
             {track.versionCount > 1 ? (
@@ -737,7 +746,7 @@ function DesktopTrack(d: TrackData) {
     <ScrollView style={styles.screen} contentContainerStyle={{ padding: small ? 20 : 36, paddingTop: 20 }} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
       <Animated.View style={[{ maxWidth: 1080, width: '100%', alignSelf: 'center' }, enter]}>
         <View style={[styles.hero, small && { flexDirection: 'column', alignItems: 'flex-start', gap: 16 }]}>
-          <Touchable onPress={() => openSongInfo(track)} onLongPress={() => openCoverMenu(track)} accessibilityLabel="Edit song info" {...(web ? ({ title: 'Edit song info' } as object) : null)}>
+          <Touchable onPress={() => openSongInfo(track)} onLongPress={() => openCoverMenu(track)} accessibilityLabel="Edit song info" {...(web ? ({ dataSet: { hint: 'Edit song info' } } as object) : null)}>
             <Cover title={track.title} url={track.coverUrl} size={width > 640 ? 152 : 96} radius={10} />
           </Touchable>
           <View style={small ? { alignSelf: 'stretch', gap: 8 } : { flex: 1, minWidth: 0, gap: 8, justifyContent: 'flex-end' }}>
@@ -749,6 +758,11 @@ function DesktopTrack(d: TrackData) {
                 <Avatar name={track.artist || owner} size={18} bg={colors.surfaceHigh} />
                 <Text style={styles.metaStrong}>{track.artist || owner}</Text>
               </View>
+              {track.producer ? (
+                <Touchable onPress={() => openProducers([track.id])} accessibilityLabel={`Produced by ${track.producer}. Change`} style={{ flexShrink: 1, minWidth: 0 }}>
+                  <ProducerPill track={track} max={260} />
+                </Touchable>
+              ) : null}
               <View style={styles.metaDot} />
               <View style={styles.metaItem}>
                 <CalendarDays size={13} color={colors.textFaint} strokeWidth={1.8} />
@@ -828,7 +842,7 @@ function DesktopTrack(d: TrackData) {
                 accessibilityRole="switch"
                 accessibilityLabel="Add as a to-do"
                 accessibilityState={{ checked: asTodo }}
-                {...({ title: asTodo ? 'New notes go on your to-do list' : 'Add new notes to your to-do list' } as object)}
+                {...({ dataSet: { hint: asTodo ? 'New notes go on your to-do list' : 'Add new notes to your to-do list' } } as object)}
                 // Keeps the cursor in the note while switching.
                 {...dom({ onMouseDown: (e: MouseEvent) => e.preventDefault() })}
                 style={[styles.todoSwitch, asTodo && { backgroundColor: `${TODO_COLOR}24` }]}>

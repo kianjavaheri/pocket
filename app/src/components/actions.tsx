@@ -1,6 +1,7 @@
 import type { Track } from '@shared/types';
 import { router } from 'expo-router';
 import {
+  AudioLines,
   CloudOff,
   CloudDownload,
   CloudUpload,
@@ -21,6 +22,7 @@ import {
   CircleDot,
   FileDown,
   Plus,
+  UserRound,
 } from 'lucide-react-native';
 import { Platform, View } from 'react-native';
 
@@ -30,16 +32,19 @@ import { pickAudio } from '@/lib/pick';
 import { saveSongFiles } from '@/lib/saveFile';
 import { thisDevice } from '@/lib/uploadTo';
 import { useDownloads } from '@/stores/downloads';
+import { useDroppedFiles } from '@/stores/droppedFiles';
 import { findTrack, trackById, useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
 import { type MenuDialog, type SheetAction, ui, useUi } from '@/stores/ui';
 import { useUploads } from '@/stores/uploads';
 import { colors, tints } from '@/theme';
 import { Text, Touchable } from './primitives';
+import { openProducers, producerMenu } from './producers';
 import { SheetScroll } from './SheetScroll';
 import { openShareSheet } from './ShareSheet';
 import { openSongInfo } from './SongInfo';
 import { openAddToCollection } from './collections';
+import { openInNewTab } from './desktop/tabs';
 import { moveToCloud, offerMoveToCloud } from './localSongs';
 import { makeOwnSong, mergeAsVersion, openMoveToSong, openTrack } from './stems';
 import { openStatusPicker, statusMenu } from './trackBits';
@@ -71,11 +76,23 @@ export function openTrackActions(track: Track, opts: { withPlay?: boolean; extra
     actions.push({ label: 'Play', icon: <Play {...ic} />, onPress: () => void usePlayer.getState().playTracks([track.id]) });
   }
   if (opts.extra) actions.push(...opts.extra);
+  // Computer only, for now.
+  if (web && track.currentVersion) {
+    actions.push({
+      label: 'Open in editor',
+      icon: <AudioLines {...ic} />,
+      onPress: () => {
+        useDroppedFiles.setState({ song: track });
+        openInNewTab('/editor');
+      },
+    });
+  }
   actions.push(
     { label: 'Add to collection…', quick: 'Add to', icon: <ListPlus {...ic} />, onPress: () => openAddToCollection([track.id]), separatorBefore: true },
     { label: 'Tags', quick: 'Tags', icon: <TagIcon {...ic} />, submenu: () => tagMenu(track), onPress: () => openTagPicker(track) },
     // The phone has it on the song's page. Stems have no status.
     ...(web && !track.parentId ? [{ label: 'Status', icon: <CircleDot {...ic} />, submenu: () => statusMenu(track), onPress: () => openStatusPicker(track) }] : []),
+    ...(web ? [{ label: 'Produced by', icon: <UserRound {...ic} />, submenu: () => producerMenu([track.id]), onPress: () => openProducers([track.id]) }] : []),
     { label: 'Share…', quick: 'Share', icon: <Link2 {...ic} />, onPress: () => shareLink(track.id, track.title) },
   );
   if (isLocalId(track.id)) {
@@ -97,6 +114,7 @@ export function openTrackActions(track: Track, opts: { withPlay?: boolean; extra
   actions.push(
     { label: 'Upload new version', icon: <Upload {...ic} />, onPress: () => uploadNewVersion(track), separatorBefore: true },
     { label: 'Rename, info & cover…', icon: <Pencil {...ic} />, onPress: () => openSongInfo(track) },
+    ...(web ? [] : [{ label: 'Produced by…', icon: <UserRound {...ic} />, onPress: () => openProducers([track.id]) }]),
   );
   const more: SheetAction[] = [{ label: web ? 'Save file…' : 'Share file…', icon: <FileDown {...ic} />, onPress: () => void saveFiles([track]) }];
   if (track.parentId) {

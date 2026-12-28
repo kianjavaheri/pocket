@@ -45,6 +45,8 @@ export interface TrackPatch {
   album?: string | null;
   genre?: string | null;
   year?: number | null;
+  /** Names separated by commas. */
+  producer?: string | null;
 }
 
 export const API_URL = (process.env.EXPO_PUBLIC_API_URL ?? 'https://pocket.kianjavaheri911.workers.dev').replace(/\/$/, '');

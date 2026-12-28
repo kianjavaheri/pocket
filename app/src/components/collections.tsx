@@ -204,7 +204,7 @@ export function CollectionCover({ collection, size }: { collection: Collection; 
 /** Play a collection from the top (or anywhere, with shuffle on). */
 export function playCollection(c: Collection) {
   const ids = c.trackIds.filter((id) => trackById(id)?.currentVersion);
-  if (ids.length) void usePlayer.getState().playTracks(ids);
+  if (ids.length) void usePlayer.getState().playTracks(ids, undefined, `/collections/${c.id}`);
   else ui.toast(`${c.name} is empty.`);
 }
 

@@ -86,7 +86,7 @@ const withTags = (now: string[], base: string[] | undefined, mine: string[]) =>
 function patchTrack(t: Track, op: Extract<Op, { kind: 'track' }>): Track {
   const { status, tagIds, title, ...rest } = op.patch;
   const next = { ...t, ...rest, ...(title ? { title } : {}) };
-  for (const k of ['artist', 'album', 'genre'] as const) if (next[k] === '') next[k] = null;
+  for (const k of ['artist', 'album', 'genre', 'producer'] as const) if (next[k] === '') next[k] = null;
   if (tagIds) next.tagIds = withTags(t.tagIds, op.base.tagIds, tagIds);
   const had = generalNotes(t);
   if (op.patch.notesText !== undefined) next.notesText = mergeText(op.base.notesText ?? had.text, op.patch.notesText, had.text);

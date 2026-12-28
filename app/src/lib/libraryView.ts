@@ -1,4 +1,4 @@
-import { KEY_ROOTS, parseKey, type Track, TRACK_STATUSES, type TrackStatus } from '@shared/types';
+import { hasProducer, KEY_ROOTS, parseKey, type Track, TRACK_STATUSES, type TrackStatus } from '@shared/types';
 import { useMemo } from 'react';
 import { create } from 'zustand';
 
@@ -7,7 +7,7 @@ import { kv } from '@/lib/storage';
 import { useDownloads } from '@/stores/downloads';
 import { byAdded, useLibrary } from '@/stores/library';
 
-export type Sort = 'recent' | 'updated' | 'oldest' | 'name' | 'nameDesc' | 'longest' | 'shortest' | 'status' | 'statusDesc' | 'bpm' | 'bpmDesc' | 'key' | 'keyDesc';
+export type Sort = 'recent' | 'updated' | 'oldest' | 'name' | 'nameDesc' | 'longest' | 'shortest' | 'status' | 'statusDesc' | 'bpm' | 'bpmDesc' | 'key' | 'keyDesc' | 'type' | 'typeDesc' | 'producer' | 'producerDesc';
 export type Filter = 'all' | 'offline' | 'cloud';
 export const SORT_LABEL: Record<Sort, string> = {
   recent: 'Newest first',
@@ -23,6 +23,10 @@ export const SORT_LABEL: Record<Sort, string> = {
   bpmDesc: 'BPM (fastest first)',
   key: 'Key',
   keyDesc: 'Key (B to C)',
+  type: 'File type',
+  typeDesc: 'File type (Z to A)',
+  producer: 'Producer',
+  producerDesc: 'Producer (Z to A)',
 };
 const SORT_MENU: Sort[] = ['recent', 'updated', 'oldest', 'name', 'longest'];
 /** What sort menus list: the everyday ones, plus the current one when it was picked from a column header. */
@@ -34,6 +38,8 @@ export const COLUMN_SORTS = {
   status: ['status', 'statusDesc'],
   bpm: ['bpm', 'bpmDesc'],
   key: ['key', 'keyDesc'],
+  producer: ['producer', 'producerDesc'],
+  type: ['type', 'typeDesc'],
   added: ['recent', 'oldest'],
   time: ['shortest', 'longest'],
 } as const satisfies Record<string, readonly [Sort, Sort]>;
@@ -109,10 +115,15 @@ export interface ListOptions {
   bpm?: BpmRange | null;
   musicalKey?: KeyFilter | null;
   status?: TrackStatus | null;
+  /** A name; '' for songs that don't say who produced them. */
+  producer?: string | null;
 }
 
+/** "wav", "mp3": what kind of file the current version is. */
+export const fileType = (t: Track) => t.currentVersion?.filename?.match(/\.([a-z0-9]{1,5})$/i)?.[1]?.toLowerCase() ?? null;
+
 /** What a column sorts by; null (nothing to sort by) goes last in both directions. */
-const sortValue: Partial<Record<Sort, (t: Track) => number | null>> = {
+const sortValue: Partial<Record<Sort, (t: Track) => number | string | null>> = {
   shortest: (t) => t.currentVersion?.durationMs || null,
   status: (t) => (t.parentId ? null : TRACK_STATUSES.findIndex((s) => s.id === t.status)), // stems show no status
   bpm: (t) => t.currentVersion?.bpm || null,
@@ -121,18 +132,23 @@ const sortValue: Partial<Record<Sort, (t: Track) => number | null>> = {
     return k && k.root * 2 + (k.mode === 'minor' ? 1 : 0);
   },
 };
+sortValue.producer = (t) => t.producer?.toLowerCase() || null;
+sortValue.producerDesc = sortValue.producer;
+sortValue.type = fileType;
+sortValue.typeDesc = fileType;
 sortValue.longest = sortValue.shortest;
 sortValue.statusDesc = sortValue.status;
 sortValue.bpmDesc = sortValue.bpm;
 sortValue.keyDesc = sortValue.key;
 
-/** Search, tag, download-state, tempo, key and status filters, then sort. */
+/** Search (title and producer), tag, download-state, tempo, key, producer and status filters, then sort. */
 export function filterTracks(tracks: Track[], o: ListOptions, files: Record<string, string> = {}): Track[] {
   const q = (o.query ?? '').trim().toLowerCase();
   const list = tracks.filter((t) => {
     if (o.tagFilter && !t.tagIds.includes(o.tagFilter)) return false;
     if (o.status && t.status !== o.status) return false;
-    if (q && !t.title.toLowerCase().includes(q)) return false;
+    if (q && !t.title.toLowerCase().includes(q) && !t.producer?.toLowerCase().includes(q)) return false;
+    if (o.producer != null && (o.producer ? !hasProducer(t, o.producer) : !!t.producer)) return false;
     if (o.bpm && !matchesBpm(t, o.bpm)) return false;
     if (o.musicalKey && !matchesKey(t, o.musicalKey)) return false;
     if (o.filter && o.filter !== 'all') {
@@ -148,7 +164,7 @@ export function filterTracks(tracks: Track[], o: ListOptions, files: Record<stri
     return list.sort((a, b) => {
       const [x, y] = [value(a), value(b)];
       if (x === null || y === null) return Number(x === null) - Number(y === null) || byAdded(a, b);
-      return (x - y) * dir || byAdded(a, b);
+      return (typeof x === 'string' ? x.localeCompare(String(y)) : x - Number(y)) * dir || byAdded(a, b);
     });
   }
   return list.sort((a, b) => {
@@ -171,10 +187,10 @@ export function filterTracks(tracks: Track[], o: ListOptions, files: Record<stri
 export function useVisibleTracks(o: ListOptions & { filter: Filter; sort: Sort }) {
   const tracks = useLibrary((s) => s.tracks);
   const files = useDownloads((s) => s.files);
-  const { query, tagFilter, filter, sort, bpm, musicalKey, status } = o;
+  const { query, tagFilter, filter, sort, bpm, musicalKey, status, producer } = o;
   return useMemo(
-    () => filterTracks(tracks, { query, tagFilter, filter, sort, bpm, musicalKey, status }, files),
-    [tracks, files, query, tagFilter, filter, sort, bpm, musicalKey, status],
+    () => filterTracks(tracks, { query, tagFilter, filter, sort, bpm, musicalKey, status, producer }, files),
+    [tracks, files, query, tagFilter, filter, sort, bpm, musicalKey, status, producer],
   );
 }
 

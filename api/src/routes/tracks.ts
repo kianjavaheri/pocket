@@ -237,16 +237,16 @@ uploads.post("/", async (c) => {
 
 uploads.post("/check", async (c) => {
 	const input = await body(c, z.object({ files: z.array(z.object({ filename: z.string().max(255), sizeBytes: z.number().int(), modifiedAt: z.number().optional() })).max(5000) }));
-	const rows = await c.env.DB.prepare("SELECT filename, size_bytes, MAX(created_at) AS latest FROM track_versions WHERE user_id = ? AND status = 'ready' GROUP BY size_bytes, LOWER(filename)")
+	const rows = await c.env.DB.prepare("SELECT track_id, filename, size_bytes, MAX(created_at) AS latest FROM track_versions WHERE user_id = ? AND status = 'ready' GROUP BY size_bytes, LOWER(filename)")
 		.bind(c.get("userId"))
-		.all<{ filename: string; size_bytes: number; latest: number }>();
-	const have = new Map(rows.results.map((r) => [`${r.size_bytes}:${r.filename.toLowerCase()}`, r.latest]));
+		.all<{ track_id: string; filename: string; size_bytes: number; latest: number }>();
+	const have = new Map(rows.results.map((r) => [`${r.size_bytes}:${r.filename.toLowerCase()}`, r]));
 	// A re-render at the same length is the same size to the byte. One made after the newest version here is a new mix.
 	const existing = input.files.flatMap((f, i) => {
-		const latest = have.get(`${f.sizeBytes}:${f.filename.toLowerCase()}`);
-		return latest !== undefined && (!f.modifiedAt || latest >= f.modifiedAt - 2000) ? [i] : [];
+		const hit = have.get(`${f.sizeBytes}:${f.filename.toLowerCase()}`);
+		return hit && (!f.modifiedAt || hit.latest >= f.modifiedAt - 2000) ? [{ i, track: hit.track_id }] : [];
 	});
-	return c.json({ existing } satisfies UploadCheckResponse);
+	return c.json({ existing: existing.map((x) => x.i), tracks: existing.map((x) => x.track) } satisfies UploadCheckResponse);
 });
 
 uploads.put("/:versionId/parts/:partNumber", async (c) => {
@@ -420,6 +420,7 @@ tracks.patch("/:id", async (c) => {
 			artist: details,
 			album: details,
 			genre: details,
+			producer: details,
 			year: z.number().int().min(1000).max(9999).nullable().optional(),
 			/** A status, or "auto" to hand it back to Pocket. */
 			status: z.enum(["idea", "wip", "mixing", "refining", "done", "auto"]).optional(),
@@ -466,7 +467,7 @@ tracks.patch("/:id", async (c) => {
 		stmts.push(DB.prepare("UPDATE tracks SET notes = ?, notes_bullets = ? WHERE id = ?").bind(input.notesText ?? text, input.notesBullets ?? bullets, t.id));
 	}
 	if (input.notesStyle) stmts.push(DB.prepare("UPDATE tracks SET notes_style = ? WHERE id = ?").bind(input.notesStyle, t.id));
-	for (const field of ["artist", "album", "genre", "year"] as const) {
+	for (const field of ["artist", "album", "genre", "year", "producer"] as const) {
 		const value = input[field];
 		if (value === undefined) continue;
 		stmts.push(DB.prepare(`UPDATE tracks SET ${field} = ? WHERE id = ?`).bind(value === "" ? null : value, t.id));

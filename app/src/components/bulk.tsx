@@ -1,6 +1,6 @@
 // Actions on many songs at once (select mode in the library and collections, desktop and phone).
 import { autoStatus, STATUS_COLORS, type Track, TRACK_STATUSES, type TrackStatus } from '@shared/types';
-import { Check, CircleDot, CloudUpload, FileDown, GitMerge, ImageIcon, Layers, ListPlus, Merge, Minus, Play, Plus, CircleDashed, Tag as TagIcon, Trash2 } from 'lucide-react-native';
+import { Check, CircleDot, CloudUpload, FileDown, GitMerge, ImageIcon, Layers, ListPlus, Merge, Minus, Play, Plus, CircleDashed, Tag as TagIcon, Trash2, UserRound } from 'lucide-react-native';
 import { useMemo } from 'react';
 import { Platform, View } from 'react-native';
 
@@ -16,7 +16,9 @@ import { colors, tints } from '@/theme';
 import { saveFiles, withStems } from './actions';
 import { openAddToCollection } from './collections';
 import { moveToCloud } from './localSongs';
+import { patchAll, tracksOf } from './patchAll';
 import { Text, Touchable } from './primitives';
+import { openProducers, producerMenu } from './producers';
 import { SheetScroll } from './SheetScroll';
 import { openSongInfo, openBulkSongInfo } from './SongInfo';
 import { openCombinePicker, openManyToSong } from './stems';
@@ -25,26 +27,6 @@ import { KEPT, KEPT_MANY, toastDeleted } from './trash';
 const web = Platform.OS === 'web';
 const report = (e: unknown) => ui.toast(e instanceof ApiError ? e.message : 'Something went wrong.');
 const songs = (n: number) => `${n} ${n === 1 ? 'song' : 'songs'}`;
-const tracksOf = (ids: string[]) => ids.map((id) => findTrack(useLibrary.getState(), id)).filter((t): t is Track => !!t);
-
-/** Runs a patch on every song, showing the change right away and undoing it per song if the server says no. */
-async function patchAll(ids: string[], patch: (t: Track) => { optimistic: Track; body: Parameters<typeof api.updateTrack>[1] } | null) {
-  const lib = useLibrary.getState();
-  const jobs = tracksOf(ids)
-    .map((t) => ({ t, p: patch(t) }))
-    .filter((j): j is { t: Track; p: NonNullable<ReturnType<typeof patch>> } => !!j.p);
-  for (const j of jobs) lib.upsertTrack(j.p.optimistic);
-  const results = await Promise.allSettled(jobs.map((j) => api.updateTrack(j.t.id, j.p.body)));
-  let failed: unknown;
-  results.forEach((r, i) => {
-    if (r.status === 'fulfilled') lib.upsertTrack(r.value);
-    else {
-      lib.upsertTrack(jobs[i]!.t);
-      failed = r.reason;
-    }
-  });
-  if (failed) report(failed);
-}
 
 export const openBulkStatus = (ids: string[]) => ui.menu(bulkStatusMenu(ids));
 
@@ -138,6 +120,12 @@ export async function bulkDelete(ids: string[]): Promise<boolean> {
     destructive: true,
   });
   if (!ok) return false;
+  await deleteSongs(ids);
+  return true;
+}
+
+/** Without asking (that happened). They're kept in Recently deleted. */
+export async function deleteSongs(ids: string[]) {
   // A song takes its stems with it, so a stem picked along with its song needs no delete of its own.
   const goes = tracksOf(ids).filter((t) => !t.parentId || !ids.includes(t.parentId)).map((t) => t.id);
   const results = await Promise.allSettled(goes.map((id) => api.deleteTrack(id)));
@@ -151,8 +139,7 @@ export async function bulkDelete(ids: string[]): Promise<boolean> {
   });
   useDownloads.getState().sync();
   if (failed) report(failed);
-  else toastDeleted(`Deleted ${songs(n)}`, goes);
-  return true;
+  else toastDeleted(`Deleted ${songs(ids.length)}`, goes);
 }
 
 /** Phone only: keep them all on the device, or (if they already are) let them go back to streaming. */
@@ -186,6 +173,7 @@ export function openBulkMenu(ids: string[], { extra = [], done }: { extra?: Shee
     { label: 'Add to collection…', quick: 'Add to', icon: <ListPlus {...ic} />, onPress: () => openAddToCollection(ids), separatorBefore: true },
     { label: web ? 'Tags' : 'Tags…', quick: 'Tags', icon: <TagIcon {...ic} />, submenu: () => bulkTagMenu(ids), onPress: () => openBulkTags(ids) },
     { label: web ? 'Status' : 'Status…', quick: 'Status', icon: <CircleDot {...ic} />, submenu: () => bulkStatusMenu(ids), onPress: () => openBulkStatus(ids) },
+    { label: web ? 'Produced by' : 'Produced by…', icon: <UserRound {...ic} />, submenu: () => producerMenu(ids), onPress: () => openProducers(ids) },
     { label: 'Song info & cover…', quick: 'Info', icon: <ImageIcon {...ic} />, onPress: () => (n === 1 ? openSongInfo(tracks[0]!) : openBulkSongInfo(ids)) },
     ...(here.length
       ? [{ label: here.length === n ? 'Upload to the cloud' : `Upload ${here.length} to the cloud`, icon: <CloudUpload {...ic} />, onPress: () => here.forEach(moveToCloud) }]

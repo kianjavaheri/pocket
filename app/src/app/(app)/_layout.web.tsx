@@ -11,6 +11,7 @@ import { SettingsWindow } from '@/components/desktop/SettingsWindow';
 import { SidebarResizer } from '@/components/desktop/SidebarResizer';
 import { groupShortcut, TabBar } from '@/components/desktop/TabBar';
 import { installTooltips } from '@/components/desktop/tooltips';
+import { FileQuestions } from '@/components/files/Questions';
 import { closeTab, cycleTab, newEmptyTab, pruneTabs, restoreTabs, SIDEBAR_MIN, syncTabsToPath, tabBack, tabForward, toggleSidebar, useTabs } from '@/components/desktop/tabs';
 import { IconButton, Text, Touchable } from '@/components/primitives';
 import { restoreAppIcon } from '@/lib/appIcon';
@@ -69,6 +70,7 @@ export default function DesktopShell() {
               ) : null}
             </View>
             <View style={{ flex: 1 }}>{ready ? <Slot /> : null}</View>
+            {isDesktop ? <FileQuestions /> : null}
           </View>
           {drawer ? (
             <>
@@ -105,6 +107,7 @@ export default function DesktopShell() {
         <View nativeID="main-area" style={styles.main}>
           <TabBar sidebarOpen={sidebarOpen} />
           <View style={{ flex: 1 }}>{ready ? <Slot /> : null}</View>
+          {isDesktop ? <FileQuestions /> : null}
         </View>
       </View>
       {bar}

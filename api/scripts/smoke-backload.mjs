@@ -58,6 +58,7 @@ assert(t.currentVersion.filename === "Song_3.wav", "first upload is current");
 // The check endpoint knows it (filename + size), and not the others.
 r = await api("POST", "/api/uploads/check", { files: [{ filename: "song_3.WAV", sizeBytes: 3000 }, { filename: "Song_1.wav", sizeBytes: 3000 }, { filename: "Song_3.wav", sizeBytes: 1 }] });
 assert(JSON.stringify(r.json.existing) === "[0]", `check: ${JSON.stringify(r.json)}`);
+assert(JSON.stringify(r.json.tracks) === JSON.stringify([id]), "check says which song");
 
 // Older renders imported later slot in by date; the newest stays current.
 t = await upload("Song_1.wav", 1, { exportedAt: now - 10 * DAY });

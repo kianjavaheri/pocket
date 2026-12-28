@@ -222,6 +222,7 @@ export const local = {
               album: null,
               genre: null,
               year: null,
+              producer: null,
               parentId: stem?.sure ? stem.songId : null,
               suggestedParentId: stem && !stem.sure ? stem.songId : null,
               createdAt: now,
@@ -264,7 +265,7 @@ export const local = {
     }
     if (p.status === 'auto') track.statusAuto = true;
     else if (p.status) Object.assign(track, { status: p.status, statusAuto: false });
-    for (const k of ['artist', 'album', 'genre'] as const) if (p[k] !== undefined) track[k] = p[k]?.trim() || null;
+    for (const k of ['artist', 'album', 'genre', 'producer'] as const) if (p[k] !== undefined) track[k] = p[k]?.trim() || null;
     if (p.year !== undefined) track.year = p.year;
     const next = { ...rec, track };
     await commit(next);
@@ -552,6 +553,7 @@ export const local = {
         album: a.album ?? b.album,
         genre: a.genre ?? b.genre,
         year: a.year ?? b.year,
+        producer: a.producer ?? b.producer,
         updatedAt: Date.now(),
       },
     };
@@ -592,6 +594,7 @@ export const local = {
         album: null,
         genre: null,
         year: null,
+        producer: null,
         parentId: null,
         suggestedParentId: null,
         createdAt: v.createdAt,

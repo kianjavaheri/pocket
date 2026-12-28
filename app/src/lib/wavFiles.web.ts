@@ -68,7 +68,7 @@ async function decoded(blob: Blob, rate: number, bits: 16 | 24): Promise<OpenFil
   try {
     audio = await new OfflineAudioContext(1, 1, rate).decodeAudioData(await blob.arrayBuffer());
   } catch {
-    throw new Error("The sound in this file couldn't be read.");
+    throw new Error("There's no sound in this file, or it couldn't be read.");
   }
   if (!audio.length) throw new Error("There's no sound in this file.");
   const channels = Array.from({ length: Math.min(2, audio.numberOfChannels) }, (_, i) => audio.getChannelData(i));

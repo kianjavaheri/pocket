@@ -11,6 +11,7 @@ import { type Loop, type QueueItem, usePlayer } from './player';
 interface SavedQueue {
   /** `version`: a mix picked by hand. The others play whatever is newest. */
   items: { trackId: string; version?: TrackVersion }[];
+  from?: string | null;
 }
 interface SavedSpot {
   trackId: string;
@@ -45,7 +46,7 @@ usePlayer.subscribe((s, prev) => {
     if (prev.queue.length) for (const key of [queueKey(userId), spotKey(userId)]) void kv.remove(key).catch(() => {});
     return;
   }
-  if (s.queue !== prev.queue) write(queueKey(userId), { items: s.queue.map((q) => ({ trackId: q.trackId, ...(q.pinned ? { version: q.version } : {}) })) } satisfies SavedQueue);
+  if (s.queue !== prev.queue || s.from !== prev.from) write(queueKey(userId), { items: s.queue.map((q) => ({ trackId: q.trackId, ...(q.pinned ? { version: q.version } : {}) })), from: s.from } satisfies SavedQueue);
   const moved = s.position !== prev.position || s.duration !== prev.duration;
   const now = s.queue !== prev.queue || s.index !== prev.index || s.playing !== prev.playing || s.loop !== prev.loop;
   // While paused every change is a seek, and there may not be another one to catch up with.
@@ -71,7 +72,7 @@ async function resume(userId: string) {
     queue.push(version && version.id !== current.id ? { trackId, version, pinned: true } : { trackId, version: current });
   });
   if (index < 0) return;
-  usePlayer.getState().restore(queue, index, spot.position, spot.duration, spot.loop);
+  usePlayer.getState().restore(queue, index, spot.position, spot.duration, spot.loop, saved.from);
 
   // A mix picked by hand was kept as it was then; its link has expired by now.
   for (const id of new Set(queue.filter((q) => q.pinned).map((q) => q.trackId))) {

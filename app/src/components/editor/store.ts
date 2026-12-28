@@ -5,7 +5,7 @@ import type { Track, TrackVersion } from '@shared/types';
 import { create } from 'zustand';
 
 import { ui } from '@/stores/ui';
-import { canOpen, channelsOf, keepOnly, letGo, openDropped, openFromLibrary, type Source, sourceOf } from './sources';
+import { canOpen, channelsOf, isSilent, keepOnly, letGo, openDropped, openFromLibrary, type Source, sourceOf } from './sources';
 
 export type Tool = 'move' | 'slice' | 'slip' | 'mute' | 'select';
 type Step = { edit: E.Edit; sel: string[] };
@@ -23,6 +23,8 @@ interface EditorState {
   name: string | null;
   /** Files being opened. */
   opening: string[];
+  /** Files that couldn't be added, or have nothing to hear: said on the page until it's read. */
+  problems: { id: number; name: string; text: string }[];
   /** The saved project this is, and whether what's on screen is in it. */
   project: string | null;
   saved: 'yes' | 'saving' | 'failed' | null;
@@ -34,7 +36,7 @@ interface EditorState {
   peek: { src: string; time: number } | null;
 }
 
-const FRESH = { edit: E.EMPTY, sel: [], past: [], future: [], name: null, opening: [], project: null, saved: null, playing: false, peek: null } satisfies Partial<EditorState>;
+const FRESH = { edit: E.EMPTY, sel: [], past: [], future: [], name: null, opening: [], problems: [], project: null, saved: null, playing: false, peek: null } satisfies Partial<EditorState>;
 export const useEditor = create<EditorState>(() => ({ ...FRESH, tool: 'move', snap: true, loop: false, moved: 0 }));
 const get = useEditor.getState;
 const set = useEditor.setState;
@@ -101,12 +103,19 @@ export const redo = () => step('future');
 
 // ---------------------------------------------------------------- files
 
+let problemCount = 0;
+export const dismissProblem = (id: number) => set({ problems: get().problems.filter((p) => p.id !== id) });
+function problem(name: string, text: string) {
+  const id = ++problemCount;
+  set({ problems: [...get().problems.filter((p) => p.name !== name), { id, name, text }].slice(-4) });
+}
+
 async function open(name: string, job: () => Promise<Source>): Promise<Source | null> {
   set({ opening: [...get().opening, name] });
   try {
     return await job();
   } catch (e) {
-    ui.toast(`${name}: ${(e as Error).message || 'couldn’t be opened.'}`);
+    problem(name, `wasn’t added. ${(e as Error).message || 'It couldn’t be opened.'}`);
     return null;
   } finally {
     const left = [...get().opening];
@@ -131,8 +140,10 @@ const enqueue = (name: string, job: () => Promise<Source>) => {
   queue = queue.then(async () => {
     if (mine !== session) return;
     const s = await open(name, job);
-    if (s && mine === session) add([s]);
-    else if (s) letGo(s.id);
+    if (s && mine === session) {
+      add([s]);
+      if (isSilent(s)) problem(name, 'was added, but there’s nothing to hear in it: its sound is silent all the way through.');
+    } else if (s) letGo(s.id);
   });
   return queue;
 };

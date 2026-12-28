@@ -1,6 +1,7 @@
 import { AlertCircle, Check, RotateCw, X } from 'lucide-react-native';
 import { ActivityIndicator, Platform, StyleSheet, View } from 'react-native';
 
+import { useUi } from '@/stores/ui';
 import { type UploadItem, useUploads } from '@/stores/uploads';
 import { thisDevice } from '@/lib/uploadTo';
 import { colors, fonts } from '@/theme';
@@ -27,7 +28,10 @@ export function uploadLabel(i: UploadItem) {
 
 /** In-flight uploads, listed inline above the tracks. */
 export function UploadTray() {
-  const items = useUploads((s) => s.items);
+  const all = useUploads((s) => s.items);
+  // The editor shows its own exports, for as long as you're there.
+  const editing = useUi((s) => s.path === '/editor');
+  const items = editing ? all.filter((i) => !i.key?.startsWith('editor-export:')) : all;
   const { cancel, cancelQueued, retry } = useUploads.getState();
   if (!items.length) return null;
 
