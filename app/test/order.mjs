@@ -50,9 +50,11 @@ is('status, stems last both ways', [by('status'), by('statusDesc')], ['bcad', 'a
 is('bpm, unknown last both ways', [by('bpm'), by('bpmDesc')], ['cdab', 'adcb']);
 is('key, unknown last both ways', [by('key'), by('keyDesc')], ['cdab', 'adcb']);
 is('time, unknown last both ways', [by('shortest'), by('longest')], ['bdac', 'adbc']);
-is('clicks flip', [nextSort('bpm', 'recent'), nextSort('bpm', 'bpm'), nextSort('bpm', 'bpmDesc'), nextSort('added', 'recent')], ['bpm', 'bpmDesc', 'bpm', 'oldest']);
+is('clicks flip', [nextSort('bpm', 'recent'), nextSort('bpm', 'bpm'), nextSort('bpm', 'bpmDesc'), nextSort('bpm', 'keyDesc')], ['bpm', 'bpmDesc', 'recent', 'bpm']);
+is('the date added goes up, down and off too', [nextSort('added', 'recent'), nextSort('added', 'oldest'), nextSort('added', 'added')], ['oldest', 'added', 'recent']);
+is('picked by its column, newest first is the same order', ids('added'), ids('recent'));
 is('a third click gives a collection its own order back', nextSort('bpm', 'bpmDesc', true), 'manual');
-is('menus list a column sort only while it is on', [sortChoices('name').length, sortChoices('bpm').length, sortChoices('manual').length], [5, 6, 5]);
+is('menus list a column sort only while it is on', [sortChoices('name').length, sortChoices('bpm').length, sortChoices('manual').length, sortChoices('added').length], [5, 6, 5, 5]);
 
 // File types and producers
 const p = (id, filename, producer) => ({ ...t(id, 1, 1), producer, currentVersion: { createdAt: 1, filename } });

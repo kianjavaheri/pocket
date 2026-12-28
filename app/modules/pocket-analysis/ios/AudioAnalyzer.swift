@@ -290,11 +290,11 @@ enum Features {
     var mean = 0.0
     for v in env { mean += Double(v) }
     mean /= Double(frames)
-    func tempogram(_ bpm: Double) -> Double {
+    func tempogram(_ bpm: Double, _ from: Int, _ to: Int) -> Double {
       let w = 2 * Double.pi * bpm / 60 / fps
       let cw = cos(w), sw = sin(w)
       var c = 1.0, s = 0.0, re = 0.0, im = 0.0
-      for i in 0..<frames {
+      for i in from..<to {
         let v = Double(env[i]) - mean
         re += v * c
         im -= v * s
@@ -302,7 +302,30 @@ enum Features {
         s = s * cw + c * sw
         c = nc
       }
-      return hypot(re, im) / Double(frames)
+      return hypot(re, im) / Double(to - from)
+    }
+    /// The tempo near `bpm` to a few hundredths, in a part of the song.
+    func exact(_ bpm: Double, _ from: Int, _ to: Int) -> Double {
+      var at = bpm, most = 0.0
+      for i in -40...40 {
+        let b = bpm + Double(i) * 0.02
+        let m = tempogram(b, from, to) + tempogram(2 * b, from, to) + tempogram(4 * b, from, to)
+        if m > most {
+          most = m
+          at = b
+        }
+      }
+      return at
+    }
+    /// 100 BPM often scores best at 200, so from 200 up it's the half. Songs are made at whole tempos
+    /// though: one that holds 105.5 from start to end is really 211.
+    func settle(_ found: Double) -> Double {
+      let bpm = found >= 199.5 ? found / 2 : found
+      if bpm < 100 || bpm > 110.5 || Double(frames) < fps * 30 { return bpm }
+      let mid = frames / 2
+      func onHalf(_ b: Double) -> Bool { abs(b - floor(b) - 0.5) < 0.12 }
+      let a = exact(bpm, 0, mid), b = exact(bpm, mid, frames)
+      return onHalf(a) && onHalf(b) && abs(a - b) < 0.12 ? (a + b).rounded() : bpm
     }
 
     var best = 0.0, bestScore = 0.0
@@ -310,7 +333,7 @@ enum Features {
     while bpm <= 200 {
       let lag = 60 * fps / bpm
       let periodicity = near(lag) + 0.5 * near(2 * lag) + 0.5 * near(4 * lag)
-      let pulse = tempogram(bpm) + 0.5 * tempogram(2 * bpm)
+      let pulse = tempogram(bpm, 0, frames) + 0.5 * tempogram(2 * bpm, 0, frames)
       let prior = exp(-0.5 * pow(log2(bpm / 125) / 0.6, 2))
       let score = periodicity * pulse * prior
       if score > bestScore {
@@ -319,7 +342,7 @@ enum Features {
       }
       bpm += 0.5
     }
-    return bestScore > 0 ? Int(best.rounded()) : nil
+    return bestScore > 0 ? Int(settle(best).rounded()) : nil
   }
 
   static func key(_ x: [Float], rate: Double) -> String? {

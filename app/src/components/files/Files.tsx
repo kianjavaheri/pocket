@@ -19,7 +19,7 @@ import { openTrack } from '../stems';
 import { installFilesCss, ROW } from './css';
 import { openFolderToCollection } from './dialogs';
 import { type Slide, slideOf, useSlide } from './slide';
-import { canDrop, FINDER, fold, goTo, moveInto, newFolder, pick, picked, placeNow, redo, rename, type SortBy, step, trash, TRASH, undo, useFiles } from './view';
+import { canDrop, clearFilter, type FileFilter, FINDER, fold, goTo, isFiltering, moveInto, newFolder, nextFileSort, pick, picked, placeNow, redo, rename, setFilter, type SortBy, type SortOf, step, trash, TRASH, undo, useFiles } from './view';
 
 installFilesCss();
 
@@ -45,12 +45,29 @@ interface Row {
   folder: boolean;
   mtime: number;
   size: number;
-  /** Folders: how many things are in it. */
+  /** Folders: how many things are in it (that pass the filter, wherever they are inside). */
   holds: number;
 }
 
+/** ".aif" and ".aiff" are the same thing. */
+const typeOf = (name: string) => (extOf(name) === 'aiff' ? 'aif' : extOf(name));
+
+/** The songs that pass, and every folder above them with how many it holds. Null without a filter. */
+interface Matches {
+  files: Entry[];
+  folders: Map<string, number>;
+}
+function matchesOf(files: Entry[], root: string, filter: FileFilter, isIn: (path: string) => boolean): Matches {
+  const folders = new Map<string, number>();
+  const pass = files.filter((f) => isAudioFile(nameOf(f.path)) && (!filter.type || typeOf(nameOf(f.path)) === filter.type) && (!filter.pocket || isIn(f.path) === (filter.pocket === 'in')));
+  for (const f of pass) for (let dir = dirOf(f.path); dir !== root && isInside(dir, root); dir = dirOf(dir)) folders.set(dir, (folders.get(dir) ?? 0) + 1);
+  return { files: pass, folders };
+}
+
 /** The list as it's shown: the folder's things, with those of unfolded folders under them. */
-function rowsOf(at: string, folders: Entry[], files: Entry[], open: Set<string>, sort: { by: SortBy; up: boolean }): Row[] {
+function rowsOf(at: string, allFolders: Entry[], allFiles: Entry[], open: Set<string>, sort: SortOf, matches: Matches | null): Row[] {
+  const files = matches?.files ?? allFiles;
+  const folders = matches ? allFolders.filter((f) => matches.folders.has(f.path)) : allFolders;
   const inDir = new Map<string, Row[]>();
   const add = (e: Entry, folder: boolean) => {
     const dir = dirOf(e.path);
@@ -61,16 +78,16 @@ function rowsOf(at: string, folders: Entry[], files: Entry[], open: Set<string>,
   files.forEach((f) => add(f, false));
   const order = (a: Row, b: Row) => {
     const n =
-      sort.by === 'date' ? a.mtime - b.mtime
-      : sort.by === 'size' ? (a.folder ? 0 : a.size + 1) - (b.folder ? 0 : b.size + 1)
-      : sort.by === 'kind' ? byName(a.folder ? '' : kindOf(a.name), b.folder ? '' : kindOf(b.name))
+      sort?.by === 'date' ? a.mtime - b.mtime
+      : sort?.by === 'size' ? (a.folder ? 0 : a.size + 1) - (b.folder ? 0 : b.size + 1)
+      : sort?.by === 'kind' ? byName(a.folder ? '' : kindOf(a.name), b.folder ? '' : kindOf(b.name))
       : 0;
-    return (n || byName(a.name, b.name)) * (sort.up ? 1 : -1);
+    return (n || byName(a.name, b.name)) * (sort?.up === false ? -1 : 1);
   };
   const out: Row[] = [];
   const walk = (dir: string, depth: number) => {
     for (const r of (inDir.get(dir) ?? []).sort(order)) {
-      out.push({ ...r, depth, holds: inDir.get(r.path)?.length ?? 0 });
+      out.push({ ...r, depth, holds: matches?.folders.get(r.path) ?? inDir.get(r.path)?.length ?? 0 });
       if (r.folder && open.has(r.path)) walk(r.path, depth + 1);
     }
   };
@@ -137,17 +154,38 @@ function Browser({ root }: { root: string }) {
   const files = useWatcher((s) => s.files);
   const folders = useWatcher((s) => s.folders);
   const capped = useWatcher((s) => s.capped);
-  const { at: wantedAt, back, forward, open, selected, sort, naming } = useFiles();
+  const { at: wantedAt, back, forward, open, selected, sort, naming, filter } = useFiles();
   const at = placeNow(wantedAt, root, folders);
-  const rows = useMemo(() => rowsOf(at, folders, files, open, sort), [at, folders, files, open, sort]);
+  const known = useWatcher((s) => s.known);
+  const tracks = useLibrary((s) => s.tracks);
+  const stems = useLibrary((s) => s.stems);
+  const isIn = useMemo(() => {
+    const have = new Set([...tracks, ...stems].map((t) => t.id));
+    return (path: string) => have.has(known.get(path)?.track ?? '');
+  }, [known, tracks, stems]);
+  const filtering = isFiltering(filter);
+  const matches = useMemo(() => (isFiltering(filter) ? matchesOf(files, root, filter, isIn) : null), [files, root, filter, isIn]);
+  const rows = useMemo(() => rowsOf(at, folders, files, open, sort, matches), [at, folders, files, open, sort, matches]);
+  const choose = (patch: Partial<FileFilter>) => {
+    const next = { ...filter, ...patch };
+    setFilter(next, new Set(matchesOf(files, root, next, isIn).folders.keys()));
+  };
+  // What stops passing (it was just uploaded, say) isn't picked anymore: nothing happens to files you don't see.
+  useEffect(() => {
+    if (!matches) return;
+    const seen = new Set(rows.map((r) => r.path));
+    const s = useFiles.getState();
+    const still = [...s.selected].filter((p) => seen.has(p));
+    if (still.length < s.selected.size) pick(still, s.lead && seen.has(s.lead) ? s.lead : null, s.anchor && seen.has(s.anchor) ? s.anchor : null);
+  }, [matches, rows]);
 
   const list = useRef<HTMLDivElement>(null);
   // A folder that was just folded or unfolded slides.
-  const [before, setBefore] = useState({ at, open, rows });
+  const [before, setBefore] = useState({ at, open, rows, filter });
   const [slide, setSlide] = useState<Slide<Row> | null>(null);
   if (before.rows !== rows || before.open !== open || before.at !== at) {
-    setBefore({ at, open, rows });
-    setSlide(before.at === at ? slideOf(before, { open, rows }) : null);
+    setBefore({ at, open, rows, filter });
+    setSlide(before.at === at && before.filter === filter ? slideOf(before, { open, rows }) : null);
   }
   useSlide(slide, rows, list, () => setSlide(null));
 
@@ -165,13 +203,14 @@ function Browser({ root }: { root: string }) {
   useEffect(() => reveal(list.current, namingAt), [namingAt]);
 
   const [drag, setDrag] = useState<Drag | null>(null);
+  const playingId = usePlayer((s) => s.queue[s.index]?.trackId);
   useKeys(rows, root, at, list);
 
   const click = (e: React.MouseEvent, r: Row) => {
     const s = useFiles.getState();
     const from = rows.findIndex((x) => x.path === s.anchor);
     const to = rows.indexOf(r);
-    if (e.shiftKey && from >= 0) return pick(rows.slice(Math.min(from, to), Math.max(from, to) + 1).map((x) => x.path), r.path, s.anchor);
+    if (e.shiftKey && from >= 0) return pick(rows.slice(Math.min(from, to), Math.max(from, to) + 1).filter((x) => x === r || several(x)).map((x) => x.path), r.path, s.anchor);
     if (isMac ? e.metaKey : e.ctrlKey) {
       const now = new Set(s.selected);
       if (!now.delete(r.path)) now.add(r.path);
@@ -215,6 +254,14 @@ function Browser({ root }: { root: string }) {
           <ChevronRight size={18} color="currentColor" />
         </button>
         <h1>{nameOf(at)}</h1>
+        <button className="fs-pill" data-on={!!filter.type} data-menu-anchor="left" onClick={() => openTypeFilter(files, filter.type, (type) => choose({ type }))}>
+          {filter.type ? `.${filter.type}` : 'Type'}
+          <ChevronDown size={12} color="currentColor" strokeWidth={2.2} />
+        </button>
+        <button className="fs-pill" data-on={!!filter.pocket} data-menu-anchor="left" onClick={() => openPocketFilter(files, isIn, filter.pocket, (pocket) => choose({ pocket }))}>
+          {filter.pocket === 'in' ? 'In Pocket' : filter.pocket === 'out' ? 'Not in Pocket' : 'All files'}
+          <ChevronDown size={12} color="currentColor" strokeWidth={2.2} />
+        </button>
         <button className="fs-tool" title={`New folder (${isMac ? '⇧⌘N' : 'Ctrl+Shift+N'})`} onClick={() => void newFolder(at)}>
           <FolderPlus size={16} color="currentColor" />
           <i>New folder</i>
@@ -255,6 +302,8 @@ function Browser({ root }: { root: string }) {
             selected={selected.has(r.path)}
             naming={naming === r.path}
             over={r.folder && drag?.over === r.path}
+            playing={!r.folder && !!playingId && known.get(r.path)?.track === playingId}
+            onOpen={() => (r.folder ? goTo(r.path) : playFrom(rows, r))}
             moving={!!drag?.items.includes(r.path)}
             onPress={press}
             onMenu={() => {
@@ -263,7 +312,14 @@ function Browser({ root }: { root: string }) {
             }}
           />
         ))}
-        {rows.length ? null : (
+        {rows.length ? null : filtering ? (
+          <div className="fs-none" style={{ position: 'absolute', inset: 0 }}>
+            No songs in {nameOf(at)} match
+            <button className="fs-main" onClick={clearFilter}>
+              Show all files
+            </button>
+          </div>
+        ) : (
           <div className="fs-none" style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
             This folder is empty
           </div>
@@ -276,7 +332,7 @@ function Browser({ root }: { root: string }) {
         <span className="fs-count">
           {capped ? 'Not everything in here is shown · ' : ''}
           {selected.size > 1 ? `${selected.size} of ` : ''}
-          {rows.length === 1 ? '1 item' : `${rows.length} items`}
+          {filtering ? songCount(matches!.files.filter((f) => isInside(f.path, at)).length) : rows.length === 1 ? '1 item' : `${rows.length} items`}
         </span>
       </div>
       {drag ? (
@@ -289,6 +345,9 @@ function Browser({ root }: { root: string }) {
     </div>
   );
 }
+
+/** Picking many at once under a filter takes the files on screen, not whole folders with who knows what else in them. */
+const several = (r: Row) => !r.folder || !isFiltering(useFiles.getState().filter);
 
 /** Until it's closed, once per computer. (The first change to a file asks as well: view.ts.) */
 const TOLD = 'pocket.files.told';
@@ -334,14 +393,14 @@ const COLUMNS: { by: SortBy; label: string; className?: string }[] = [
   { by: 'kind', label: 'Kind', className: 'fs-wide' },
 ];
 
-function Heads({ sort }: { sort: { by: SortBy; up: boolean } }) {
+function Heads({ sort }: { sort: SortOf }) {
   return (
     <div className="fs-heads" role="row">
       {COLUMNS.map((c) => (
-        <div key={c.by} role="columnheader" className={c.className} aria-sort={sort.by !== c.by ? 'none' : sort.up ? 'ascending' : 'descending'}>
-          <button className={c.className?.includes('fs-num') ? 'fs-num' : undefined} style={{ width: '100%' }} onClick={() => useFiles.setState({ sort: { by: c.by, up: sort.by === c.by ? !sort.up : c.by === 'name' || c.by === 'kind' } })}>
+        <div key={c.by} role="columnheader" className={c.className} aria-sort={sort?.by !== c.by ? 'none' : sort.up ? 'ascending' : 'descending'}>
+          <button className={c.className?.includes('fs-num') ? 'fs-num' : undefined} style={{ width: '100%' }} onClick={() => useFiles.setState({ sort: nextFileSort(c.by, sort) })}>
             {c.label}
-            {sort.by !== c.by ? null : sort.up ? <ChevronUp size={11} color="currentColor" /> : <ChevronDown size={11} color="currentColor" />}
+            {sort?.by !== c.by ? null : sort.up ? <ChevronUp size={11} color="currentColor" /> : <ChevronDown size={11} color="currentColor" />}
           </button>
         </div>
       ))}
@@ -350,7 +409,7 @@ function Heads({ sort }: { sort: { by: SortBy; up: boolean } }) {
   );
 }
 
-function FileRow({ row: r, top, gone, open, selected, naming, over, moving, onPress, onMenu }: { row: Row; top: number; gone: boolean; open: boolean; selected: boolean; naming: boolean; over: boolean; moving: boolean; onPress: (e: React.PointerEvent, r: Row) => void; onMenu: () => void }) {
+function FileRow({ row: r, top, gone, open, selected, naming, over, moving, playing, onOpen, onPress, onMenu }: { row: Row; top: number; gone: boolean; open: boolean; selected: boolean; naming: boolean; over: boolean; moving: boolean; playing: boolean; onOpen: () => void; onPress: (e: React.PointerEvent, r: Row) => void; onMenu: () => void }) {
   return (
     <div
       className="fs-r"
@@ -360,11 +419,12 @@ function FileRow({ row: r, top, gone, open, selected, naming, over, moving, onPr
       aria-selected={selected}
       data-over={over}
       data-moving={moving}
+      data-playing={playing}
       data-drop={r.folder ? r.path : dirOf(r.path)}
       data-folder={r.folder ? r.path : undefined}
       style={{ top, pointerEvents: gone ? 'none' : undefined }}
       onPointerDown={(e) => onPress(e, r)}
-      onDoubleClick={(e) => (e.target as HTMLElement).closest('input, button') || openRow(r)}
+      onDoubleClick={(e) => (e.target as HTMLElement).closest('input, button') || onOpen()}
       onContextMenu={(e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -382,7 +442,7 @@ function FileRow({ row: r, top, gone, open, selected, naming, over, moving, onPr
         {naming ? <NameField row={r} /> : <b>{r.name}</b>}
       </span>
       <span className="fs-mid">{when(r.mtime)}</span>
-      <span className="fs-wide fs-num">{r.folder ? (r.holds === 1 ? '1 item' : `${r.holds} items`) : bytes(r.size)}</span>
+      <span className="fs-wide fs-num">{!r.folder ? bytes(r.size) : isFiltering(useFiles.getState().filter) ? songCount(r.holds) : r.holds === 1 ? '1 item' : `${r.holds} items`}</span>
       <span className="fs-wide">{r.folder ? 'Folder' : kindOf(r.name)}</span>
       {r.folder ? <FolderStatus path={r.path} /> : isAudioFile(r.name) ? <Status row={r} /> : <span />}
     </div>
@@ -484,10 +544,26 @@ function FileIcon({ path }: { path: string }) {
 
 const trackOf = (path: string) => findTrack(useLibrary.getState(), useWatcher.getState().known.get(path)?.track ?? '');
 
+const songCount = (n: number) => (n === 1 ? '1 song' : `${n} songs`);
+
+/** Double-click, like in the library: plays it, and then the songs under it. */
+function playFrom(rows: Row[], r: Row) {
+  const track = trackOf(r.path);
+  if (!track) return notInPocket(r);
+  // Several files can be versions of one song.
+  const ids = [...new Set(rows.flatMap((x) => (x.folder ? [] : (trackOf(x.path)?.id ?? []))))];
+  void usePlayer.getState().playTracks(ids, ids.indexOf(track.id), '/files');
+}
+
+/** Enter, like in the library: its page. */
 function openRow(r: Row) {
   if (r.folder) return goTo(r.path);
   const track = trackOf(r.path);
   if (track) return openTrack(track.id);
+  notInPocket(r);
+}
+
+function notInPocket(r: Row) {
   if (isAudioFile(r.name)) return ui.toast(`${r.name} isn’t in Pocket yet`, { label: 'Upload', onPress: () => void uploadFiles([r.path]) });
   void showInFinder(r.path);
 }
@@ -531,7 +607,33 @@ function openPlaceMenu(at: string, root: string) {
       { label: 'New folder', icon: <FolderPlus {...ic} />, onPress: () => void newFolder(at) },
       ...(at !== root ? [{ label: 'Turn into a collection…', icon: <ListPlus {...ic} />, onPress: () => openFolderToCollection(at) }] : []),
       { label: `Show in ${FINDER}`, icon: <HardDrive {...ic} />, onPress: () => void showInFinder(at) },
-      ...COLUMNS.map((c, i) => ({ label: `Sort by ${c.label.toLowerCase()}`, icon: i ? undefined : <ArrowUpDown {...ic} />, separatorBefore: !i, selected: sort.by === c.by, onPress: () => useFiles.setState({ sort: { by: c.by, up: c.by === 'name' || c.by === 'kind' } }) })),
+      ...COLUMNS.map((c, i) => ({ label: `Sort by ${c.label.toLowerCase()}`, icon: i ? undefined : <ArrowUpDown {...ic} />, separatorBefore: !i, selected: sort?.by === c.by, onPress: () => useFiles.setState({ sort: sort?.by === c.by ? null : { by: c.by, up: c.by === 'name' || c.by === 'kind' } }) })),
+    ],
+  });
+}
+
+function openTypeFilter(files: Entry[], current: string | null, onChange: (type: string | null) => void) {
+  const all = new Map<string, number>();
+  for (const f of files) if (isAudioFile(nameOf(f.path))) all.set(typeOf(nameOf(f.path)), (all.get(typeOf(nameOf(f.path))) ?? 0) + 1);
+  const types = [...all].sort((a, b) => b[1] - a[1] || byName(a[0], b[0]));
+  ui.actions({
+    title: 'File type',
+    actions: [
+      { label: 'All types', selected: !current, onPress: () => onChange(null) },
+      ...types.map(([type, n], i) => ({ label: `.${type} · ${n}`, separatorBefore: !i, selected: current === type, onPress: () => onChange(type) })),
+    ],
+  });
+}
+
+function openPocketFilter(files: Entry[], isIn: (path: string) => boolean, current: FileFilter['pocket'], onChange: (pocket: FileFilter['pocket']) => void) {
+  const songs = files.filter((f) => isAudioFile(nameOf(f.path)));
+  const inside = songs.filter((f) => isIn(f.path)).length;
+  ui.actions({
+    title: 'Show',
+    actions: [
+      { label: 'All files', selected: !current, onPress: () => onChange(null) },
+      { label: `In Pocket · ${inside}`, separatorBefore: true, selected: current === 'in', onPress: () => onChange('in') },
+      { label: `Not in Pocket · ${songs.length - inside}`, selected: current === 'out', onPress: () => onChange('out') },
     ],
   });
 }
@@ -626,7 +728,7 @@ function useKeys(rows: Row[], root: string, at: string, list: React.RefObject<HT
           const r = rows[i];
           if (!r) return true;
           const a = e.shiftKey ? rows.findIndex((x) => x.path === s.anchor) : -1;
-          if (a >= 0) pick(rows.slice(Math.min(a, i), Math.max(a, i) + 1).map((x) => x.path), r.path, s.anchor);
+          if (a >= 0) pick(rows.slice(Math.min(a, i), Math.max(a, i) + 1).filter((x) => x === r || several(x)).map((x) => x.path), r.path, s.anchor);
           else pick([r.path]);
           reveal(list.current, i);
           return true;
@@ -634,7 +736,7 @@ function useKeys(rows: Row[], root: string, at: string, list: React.RefObject<HT
         if (mod && key === 'z') return void (e.shiftKey ? redo() : undo()), true;
         if (mod && key === 'y' && !isMac) return void redo(), true;
         if (mod && e.shiftKey && key === 'n') return void newFolder(at), true;
-        if (mod && key === 'a') return pick(rows.map((r) => r.path)), true;
+        if (mod && key === 'a') return pick(rows.filter(several).map((r) => r.path)), true;
         if (mod && !e.shiftKey && (key === '[' || key === ']')) return step(key === '[' ? 'back' : 'forward');
         if (isMac ? mod && e.key === 'Backspace' : e.key === 'Delete') return void trash(paths), true;
         if (e.key === 'ArrowUp' && (isMac ? mod : e.altKey)) return at !== root && goTo(dirOf(at)), true;

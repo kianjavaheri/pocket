@@ -1,6 +1,6 @@
 import { type Track } from '@shared/types';
 import { router } from 'expo-router';
-import { ArrowUpDown, CheckCheck, ChevronDown, CircleCheck, ListTodo, Search } from 'lucide-react-native';
+import { ArrowUpDown, CheckCheck, CircleArrowDown, CircleCheck, Cloud, ListTodo, Search, Tag as TagIcon, UserRound } from 'lucide-react-native';
 import { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { FlatList, RefreshControl, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import Animated, { FadeIn } from 'react-native-reanimated';
@@ -17,7 +17,7 @@ import { openTrackSheet } from '@/components/TrackSheet';
 import { StemReviewBanner } from '@/components/StemReview';
 import { UploadTray } from '@/components/UploadTray';
 import { API_URL } from '@/lib/api';
-import { type BpmRange, type Filter, FILTER_LABEL, type KeyFilter, SORT_LABEL, sortChoices, useSort, useVisibleTracks } from '@/lib/libraryView';
+import { type BpmRange, type Filter, FILTER_LABEL, inMenu, type KeyFilter, SORT_LABEL, sortChoices, useSort, useVisibleTracks } from '@/lib/libraryView';
 import { bpmLabel, keyLabel, openBpmFilter, openKeyFilter } from '@/components/tempoKeyFilter';
 import { openProducerFilter, producerFilterLabel } from '@/components/producers';
 import { openTagManager } from '@/components/TagManager';
@@ -36,7 +36,8 @@ export default function Library() {
 
   const [pickedTag, setTagFilter] = useState<string | null>(null);
   // A tag deleted while it was the filter stops filtering.
-  const tagFilter = tags.some((t) => t.id === pickedTag) ? pickedTag : null;
+  const tag = tags.find((t) => t.id === pickedTag);
+  const tagFilter = tag?.id ?? null;
   const [filter, setFilter] = useState<Filter>('all');
   const { sort, set: setSort } = useSort();
   const [bpm, setBpm] = useState<BpmRange | null>(null);
@@ -59,7 +60,7 @@ export default function Library() {
     setSearching(false);
   };
 
-  const filters: Filter[] = offlineSupported ? ['all', 'offline', 'cloud'] : ['all'];
+  const filtering = !!(tagFilter || filter !== 'all' || bpm || musicalKey || producer !== null);
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
@@ -101,7 +102,7 @@ export default function Library() {
                 onPress={() =>
                   ui.actions({
                     title: 'Sort by',
-                    actions: sortChoices(sort).map((s) => ({ label: SORT_LABEL[s], selected: s === sort, onPress: () => setSort(s) })),
+                    actions: sortChoices(sort).map((s) => ({ label: SORT_LABEL[s], selected: s === inMenu(sort), onPress: () => setSort(s) })),
                   })
                 }>
                 <ArrowUpDown size={20} color={colors.text} strokeWidth={1.8} />
@@ -120,42 +121,55 @@ export default function Library() {
         )}
 
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.pills} style={{ flexGrow: 0 }}>
-          {filters.map((f) => (
-            <Pill
-              key={f}
-              label={FILTER_LABEL[f]}
-              active={filter === f && !tagFilter && (f !== 'all' || (!bpm && !musicalKey && producer === null))}
-              onPress={() => {
-                setFilter(f);
-                setTagFilter(null);
-                if (f === 'all') {
-                  setBpm(null);
-                  setMusicalKey(null);
-                  setProducer(null);
-                }
-              }}
-            />
-          ))}
+          <Pill
+            label={FILTER_LABEL.all}
+            active={!filtering}
+            onPress={() => {
+              setFilter('all');
+              setTagFilter(null);
+              setBpm(null);
+              setMusicalKey(null);
+              setProducer(null);
+            }}
+          />
+          {offlineSupported ? <WhereToggle filter={filter} onChange={setFilter} /> : null}
           {hasTempoKey || bpm || musicalKey ? (
             <>
-              <Pill menu label={bpm ? bpmLabel(bpm) : 'BPM'} active={!!bpm} onPress={() => openBpmFilter(bpm, setBpm)} />
-              <Pill menu label={musicalKey ? keyLabel(musicalKey) : 'Key'} active={!!musicalKey} onPress={() => openKeyFilter(musicalKey, setMusicalKey)} />
+              <Pill label={bpm ? bpmLabel(bpm) : 'BPM'} active={!!bpm} onPress={() => openBpmFilter(bpm, setBpm)} />
+              <Pill label={musicalKey ? keyLabel(musicalKey) : 'Key'} active={!!musicalKey} onPress={() => openKeyFilter(musicalKey, setMusicalKey)} />
             </>
           ) : null}
           {hasProducers || producer !== null ? (
-            <Pill menu label={producerFilterLabel(producer)} active={producer !== null} onPress={() => openProducerFilter(useLibrary.getState().tracks, producer, setProducer)} />
-          ) : null}
-          {tags.map((t) => (
             <Pill
-              key={t.id}
-              label={t.name}
-              dot={t.color}
-              active={tagFilter === t.id}
-              onPress={() => setTagFilter(tagFilter === t.id ? null : t.id)}
-              onLongPress={() => openTagActions(t.id)}
+              icon={UserRound}
+              label={producer === null ? undefined : producerFilterLabel(producer)}
+              hint="Produced by"
+              active={producer !== null}
+              onPress={() => openProducerFilter(useLibrary.getState().tracks, producer, setProducer)}
             />
-          ))}
-          <Pill label={tags.length ? 'Edit tags' : 'Tags'} muted onPress={openTagManager} />
+          ) : null}
+          {tags.length > TAGS_OUT ? (
+            <Pill
+              icon={tag ? undefined : TagIcon}
+              dot={tag?.color}
+              label={tag?.name ?? 'Tags'}
+              active={!!tag}
+              onPress={() => openTagFilter(tagFilter, setTagFilter)}
+              onLongPress={tag ? () => openTagActions(tag.id) : undefined}
+            />
+          ) : (
+            tags.map((t) => (
+              <Pill
+                key={t.id}
+                label={t.name}
+                dot={t.color}
+                active={tagFilter === t.id}
+                onPress={() => setTagFilter(tagFilter === t.id ? null : t.id)}
+                onLongPress={() => openTagActions(t.id)}
+              />
+            ))
+          )}
+          <Pill label={tags.length ? 'Edit tags' : 'Add tags'} muted onPress={openTagManager} />
         </ScrollView>
       </View>
 
@@ -177,7 +191,7 @@ export default function Library() {
             <StemReviewBanner />
           </>
         }
-        ListEmptyComponent={loaded ? <EmptyState filtered={!!(query || tagFilter || filter !== 'all' || bpm || musicalKey || producer !== null)} error={error} /> : undefined}
+        ListEmptyComponent={loaded ? <EmptyState filtered={!!query || filtering} error={error} /> : undefined}
         contentInsetAdjustmentBehavior="never"
         contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: bottom + (sel.selecting ? SELECT_BAR_H + 10 : 0) }}
         refreshControl={<RefreshControl {...pull} tintColor={colors.textDim} />}
@@ -198,7 +212,7 @@ function onTrackPress(list: Track[], index: number) {
   if (isCurrent) {
     if (!openTrackSheet(t.id)) router.push(`/track/${t.id}`);
   } else {
-    void player.playTracks(list.map((x) => x.id), index);
+    void player.playTracks(list.map((x) => x.id), index, '/');
   }
 }
 
@@ -232,12 +246,72 @@ function TodoButton() {
   );
 }
 
-function Pill({ label, dot, active, muted, menu, onPress, onLongPress }: { label: string; dot?: string; active?: boolean; muted?: boolean; menu?: boolean; onPress: () => void; onLongPress?: () => void }) {
+/** More tags than this and they move into a menu, behind one button. */
+const TAGS_OUT = 6;
+
+function openTagFilter(current: string | null, onChange: (id: string | null) => void) {
+  const { tags, tracks } = useLibrary.getState();
+  ui.actions({
+    title: 'Tags',
+    actions: [
+      { label: 'All songs', selected: !current, onPress: () => onChange(null) },
+      ...tags.map((t, i) => ({
+        label: `${t.name} · ${tracks.filter((x) => x.tagIds.includes(t.id)).length}`,
+        icon: <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: t.color }} />,
+        separatorBefore: !i,
+        selected: current === t.id,
+        onPress: () => onChange(t.id),
+      })),
+    ],
+  });
+}
+
+const WHERE = [
+  { id: 'offline', icon: CircleArrowDown },
+  { id: 'cloud', icon: Cloud },
+] as const;
+
+/** Downloaded, or only in the cloud: one of the two, or neither. */
+function WhereToggle({ filter, onChange }: { filter: Filter; onChange: (f: Filter) => void }) {
   return (
-    <Touchable onPress={onPress} onLongPress={onLongPress} haptics style={[styles.pill, active && { backgroundColor: colors.text }]}>
+    <View style={styles.where}>
+      {WHERE.map(({ id, icon: Icon }) => {
+        const on = filter === id;
+        return (
+          <Touchable
+            key={id}
+            haptics
+            onPress={() => onChange(on ? 'all' : id)}
+            accessibilityLabel={FILTER_LABEL[id]}
+            accessibilityState={{ selected: on }}
+            hitSlop={{ top: 8, bottom: 8 }}
+            style={[styles.whereItem, on && { backgroundColor: colors.text }]}>
+            <Icon size={16} color={on ? colors.accentText : colors.text} strokeWidth={2} />
+          </Touchable>
+        );
+      })}
+    </View>
+  );
+}
+
+/** Without a `label` it's just the icon, and `hint` is what it's called. */
+function Pill({ label, hint, icon: Icon, dot, active, muted, onPress, onLongPress }: { label?: string; hint?: string; icon?: typeof Cloud; dot?: string; active?: boolean; muted?: boolean; onPress: () => void; onLongPress?: () => void }) {
+  const ink = active ? colors.accentText : muted ? colors.textDim : colors.text;
+  return (
+    <Touchable
+      onPress={onPress}
+      onLongPress={onLongPress}
+      haptics
+      accessibilityLabel={label ?? hint}
+      accessibilityState={{ selected: !!active }}
+      style={[styles.pill, !label && { paddingHorizontal: 11 }, active && { backgroundColor: colors.text }]}>
       {dot ? <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: dot }} /> : null}
-      <Text style={{ fontFamily: fonts.medium, fontSize: 13, color: active ? colors.accentText : muted ? colors.textDim : colors.text }}>{label}</Text>
-      {menu ? <ChevronDown size={14} color={active ? colors.accentText : colors.textDim} strokeWidth={2.2} style={{ marginRight: -4 }} /> : null}
+      {Icon ? <Icon size={label ? 14 : 16} color={ink} strokeWidth={2} /> : null}
+      {label ? (
+        <Text numberOfLines={1} style={{ maxWidth: 150, fontFamily: fonts.medium, fontSize: 13, color: ink }}>
+          {label}
+        </Text>
+      ) : null}
     </Touchable>
   );
 }
@@ -269,5 +343,7 @@ const styles = StyleSheet.create({
   pills: { gap: 8, paddingHorizontal: 16, paddingTop: 6, paddingBottom: 10 },
   badge: { position: 'absolute', top: 5, right: 3, minWidth: 17, height: 17, borderRadius: 9, paddingHorizontal: 4, backgroundColor: '#F2B880', alignItems: 'center', justifyContent: 'center' },
   badgeText: { fontFamily: fonts.bold, fontSize: 10.5, color: colors.accentText, fontVariant: ['tabular-nums'] },
+  where: { flexDirection: 'row', height: 30, borderRadius: 15, backgroundColor: colors.surface },
+  whereItem: { width: 38, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
   pill: { height: 30, borderRadius: 15, paddingHorizontal: 13, flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: colors.surface },
 });

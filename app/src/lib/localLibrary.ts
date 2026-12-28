@@ -1,6 +1,6 @@
 // Songs kept only on this device. Answers the same calls the server does for its songs (api.ts sends
 // anything with a "local-" id here), so every screen works the same for both.
-import { carryBars, roundBpm, sameLength } from '@shared/bars';
+import { carryBars, measuredBpm, roundBpm, sameLength } from '@shared/bars';
 import { StemMatcher } from '@shared/stems';
 import { autoStatus, generalNotes, type Note, type NoteKind, tempoKeyFromFilename, titleFromFilename, titleKey, type SplitVersionResponse, type Track, type TrackVersion, TRASH_DAYS, type TrashItem } from '@shared/types';
 
@@ -63,7 +63,7 @@ const filesOf = (r: LocalRecord) => [...r.versions.map((v) => v.file), ...(r.tra
 /** Everything deleted along with a song: itself first, then its stems. */
 const deletedWith = (rec: LocalRecord) => [rec, ...[...bin.values()].filter((r) => r.track.parentId === rec.id && r.deletedAt === rec.deletedAt)];
 
-const toVersion = ({ file, ...v }: LocalVersion): TrackVersion => ({ ...v, url: urls.get(file) ?? '' });
+const toVersion = ({ file, ...v }: LocalVersion): TrackVersion => ({ ...v, bpm: v.bpmManual || v.bars?.bpm ? v.bpm : measuredBpm(v.bpm), url: urls.get(file) ?? '' });
 const byNewest = (a: { versionNumber: number }, b: { versionNumber: number }) => b.versionNumber - a.versionNumber;
 
 function toTrack(rec: LocalRecord): Track {

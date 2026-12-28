@@ -24,7 +24,10 @@ export function installFilesCss() {
 .fs-bar h1 { margin: 0 0 0 8px; font: 18px ${fonts.semibold}; letter-spacing: -0.3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 60px; }
 .fs-tool { display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 30px; min-width: 30px; padding: 0 8px !important; border-radius: 8px; color: ${colors.textDim} !important; font: 12.5px ${fonts.medium} !important; white-space: nowrap; transition: background .14s, color .14s; }
 .fs-tool:hover { background: ${colors.surfaceHigh} !important; color: ${colors.text} !important; } .fs-tool:active { background: #2A2A2F !important; }
+.fs-tool i { font-style: normal; }
 .fs-tool:disabled { opacity: .35; pointer-events: none; }
+.fs-pill { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px 0 11px !important; margin-right: 4px; border-radius: 13px; background: ${colors.surface} !important; color: ${colors.textDim} !important; font: 12px ${fonts.medium} !important; white-space: nowrap; flex-shrink: 0; transition: background .14s; }
+.fs-pill:hover { background: ${colors.surfaceHigh} !important; } .fs-pill[data-on=true] { background: ${colors.text} !important; color: ${colors.accentText} !important; }
 .fs-heads, .fs-r { display: grid; grid-template-columns: ${GRID}; align-items: center; column-gap: 18px; padding: 0 26px 0 18px; }
 .fs-heads { height: 28px; color: ${colors.textDim}; font-size: 12px; flex-shrink: 0; overflow-y: scroll; scrollbar-width: none; }
 .fs-heads button { display: flex; align-items: center; gap: 4px; height: 27px; padding: 0; text-align: left; min-width: 0; } .fs-heads button:hover { color: ${colors.text}; } .fs-heads [aria-sort]:not([aria-sort=none]) button { color: ${colors.text}; font-family: ${fonts.semibold}; }
@@ -37,6 +40,7 @@ export function installFilesCss() {
 .fs-r:hover { background: ${colors.hover}; }
 .fs-r[aria-selected=true] { background: ${CREAM(0.14)}; color: ${CREAM(0.72)}; }
 .fs-r[data-over=true] { box-shadow: inset 0 0 0 2px ${colors.on}; background: ${AMBER(0.14)}; }
+.fs-r[data-playing=true] .fs-n { color: ${colors.on}; }
 .fs-r[data-moving=true] { opacity: .45; }
 .fs-n { display: flex; align-items: center; gap: 8px; color: ${colors.text}; font: 13.5px ${fonts.medium}; min-width: 0; }
 .fs-n b { font-weight: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -56,9 +60,9 @@ export function installFilesCss() {
 .fs-ghost { position: fixed; z-index: 900; pointer-events: none; display: flex; align-items: center; gap: 8px; max-width: 300px; height: 32px; padding: 0 13px 0 10px; border-radius: 16px; background: #2A2A2F; box-shadow: 0 6px 20px rgba(0,0,0,.5); color: ${colors.text}; font: 13px ${fonts.medium}; }
 .fs-ghost span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fs-ghost em { font: 11px ${fonts.bold}; min-width: 19px; margin-right: -5px; padding: 3px 5px; border-radius: 10px; background: ${colors.on}; color: ${colors.accentText}; text-align: center; }
-@container (max-width: 760px) { .fs-heads, .fs-r { grid-template-columns: minmax(150px, 1fr) 120px minmax(90px, 150px); } .fs-wide { display: none !important; } }
-@container (max-width: 480px) { .fs-heads, .fs-r { grid-template-columns: minmax(120px, 1fr) minmax(80px, 130px); } .fs-mid { display: none !important; } .fs-tool i { display: none; } }
-.fs-tool i { font-style: normal; }
+@container (max-width: 760px) { .fs-tool i { display: none; } .fs-heads, .fs-r { grid-template-columns: minmax(150px, 1fr) 120px minmax(90px, 150px); } .fs-wide { display: none !important; } }
+@container (max-width: 480px) { .fs-heads, .fs-r { grid-template-columns: minmax(120px, 1fr) minmax(80px, 130px); } .fs-mid { display: none !important; } }
+
 
 .fs-form { display: flex; flex-direction: column; gap: 14px; color: ${colors.text}; font: 13px ${fonts.regular}; }
 .fs-form p { margin: 0; color: ${colors.textDim}; line-height: 18px; font-size: 12.5px; }

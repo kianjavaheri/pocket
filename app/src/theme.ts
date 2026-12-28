@@ -1,6 +1,6 @@
 import { Platform } from 'react-native';
 
-import { colors as base } from '@shared/design';
+import { colors as base, coverBg as coverOn } from '@shared/design';
 
 export { tints, monogram, formatDuration } from '@shared/design';
 
@@ -14,6 +14,9 @@ const desktop: Partial<Record<keyof typeof base, string>> = {
   border: '#232327',
 };
 export const colors: Record<keyof typeof base, string> = Platform.OS === 'web' ? { ...base, ...desktop } : base;
+
+/** Behind a cover's letter: as it looks in the song list, on every page. */
+export const coverBg = (tint: string) => coverOn(tint, colors.bg);
 
 /** Behind the song that's playing, in a list. */
 export const playingBg = `${base.on}17`;

@@ -7,10 +7,12 @@ import { kv } from '@/lib/storage';
 import { useDownloads } from '@/stores/downloads';
 import { byAdded, useLibrary } from '@/stores/library';
 
-export type Sort = 'recent' | 'updated' | 'oldest' | 'name' | 'nameDesc' | 'longest' | 'shortest' | 'status' | 'statusDesc' | 'bpm' | 'bpmDesc' | 'key' | 'keyDesc' | 'type' | 'typeDesc' | 'producer' | 'producerDesc';
+/** `recent` is the order without any sort. `added` is the same one, picked by its column. */
+export type Sort = 'recent' | 'added' | 'updated' | 'oldest' | 'name' | 'nameDesc' | 'longest' | 'shortest' | 'status' | 'statusDesc' | 'bpm' | 'bpmDesc' | 'key' | 'keyDesc' | 'type' | 'typeDesc' | 'producer' | 'producerDesc';
 export type Filter = 'all' | 'offline' | 'cloud';
 export const SORT_LABEL: Record<Sort, string> = {
   recent: 'Newest first',
+  added: 'Newest first',
   updated: 'Latest version',
   oldest: 'Oldest first',
   name: 'Name',
@@ -30,9 +32,12 @@ export const SORT_LABEL: Record<Sort, string> = {
 };
 const SORT_MENU: Sort[] = ['recent', 'updated', 'oldest', 'name', 'longest'];
 /** What sort menus list: the everyday ones, plus the current one when it was picked from a column header. */
-export const sortChoices = (current: string): Sort[] => (current in SORT_LABEL && !SORT_MENU.includes(current as Sort) ? [...SORT_MENU, current as Sort] : SORT_MENU);
+export const sortChoices = (current: string): Sort[] => (current in SORT_LABEL && current !== 'added' && !SORT_MENU.includes(current as Sort) ? [...SORT_MENU, current as Sort] : SORT_MENU);
 
-/** The desktop list's sortable columns: the order the first click gives, then the other way round. */
+/** The one of a menu's sorts that's on. */
+export const inMenu = <S extends string>(s: S) => (s === 'added' ? 'recent' : s);
+
+/** The desktop list's sortable columns: upwards on the first click, then downwards. */
 export const COLUMN_SORTS = {
   title: ['name', 'nameDesc'],
   status: ['status', 'statusDesc'],
@@ -40,17 +45,17 @@ export const COLUMN_SORTS = {
   key: ['key', 'keyDesc'],
   producer: ['producer', 'producerDesc'],
   type: ['type', 'typeDesc'],
-  added: ['recent', 'oldest'],
+  added: ['oldest', 'added'],
   time: ['shortest', 'longest'],
 } as const satisfies Record<string, readonly [Sort, Sort]>;
 export type SortColumn = keyof typeof COLUMN_SORTS;
 /** Sorts that run from high to low (a caret pointing down). */
-export const isDescending = (s: Sort) => s === 'recent' || s === 'longest' || s.endsWith('Desc');
+export const isDescending = (s: Sort) => s === 'added' || s === 'longest' || s.endsWith('Desc');
 
-/** Clicking a column: its first order, then reversed, then (lists with an order of their own) back to that. */
+/** Clicking a column: up, down, then off: back to the list's own order, or else the newest first. */
 export function nextSort(column: SortColumn, current: Sort | 'manual', manual = false): Sort | 'manual' {
   const [first, second] = COLUMN_SORTS[column];
-  return current === first ? second : current === second && manual ? 'manual' : first;
+  return current === first ? second : current !== second ? first : manual ? 'manual' : 'recent';
 }
 export const FILTER_LABEL: Record<Filter, string> = { all: 'All', offline: 'Downloaded', cloud: 'Cloud only' };
 

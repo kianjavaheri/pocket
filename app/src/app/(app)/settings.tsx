@@ -14,7 +14,7 @@ import { useTabBarStyle } from '@/components/tabBarStyle';
 import { setSpelling, useSpelling } from '@/components/tempoKeyFilter';
 import { API_URL } from '@/lib/api';
 import { clearStreamCache, streamCacheBytes } from '@/lib/engine';
-import { SORT_LABEL, sortChoices, useSort } from '@/lib/libraryView';
+import { inMenu, SORT_LABEL, sortChoices, useSort } from '@/lib/libraryView';
 import { thisDevice, useUploadTo } from '@/lib/uploadTo';
 import { useDownloads } from '@/stores/downloads';
 import { usePlayer } from '@/stores/player';
@@ -78,7 +78,7 @@ export default function SettingsScreen() {
       </View>
 
       <Group title="Library">
-        <ChoiceRow label="Sort by" value={sort.sort} options={sortChoices(sort.sort).map((id) => ({ id, label: SORT_LABEL[id] }))} onChange={sort.set} />
+        <ChoiceRow label="Sort by" value={inMenu(sort.sort)} options={sortChoices(sort.sort).map((id) => ({ id, label: SORT_LABEL[id] }))} onChange={sort.set} />
         <ChoiceRow
           label="Add new songs to"
           hint={`Songs kept only on ${thisDevice} don’t play on your other devices and can’t be shared.`}
@@ -119,7 +119,8 @@ export default function SettingsScreen() {
       <Group title="Look and feel">
         <AppIconPicker />
         {ios ? <SwitchRow label="Vibrate on taps" on={haptics.on} onChange={haptics.set} /> : null}
-        {ios ? <SwitchRow label="Use the iPhone’s own tab bar" on={tabBar.style === 'native'} onChange={(on) => tabBar.set(on ? 'native' : 'glass')} /> : null}
+        {ios ? <SwitchRow label="New navigation bar" on={tabBar.style === 'simple'} onChange={(on) => tabBar.set(on ? 'simple' : 'glass')} /> : null}
+        {ios && tabBar.style !== 'simple' ? <SwitchRow label="Use the iPhone’s own tab bar" on={tabBar.style === 'native'} onChange={(on) => tabBar.set(on ? 'native' : 'glass')} /> : null}
       </Group>
 
       <Group title="About">

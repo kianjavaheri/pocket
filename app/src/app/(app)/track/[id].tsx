@@ -5,7 +5,7 @@ import { ArrowUpRight, CalendarDays, Check, ChevronDown, CloudDownload, Layers, 
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, ScrollView, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
 import { GestureDetector, type LongPressGesture, ScrollView as GHScrollView } from 'react-native-gesture-handler';
-import Animated from 'react-native-reanimated';
+import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { openStemActions, openTagPicker, openTrackActions, renameTrack, saveTrackTitle, shareLink, uploadNewVersion, withStems } from '@/components/actions';
@@ -17,17 +17,19 @@ import { Avatar, Cover } from '@/components/Cover';
 import { DialogHost, Toast } from '@/components/Sheet';
 import { type SheetDrive, useSheetDismiss } from '@/components/sheetDismiss';
 import { ShuffleButton } from '@/components/ShuffleButton';
+import { COVER_RADIUS, REVIEW_COVER_TOP, reviewCoverSize, type SongFlight, useLanded } from '@/components/SongFlight';
 import { ProducerPill } from '@/components/ProducerPill';
 import { openProducers, producerText } from '@/components/producers';
 import { openCoverMenu, openSongInfo, useCoverBusy } from '@/components/SongInfo';
 import { dom } from '@/components/desktop/dom';
 import { followTrackInActiveTab } from '@/components/desktop/tabs';
-import { Button, Field, haptic, IconButton, Text, Touchable } from '@/components/primitives';
+import { Button, Field, IconButton, Text, Touchable } from '@/components/primitives';
 import { openTrack, playStems, splitVersion } from '@/components/stems';
 import { ABPill, InfoButton, LoopButton, openTempoKeyMenu, StatusPill, TempoKey } from '@/components/trackBits';
 import { KEPT, toastDeleted } from '@/components/trash';
 import { type WaveMark, Waveform } from '@/components/Waveform';
 import { api, ApiError } from '@/lib/api';
+import { isPhoneBrowser } from '@/lib/device';
 import { fillBars } from '@/lib/fileBars';
 import { useLive } from '@/lib/live';
 import { isLocalId } from '@/lib/localLibrary';
@@ -74,15 +76,15 @@ export default function TrackScreen() {
 }
 
 /** Interactive iOS Track sheet content, mounted inside TrackSheetOverlay for finger-driven swipe-up. */
-export function MobileTrackView({ id, onClose, active = true, sheet }: { id: string; onClose: () => void; active?: boolean; sheet?: SheetDrive }) {
-  const t = useTrack(id, onClose);
+export function MobileTrackView({ id, onClose, active = true, quiet, sheet, flight }: { id: string; onClose: () => void; active?: boolean; /** Out of sight: it doesn't follow the song. */ quiet?: boolean; sheet?: SheetDrive; flight?: SongFlight }) {
+  const t = useTrack(id, onClose, quiet);
   // The song went away while it was open (deleted elsewhere, folded into another): an empty sheet would block the app.
   const gone = active && !t.track;
   useEffect(() => {
     if (gone) onClose();
   }, [gone, onClose]);
   if (!t.track) return null;
-  return <MobileTrack {...t} track={t.track} onClose={onClose} active={active} sheet={sheet} />;
+  return <MobileTrack {...t} track={t.track} onClose={onClose} active={active} sheet={sheet} flight={flight} />;
 }
 
 // ---------------------------------------------------------------- data
@@ -92,12 +94,12 @@ const syncTodos = () => {
   if (useTodos.getState().loaded) void useTodos.getState().refresh();
 };
 
-function useTrack(id: string, onDeleted?: () => void) {
+function useTrack(id: string, onDeleted?: () => void, quiet?: boolean) {
   const track = useLibrary((s) => findTrack(s, id));
   const item = usePlayer((s) => (s.queue[s.index]?.trackId === id ? s.queue[s.index] : undefined));
   const playing = usePlayer((s) => s.playing && s.queue[s.index]?.trackId === id);
   const buffering = usePlayer((s) => s.buffering && s.queue[s.index]?.trackId === id);
-  const position = usePlayer((s) => (s.queue[s.index]?.trackId === id ? s.position : 0));
+  const position = usePlayer((s) => (!quiet && s.queue[s.index]?.trackId === id ? s.position : 0));
   const playerDuration = usePlayer((s) => (s.queue[s.index]?.trackId === id ? s.duration : 0));
 
   const [allVersions, setVersions] = useState<TrackVersion[]>([]);
@@ -416,9 +418,11 @@ function MobileTrack(
     active?: boolean;
     /** Set when shown in the swipe-up sheet: swiping down anywhere closes it. */
     sheet?: SheetDrive;
+    /** In the sheet: the way to the song's other view, the one for listening. */
+    flight?: SongFlight;
   },
 ) {
-  const { track, item, playing, buffering, duration, versions, notes, playingVersion, onClose, active = true, sheet } = d;
+  const { track, item, playing, buffering, duration, versions, notes, playingVersion, onClose, active = true, sheet, flight } = d;
   const dismiss = useSheetDismiss(sheet);
   /** In the sheet the top has no rubber band (a pull there moves the sheet); the bottom keeps it. */
   const [bounces, setBounces] = useState(false);
@@ -427,7 +431,8 @@ function MobileTrack(
   const coverBusy = useCoverBusy((s) => s.id === track.id);
   const tags = useLibrary((s) => s.tags);
   const queueLen = usePlayer((s) => s.queue.length);
-  const coverSize = Math.min(width - 112, 260);
+  const coverSize = reviewCoverSize(width);
+  const landed = useLanded(flight, 1);
   const close = onClose ?? (() => (router.canGoBack() ? router.back() : router.replace('/')));
 
   /** Remembered while this song is open, for adding several in a row. */
@@ -454,30 +459,29 @@ function MobileTrack(
 
   const header = (
     <>
-      {sheet ? <View style={styles.grabber} /> : null}
-      <View style={styles.mTop}>
-        <IconButton label="Close" onPress={close}>
-          <ChevronDown size={26} color={colors.text} strokeWidth={1.7} />
-        </IconButton>
-        <IconButton label="More options" onPress={() => openTrackActions(track)}>
-          <MoreHorizontal size={22} color={colors.text} strokeWidth={1.8} />
-        </IconButton>
-      </View>
+      {/* The sheet has its own bar (SongPages.tsx). */}
+      {sheet ? null : (
+        <View style={styles.mTop}>
+          <IconButton label="Close" onPress={close}>
+            <ChevronDown size={26} color={colors.text} strokeWidth={1.7} />
+          </IconButton>
+          <IconButton label="More options" onPress={() => openTrackActions(track)}>
+            <MoreHorizontal size={22} color={colors.text} strokeWidth={1.8} />
+          </IconButton>
+        </View>
+      )}
 
-      <View style={{ alignItems: 'center', marginTop: 8 }}>
-        <Touchable
-          onLongPress={() => {
-            haptic();
-            openCoverMenu(track);
-          }}
-          accessibilityLabel="Cover"
-          accessibilityHint="Press and hold to change it">
-          <Cover title={track.title} url={track.coverUrl} size={coverSize} radius={12} />
-          {coverBusy ? (
-            <View style={styles.coverBusy}>
-              <ActivityIndicator color={colors.text} />
-            </View>
-          ) : null}
+      <View style={{ alignItems: 'center' }}>
+        <Touchable haptics onPress={() => openCoverMenu(track)} accessibilityLabel="Change cover">
+          <Animated.View style={landed}>
+            <Cover title={track.title} url={track.coverUrl} size={coverSize} radius={COVER_RADIUS} />
+            {coverBusy ? (
+              <View style={styles.coverBusy}>
+                <ActivityIndicator color={colors.text} />
+              </View>
+            ) : null}
+          </Animated.View>
+          <CoverPencil flight={flight} />
         </Touchable>
       </View>
 
@@ -526,8 +530,8 @@ function MobileTrack(
     <SheetScreen
       pan={dismiss.enabled ? dismiss.pan : null}
       overlay={
-        // Only claim dialog/toast scope while this sheet is actually open.
-        active ? (
+        // The sheet has its own. Only claim them while this is actually open.
+        active && !sheet ? (
           <>
             <DialogHost scope="track" inline />
             <Toast scope="track" />
@@ -535,13 +539,14 @@ function MobileTrack(
         ) : null
       }>
       <GHScrollView
-        contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 8, paddingBottom: insets.bottom + 32 }}
+        contentContainerStyle={{ paddingHorizontal: 20, paddingTop: sheet ? REVIEW_COVER_TOP : 8, paddingBottom: insets.bottom + 32 }}
         bounces={!dismiss.enabled || bounces}
         scrollEnabled={!dismiss.locked}
         scrollEventThrottle={16}
         onScroll={(e) => {
           const y = e.nativeEvent.contentOffset.y;
           dismiss.onScrollY(y);
+          flight?.scrollY.set(y);
           if (y > 40 !== bounces) setBounces(y > 40);
         }}
         simultaneousWith={dismiss.enabled ? dismiss.pan : undefined}
@@ -617,6 +622,18 @@ function MobileTrack(
   );
 }
 
+/** On the corner of the cover. It comes in once the cover has landed. */
+function CoverPencil({ flight }: { flight?: SongFlight }) {
+  const still = useSharedValue(1);
+  const at = flight?.at ?? still;
+  const style = useAnimatedStyle(() => ({ opacity: at.get() === 1 ? withTiming(1, { duration: 160 }) : 0 }));
+  return (
+    <Animated.View pointerEvents="none" style={[styles.coverPencil, style]}>
+      <Pencil size={15} color="#fff" strokeWidth={2} />
+    </Animated.View>
+  );
+}
+
 /** Waveform (or line) with the times under it. Scrub state lives here so a drag doesn't redraw the whole page. */
 function MobileSeek({ d, hold }: { d: TrackData; hold: LongPressGesture }) {
   const { track, position, duration, playingVersion } = d;
@@ -657,7 +674,7 @@ function MobileSeek({ d, hold }: { d: TrackData; hold: LongPressGesture }) {
 /** The phone track screen. In the sheet, a swipe down anywhere on the content (not the dialogs above it) closes it. */
 function SheetScreen({ pan, overlay, children }: { pan: SheetPan | null; overlay: ReactNode; children: ReactNode }) {
   return (
-    <View style={styles.screen}>
+    <View style={[styles.screen, pan && { backgroundColor: '#000' }]}>
       {pan ? (
         <GestureDetector gesture={pan}>
           <View style={{ flex: 1 }}>{children}</View>
@@ -746,8 +763,13 @@ function DesktopTrack(d: TrackData) {
     <ScrollView style={styles.screen} contentContainerStyle={{ padding: small ? 20 : 36, paddingTop: 20 }} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
       <Animated.View style={[{ maxWidth: 1080, width: '100%', alignSelf: 'center' }, enter]}>
         <View style={[styles.hero, small && { flexDirection: 'column', alignItems: 'flex-start', gap: 16 }]}>
-          <Touchable onPress={() => openSongInfo(track)} onLongPress={() => openCoverMenu(track)} accessibilityLabel="Edit song info" {...(web ? ({ dataSet: { hint: 'Edit song info' } } as object) : null)}>
-            <Cover title={track.title} url={track.coverUrl} size={width > 640 ? 152 : 96} radius={10} />
+          <Touchable
+            onPress={() => (isPhoneBrowser ? openCoverMenu(track) : openSongInfo(track))}
+            onLongPress={() => openCoverMenu(track)}
+            accessibilityLabel={isPhoneBrowser ? 'Change cover' : 'Edit song info'}
+            {...(web ? ({ dataSet: { hint: 'Edit song info' } } as object) : null)}>
+            <Cover title={track.title} url={track.coverUrl} size={width > 640 ? 152 : isPhoneBrowser ? 132 : 96} radius={10} />
+            {isPhoneBrowser ? <CoverPencil /> : null}
           </Touchable>
           <View style={small ? { alignSelf: 'stretch', gap: 8 } : { flex: 1, minWidth: 0, gap: 8, justifyContent: 'flex-end' }}>
             <DesktopTitle track={track} wide={width > 640} />
@@ -1281,9 +1303,9 @@ function Section({ title, extra, action, children }: { title: string; extra?: Re
 
 const styles = StyleSheet.create({
   coverBusy: { ...StyleSheet.absoluteFill, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.5)' },
+  coverPencil: { position: 'absolute', top: 10, right: 10, width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.55)' },
   screen: { flex: 1, backgroundColor: colors.bg },
   mTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginHorizontal: -8 },
-  grabber: { alignSelf: 'center', width: 36, height: 4, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.22)', marginTop: -2, marginBottom: 2 },
   times: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 6 },
   time: { fontSize: 11.5, color: colors.textDim, fontVariant: ['tabular-nums'] },
   mControls: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 14, marginHorizontal: -4 },

@@ -1,4 +1,5 @@
 import AVFoundation
+import AVKit
 import ExpoModulesCore
 import MediaPlayer
 
@@ -31,7 +32,7 @@ public class PocketPlayerModule: Module {
 
   public func definition() -> ModuleDefinition {
     Name("PocketPlayer")
-    Events("onEnded", "onRemote", "onState")
+    Events("onEnded", "onRemote", "onState", "onRoute")
 
     OnCreate {
       DispatchQueue.main.async { self.observe() }
@@ -98,6 +99,12 @@ public class PocketPlayerModule: Module {
       return ["position": position, "duration": self.player.duration, "playing": self.player.isPlaying]
     }.runOnQueue(.main)
 
+    /// Where the sound comes out: a name for headphones, a speaker or a car, empty for the phone itself.
+    AsyncFunction("route") { () -> [String: String] in Self.route() }.runOnQueue(.main)
+
+    /// The system's Bluetooth & AirPlay button, see-through: it's laid over a button of our own.
+    View(PocketRouteButton.self) {}
+
     /// Lock screen / Control Center metadata and which skip buttons to show.
     AsyncFunction("setNowPlaying") { (meta: [String: String], canNext: Bool, canPrevious: Bool) in
       self.setupRemote()
@@ -114,6 +121,12 @@ public class PocketPlayerModule: Module {
       self.publishElapsed()
       self.loadArtwork(meta["artworkUrl"])
     }.runOnQueue(.main)
+  }
+
+  private static func route() -> [String: String] {
+    guard let out = AVAudioSession.sharedInstance().currentRoute.outputs.first,
+          out.portType != .builtInSpeaker, out.portType != .builtInReceiver else { return ["name": ""] }
+    return ["name": out.portName]
   }
 
   private static func range(_ start: Double?, _ end: Double?) -> (Double, Double)? {
@@ -165,8 +178,10 @@ public class PocketPlayerModule: Module {
       }
     })
     observers.append(nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+      guard let self else { return }
+      self.sendEvent("onRoute", Self.route())
       // Headphones unplugged / Bluetooth gone: pause rather than blast the speaker.
-      guard let self, let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+      guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
             AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable, self.player.isPlaying else { return }
       self.player.pause()
       self.restSoon()
@@ -254,5 +269,30 @@ public class PocketPlayerModule: Module {
       guard let e = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
       return send("seek", ["position": e.positionTime])
     }
+  }
+}
+
+/// Only this view can open the system's list of speakers, and only when it's really tapped.
+final class PocketRouteButton: ExpoView {
+  private let picker = AVRoutePickerView()
+
+  required init(appContext: AppContext? = nil) {
+    super.init(appContext: appContext)
+    picker.tintColor = .clear
+    picker.activeTintColor = .clear
+    picker.prioritizesVideoDevices = false
+    isAccessibilityElement = false
+    addSubview(picker)
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    picker.frame = bounds
+  }
+
+  /// Its own button may be smaller than the space it's given: all of it counts.
+  override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+    guard bounds.contains(point) else { return nil }
+    return picker.subviews.first { $0 is UIButton } ?? super.hitTest(point, with: event)
   }
 }

@@ -3,7 +3,7 @@
 Ideas we've agreed to build, but not yet.
 
 ## High priority
-- **The editor on the iPhone.** It's only on the computer so far. The clip logic (`shared/edit.ts`) and the native
+- **The editor on the phone (next).** iPhone app and phone browsers. It's only on the computer so far; phone browsers say so. The clip logic (`shared/edit.ts`) and the native
   file reader (`app/src/lib/wavFiles.ts`, `AudioConverter.swift`) can be used as they are; it needs a touch timeline and playback.
 - **Folders on the iPhone.** The Files page shows real files, so it's on the computer only. The phone could show the same
   folders to look through (nothing to move there).

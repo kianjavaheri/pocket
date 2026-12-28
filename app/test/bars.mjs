@@ -101,5 +101,9 @@ is('MP3 after a set-up one: bar 1 stays, sections do not', B.carryBars(null, han
 is('MP3 of the same length: all of it', B.carryBars(null, hand, true), hand);
 is('MP3 of another length after a WAV: unknown', B.carryBars(null, { bpm: 120, beats: 4, startMs: 0, markers: [] }, false), null);
 
+// ---- a measured tempo
+is('200 is a 100 song', [200, 210, 199.5, 100, 186, null].map(B.measuredBpm), [100, 105, 199.5, 100, 186, null]);
+is('105.5 stays 211', B.measuredBpm(211), 211);
+
 console.log(`${pass} passed${fail ? `, ${fail} failed` : ''}`);
 process.exit(fail ? 1 : 0);

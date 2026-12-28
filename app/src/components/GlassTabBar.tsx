@@ -1,34 +1,26 @@
 import { GlassContainer, GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
-import { router } from 'expo-router';
 import { TabTrigger, type TabTriggerSlotProps } from 'expo-router/ui';
 import { SymbolView, type SFSymbol } from 'expo-symbols';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, View, type ViewProps } from 'react-native';
+import { Pressable, StyleSheet, View, type ViewProps } from 'react-native';
 import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
 import Animated, { interpolate, interpolateColor, useAnimatedStyle, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 
 import { NativePocketTabBar, type NativeTabItem } from '../../modules/pocket-tab-bar';
-import { pickAudio } from '@/lib/pick';
-import { useCurrentTrack, usePlayer } from '@/stores/player';
+import { useCurrentTrack } from '@/stores/player';
 import { colors, fonts } from '@/theme';
-import { bottomOffset, CHROME_GAP as GAP, CHROME_SIDE, NOW_PLAYING_H as PLAYER_H, TAB_BAR_H as BAR_H } from './bottomChrome';
-import { Cover } from './Cover';
-import { addSongs } from './localSongs';
+import { bottomOffset, CHROME_GAP as GAP, CHROME_SIDE, LIVE_SIDE, NOW_PLAYING_H as PLAYER_H, TAB_BAR_H as BAR_H } from './bottomChrome';
+import { LiveBar } from './LiveBar';
+import { addAudio, goToTab, TABS } from './phoneTabs';
 import { haptic, Text } from './primitives';
-import { useTrackSheet } from './TrackSheet';
+import { useLiveBar } from './TrackSheet';
 
 const glass = isLiquidGlassAvailable();
 const PILL_PAD = 4;
 const SPRING = { damping: 23, stiffness: 320, mass: 0.75 };
 const LENS_SPRING = { damping: 20, stiffness: 360 };
-
-const TABS: { name: '(library)' | 'collections' | 'profile'; href: '/' | '/collections' | '/profile'; label: string; icon: SFSymbol; iconSelected: SFSymbol }[] = [
-  { name: '(library)', href: '/', label: 'Library', icon: 'waveform', iconSelected: 'waveform' },
-  { name: 'collections', href: '/collections', label: 'Collections', icon: 'square.stack', iconSelected: 'square.stack.fill' },
-  { name: 'profile', href: '/profile', label: 'Profile', icon: 'person', iconSelected: 'person.fill' },
-];
 
 const NATIVE_TABS: NativeTabItem[] = TABS.map(({ label, icon, iconSelected }) => ({ label, icon, iconSelected }));
 
@@ -80,20 +72,7 @@ export function GlassTabBar({ active }: { active: string }) {
     }
   }, [index, itemW, itemWVal, activeIdxVal, hoverIdx, x]);
 
-  const selectTab = (target: number) => {
-    const tab = TABS[target];
-    // Tapping the tab you're on goes back to its first page (e.g. from a collection to the list).
-    // (dismissTo: navigate would stack a second Library on top of To-do.)
-    if (!tab) return;
-    if (tab.name === active) router.dismissTo(tab.href);
-    else router.navigate(tab.href);
-  };
-
-  const handleAdd = async () => {
-    haptic();
-    const sources = await pickAudio(true);
-    addSongs(sources, () => (active === '(library)' ? router.dismissTo('/') : router.navigate('/')));
-  };
+  const selectTab = (target: number) => goToTab(TABS[target]?.name ?? '');
 
   const pan = usePanGesture({
     activeOffsetX: [-6, 6],
@@ -169,7 +148,7 @@ export function GlassTabBar({ active }: { active: string }) {
         </GestureDetector>
       </Surface>
       <Surface style={styles.circle} interactive>
-        <Pressable accessibilityLabel="Add audio" onPress={handleAdd} style={styles.circleHit}>
+        <Pressable accessibilityLabel="Add audio" onPress={() => void addAudio()} style={styles.circleHit}>
           <SymbolView name="plus" size={24} tintColor={colors.text} weight="medium" />
         </Pressable>
       </Surface>
@@ -178,13 +157,15 @@ export function GlassTabBar({ active }: { active: string }) {
 
   return (
     <View pointerEvents="box-none" style={[styles.wrap, { bottom: bottomOffset(insets.bottom) }]}>
-      <NowPlaying />
+      <View pointerEvents="box-none" style={{ marginHorizontal: LIVE_SIDE - CHROME_SIDE }}>
+        <NowPlaying />
+      </View>
       {NativePocketTabBar ? (
         <NativePocketTabBar
           tabs={NATIVE_TABS}
           selectedIndex={index}
           onSelectTab={(e) => selectTab(e.nativeEvent.index)}
-          onPressAdd={handleAdd}
+          onPressAdd={() => void addAudio()}
           style={{ height: BAR_H }}
         />
       ) : glass ? (
@@ -216,8 +197,6 @@ function TabButton({ isFocused, label, icon, iconSelected, onPress, onLongPress 
   );
 }
 
-const SHEET_SPRING = { damping: 28, stiffness: 300, mass: 0.85 };
-
 /** The bar rises from below the tab bar when playback starts, and sinks back when it's cleared. */
 const PLAYER_RISE = PLAYER_H + GAP + 16;
 const playerEnter = () => {
@@ -241,115 +220,15 @@ const playerExit = () => {
   };
 };
 
-/** Now-playing bar; tap or swipe up to pull the Track sheet up live with your finger. */
+/** The live bar; a tap or a swipe up pulls the Listen view up, live with your finger. */
 export function NowPlaying() {
   const track = useCurrentTrack();
-  const playing = usePlayer((s) => s.playing);
-  const buffering = usePlayer((s) => s.buffering);
-  const progress = usePlayer((s) => (s.duration ? s.position / s.duration : 0));
-  const versionNumber = usePlayer((s) => s.queue[s.index]?.version.versionNumber);
-  const { toggle } = usePlayer.getState();
-  const sheet = useTrackSheet();
-
-  const fallbackY = useSharedValue(0);
-  const fallbackH = useSharedValue(800);
-  const sheetY = sheet?.sheetY ?? fallbackY;
-  const screenH = sheet?.screenH ?? fallbackH;
-  const hasSheet = !!sheet;
-  // `dragging` is only true between a real swipe starting and ending. A plain tap also runs
-  // onFinalize; without this guard that tap would "cancel" a drag that never happened and mark
-  // the sheet closed while onPress opens it, leaving a visible sheet that ignores every touch.
-  const dragging = useSharedValue(false);
-
-  const trackId = track?.id;
-  const openTrack = () => {
-    if (!trackId) return;
-    if (sheet) sheet.open(trackId);
-    else router.push(`/track/${trackId}`);
-  };
-  const onDragStart = () => {
-    if (trackId && sheet) sheet.startInteractiveOpen(trackId);
-  };
-  const onDragEnd = (shouldOpen: boolean) => {
-    if (sheet) sheet.finishInteractive(shouldOpen);
-    else if (shouldOpen && trackId) router.push(`/track/${trackId}`);
-  };
-
-  const swipeUp = usePanGesture({
-    activeOffsetY: [-6, 1000],
-    failOffsetX: [-24, 24],
-    onActivate: () => {
-      'worklet';
-      dragging.set(true);
-      if (hasSheet) scheduleOnRN(onDragStart);
-    },
-    onUpdate: (e) => {
-      'worklet';
-      if (!hasSheet) return;
-      const h = screenH.get();
-      const raw = h + e.translationY;
-      // Follow finger 1:1 across the entire screen; gentle rubber-band past the top.
-      const y = raw < 0 ? raw * 0.15 : Math.min(h, raw);
-      sheetY.set(y);
-    },
-    onDeactivate: (e) => {
-      'worklet';
-      dragging.set(false);
-      if (!hasSheet) {
-        if (e.translationY < -18 || e.velocityY < -420) scheduleOnRN(openTrack);
-        return;
-      }
-      const h = screenH.get();
-      const shouldOpen = sheetY.get() < h * 0.8 || e.velocityY < -450;
-      sheetY.set(withSpring(shouldOpen ? 0 : h, { ...SHEET_SPRING, velocity: e.velocityY }));
-      if (shouldOpen) scheduleOnRN(haptic);
-      scheduleOnRN(onDragEnd, shouldOpen);
-    },
-    onFinalize: () => {
-      'worklet';
-      // A swipe that started but never got a proper end (e.g. cancelled by the system).
-      if (hasSheet && dragging.get()) {
-        dragging.set(false);
-        sheetY.set(withSpring(screenH.get(), SHEET_SPRING));
-        scheduleOnRN(onDragEnd, false);
-      }
-    },
-  });
-
+  const { open, swipeUp } = useLiveBar(track?.id);
   if (!track) return null;
-
   return (
     <GestureDetector gesture={swipeUp}>
       <Animated.View entering={playerEnter} exiting={playerExit}>
-        <Surface style={styles.player} interactive>
-          <Pressable onPress={openTrack} style={styles.playerHit}>
-            <Cover title={track.title} url={track.coverUrl} size={38} radius={9} />
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text numberOfLines={1} style={{ fontFamily: fonts.semibold, fontSize: 14.5, color: colors.text }}>
-                {track.title}
-              </Text>
-              {track.artist || track.versionCount > 1 ? (
-                <Text numberOfLines={1} style={{ fontSize: 11.5, color: colors.textDim, marginTop: 1 }}>
-                  {[track.artist, track.versionCount > 1 ? `Version ${versionNumber}` : null].filter(Boolean).join(' · ')}
-                </Text>
-              ) : null}
-            </View>
-            {buffering && !playing ? <ActivityIndicator size="small" color={colors.textDim} /> : null}
-            <Pressable
-              accessibilityLabel={playing ? 'Pause' : 'Play'}
-              onPress={() => {
-                haptic();
-                toggle();
-              }}
-              hitSlop={10}
-              style={styles.playerBtn}>
-              <SymbolView name={playing ? 'pause.fill' : 'play.fill'} size={20} tintColor={colors.text} />
-            </Pressable>
-          </Pressable>
-          <View pointerEvents="none" style={styles.progressTrack}>
-            <View style={[styles.progressFill, { width: `${progress * 100}%` }]} />
-          </View>
-        </Surface>
+        <LiveBar onOpen={open} />
       </Animated.View>
     </GestureDetector>
   );
@@ -373,12 +252,5 @@ const styles = StyleSheet.create({
   tabLabel: { fontFamily: fonts.semibold, fontSize: 10.5 },
   circle: { width: BAR_H, height: BAR_H, borderRadius: BAR_H / 2, borderCurve: 'continuous' },
   circleHit: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  player: { height: PLAYER_H, borderRadius: 18, borderCurve: 'continuous' },
-  // Equal space all round so cover, title and button sit dead centre; the progress line hugs the
-  // bottom edge (kept clear of the rounded corners) and doesn't take part in the layout.
-  playerHit: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 11 },
-  playerBtn: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
-  progressTrack: { position: 'absolute', left: 18, right: 18, bottom: 0, height: 2, borderRadius: 1, backgroundColor: 'rgba(255,255,255,0.08)' },
-  progressFill: { height: 2, borderRadius: 1, backgroundColor: colors.text },
   fallback: { overflow: 'hidden', backgroundColor: 'rgba(28,28,31,0.96)', borderWidth: StyleSheet.hairlineWidth, borderColor: '#34343A' },
 });

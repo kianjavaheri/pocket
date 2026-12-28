@@ -296,6 +296,7 @@ export const engine: Engine = {
     revive();
     return { position: position(), playing };
   },
+  silenced: () => playing && ctx?.state !== 'running',
   setNowPlaying: setMediaSession,
   localFile: () => null,
   onEnded: (cb) => void ended.push(cb),

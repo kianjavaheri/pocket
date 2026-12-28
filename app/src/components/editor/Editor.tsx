@@ -156,7 +156,8 @@ export function Editor() {
   useFocusEffect(
     useCallback(() => {
       // The player's bar isn't shown here, so nothing plays that you couldn't stop.
-      if (usePlayer.getState().playing) usePlayer.getState().toggle();
+      const p = usePlayer.getState();
+      if (p.playing && !p.elsewhere) p.toggle();
       return () => pause();
     }, []),
   );

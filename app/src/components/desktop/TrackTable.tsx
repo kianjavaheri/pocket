@@ -1,7 +1,7 @@
 // The desktop main-area song list: Library, a status, a tag, a collection, recently played.
 import { producersOf, type Track } from '@shared/types';
 import { router } from 'expo-router';
-import { ArrowUpDown, Check, ChevronDown, ChevronUp, CircleCheck, Layers, ListPlus, MoreHorizontal, Play, Search, SquareArrowOutUpRight, SquarePlus, Tag, Trash2, Volume2, X } from 'lucide-react-native';
+import { ArrowUpDown, Check, ChevronDown, ChevronUp, CircleCheck, Layers, ListPlus, MoreHorizontal, Play, Search, SquareArrowOutUpRight, SquarePlus, Tag, Trash2, UserRound, Volume2, X } from 'lucide-react-native';
 import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, type TextInput, View } from 'react-native';
 import Animated from 'react-native-reanimated';
@@ -20,7 +20,8 @@ import { stemCountLabel } from '@/components/stems';
 import { bpmLabel, keyLabel, openBpmFilter, openKeyFilter } from '@/components/tempoKeyFilter';
 import { statusInk, statusLabel, tempoKeyText } from '@/components/trackBits';
 import { modKey } from '@/lib/desktop';
-import { type BpmRange, COLUMN_SORTS, fileType, filterTracks, isDescending, type KeyFilter, moveTo, nextSort, type Sort, SORT_LABEL, sortChoices, type SortColumn, useSort } from '@/lib/libraryView';
+import { isPhoneBrowser } from '@/lib/device';
+import { type BpmRange, COLUMN_SORTS, fileType, filterTracks, inMenu, isDescending, type KeyFilter, moveTo, nextSort, type Sort, SORT_LABEL, sortChoices, type SortColumn, useSort } from '@/lib/libraryView';
 import { useDownloads } from '@/stores/downloads';
 import { useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
@@ -79,7 +80,8 @@ export function TrackTable({ title, icon, subtitle, tracks, manual, onOrder, row
   const globalSort = useSort((s) => s.sort);
   const [manualSort, setManualSort] = useState<ListSort>('manual');
   const sort: ListSort = manual ? manualSort : globalSort;
-  const setSort = (s: ListSort) => (manual ? setManualSort(s) : s !== 'manual' && useSort.getState().set(s));
+  // In a list with an order of its own, newest first is a sort like any other: its column shows it.
+  const setSort = (s: ListSort) => (manual ? setManualSort(s === 'recent' ? 'added' : s) : s !== 'manual' && useSort.getState().set(s));
   const [query, setQuery] = useState('');
   const [bpm, setBpm] = useState<BpmRange | null>(null);
   const [musicalKey, setMusicalKey] = useState<KeyFilter | null>(null);
@@ -307,12 +309,12 @@ export function TrackTable({ title, icon, subtitle, tracks, manual, onOrder, row
             </View>
             {hasTempoKey || bpm || musicalKey ? (
               <>
-                <ToolPill menu label={bpm ? bpmLabel(bpm) : 'BPM'} active={!!bpm} onPress={() => openBpmFilter(bpm, setBpm)} />
-                <ToolPill menu label={musicalKey ? keyLabel(musicalKey) : 'Key'} active={!!musicalKey} onPress={() => openKeyFilter(musicalKey, setMusicalKey)} />
+                <ToolPill menu bare={small} label={bpm ? bpmLabel(bpm) : 'BPM'} active={!!bpm} onPress={() => openBpmFilter(bpm, setBpm)} />
+                <ToolPill menu bare={small} label={musicalKey ? keyLabel(musicalKey) : 'Key'} active={!!musicalKey} onPress={() => openKeyFilter(musicalKey, setMusicalKey)} />
               </>
             ) : null}
             {hasProducers || producer !== null ? (
-              <ToolPill menu label={producerFilterLabel(producer)} active={producer !== null} onPress={() => openProducerFilter(tracks, producer, setProducer)} />
+              <ToolPill menu bare={small} label={small && producer === null ? '' : producerFilterLabel(producer)} hint="Produced by" icon={small ? <UserRound size={13} color={producer === null ? colors.textDim : colors.accentText} strokeWidth={2} /> : undefined} active={producer !== null} onPress={() => openProducerFilter(tracks, producer, setProducer)} />
             ) : null}
             <View style={[{ flexGrow: searching ? 0 : 1, flexBasis: 0 }, grow]} />
             <QuietButton
@@ -333,7 +335,7 @@ export function TrackTable({ title, icon, subtitle, tracks, manual, onOrder, row
                   title: 'Sort by',
                   actions: [...(manual ? (['manual'] as const) : []), ...sortChoices(sort)].map((s) => ({
                     label: SORT_ALL[s],
-                    selected: s === sort,
+                    selected: s === inMenu(sort),
                     onPress: () => setSort(s),
                   })),
                 })
@@ -469,7 +471,7 @@ const Row = memo(function Row({
   const type = fileType(track);
   const people = producersOf(track);
   // The name comes first: tags get what these leave.
-  const prodMax = cols.producer || !people.length || titleRoom < 130 ? 0 : tight ? 84 : Math.min(190, Math.round(titleRoom * 0.4));
+  const prodMax = isPhoneBrowser || cols.producer || !people.length || titleRoom < 130 ? 0 : tight ? 84 : Math.min(190, Math.round(titleRoom * 0.4));
   const prodWidth = prodMax && Math.min(prodMax, 24 + (tight ? 0 : 30) + people.join(', ').length * 6) + 10;
 
   const play = () =>
@@ -498,6 +500,10 @@ const Row = memo(function Row({
       if (selecting) {
         if (e.shiftKey) window.getSelection()?.removeAllRanges();
         onSelect(track.id, e.shiftKey);
+      } else if (isPhoneBrowser) {
+        // As in the app: a tap plays, and one on the song that's on opens it.
+        if (isCurrent) open();
+        else play();
       } else if (e.detail === 2) play();
       else if (e.detail === 1) {
         if (e.shiftKey && onRange) {
@@ -508,7 +514,7 @@ const Row = memo(function Row({
       }
     },
     onPointerDown: (e: PointerEvent) => {
-      if (!selecting) startTrackDrag(e, track, onGap && ((gap) => onGap(track.id, gap)));
+      if (!selecting && !isPhoneBrowser) startTrackDrag(e, track, onGap && ((gap) => onGap(track.id, gap)));
     },
     onAuxClick: (e: MouseEvent) => e.button === 1 && openTrackInNewTab(track.id),
     onContextMenu: (e: MouseEvent) => {
@@ -516,7 +522,7 @@ const Row = memo(function Row({
       if (onBulkMenu) onBulkMenu();
       else menu();
     },
-    onMouseEnter: () => setHover(true),
+    onMouseEnter: () => setHover(!isPhoneBrowser),
     onMouseLeave: () => setHover(false),
     // A row, not a button: it holds buttons of its own (play, options), and buttons can't nest.
     role: 'row',
@@ -598,9 +604,9 @@ const Row = memo(function Row({
       ) : null}
       <Text style={[styles.cell, { width: 48, textAlign: 'right', fontVariant: ['tabular-nums'] }]}>{formatDuration(v?.durationMs)}</Text>
       <View style={{ width: 30, alignItems: 'flex-end' }}>
-        {hover && !selecting ? (
-          <IconButton label={`Options for ${track.title}`} size={24} onPress={menu}>
-            <MoreHorizontal size={14} color={colors.textDim} />
+        {(hover || isPhoneBrowser) && !selecting ? (
+          <IconButton label={`Options for ${track.title}`} size={isPhoneBrowser ? 34 : 24} onPress={menu}>
+            <MoreHorizontal size={isPhoneBrowser ? 18 : 14} color={colors.textDim} />
           </IconButton>
         ) : null}
       </View>
@@ -636,7 +642,7 @@ function RowTags({ ids, room, max }: { ids: string[]; room: number; max: number 
   );
 }
 
-/** A column's name: click to sort by it, again to reverse. The caret shows which way it runs. */
+/** A column's name: click to sort by it, again to reverse, once more to stop. The caret shows which way it runs. */
 function ColumnHead({ label, column, sort, right, onPress }: { label: string; /** Lined up on the right: the caret goes before the name, so the name stays put. */ right?: boolean; column: SortColumn; sort: ListSort; onPress: () => void }) {
   const [hover, setHover] = useState(false);
   const active = sort !== 'manual' && (COLUMN_SORTS[column] as readonly Sort[]).includes(sort);
@@ -735,15 +741,15 @@ function BulkButton({ action, compact, disabled }: { action: BulkAction; compact
 }
 
 /** `menu`: opens a panel under itself (chevron). */
-function ToolPill({ label, icon, active, menu, onPress }: { label: string; icon?: ReactNode; active?: boolean; menu?: boolean; onPress: () => void }) {
+function ToolPill({ label, hint, icon, active, menu, bare, onPress }: { label: string; /** What it's called when only its icon shows. */ hint?: string; icon?: ReactNode; active?: boolean; menu?: boolean; /** No room for the chevron. */ bare?: boolean; onPress: () => void }) {
   const [hover, setHover] = useState(false);
   return (
     <View
-      {...dom({ onClick: onPress, onMouseEnter: () => setHover(true), onMouseLeave: () => setHover(false), role: 'button', dataSet: menu ? { menuAnchor: 'left' } : undefined })}
+      {...dom({ onClick: onPress, onMouseEnter: () => setHover(true), onMouseLeave: () => setHover(false), role: 'button', 'aria-label': label || hint, dataSet: { ...(menu ? { menuAnchor: 'left' } : null), ...(label ? null : { hint }) } })}
       style={[styles.pill, active ? { backgroundColor: colors.text } : hover ? { backgroundColor: colors.surfaceHigh } : null]}>
       {icon}
-      <Text numberOfLines={1} style={{ flexShrink: 1, fontFamily: fonts.medium, fontSize: 12, color: active ? colors.accentText : colors.textDim }}>{label}</Text>
-      {menu ? <ChevronDown size={12} color={active ? colors.accentText : colors.textFaint} strokeWidth={2.2} style={{ marginRight: -3 }} /> : null}
+      {label ? <Text numberOfLines={1} style={{ flexShrink: 1, fontFamily: fonts.medium, fontSize: 12, color: active ? colors.accentText : colors.textDim }}>{label}</Text> : null}
+      {menu && !bare ? <ChevronDown size={12} color={active ? colors.accentText : colors.textFaint} strokeWidth={2.2} style={{ marginRight: -3 }} /> : null}
     </View>
   );
 }

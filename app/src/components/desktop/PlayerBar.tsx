@@ -5,6 +5,7 @@ import { ActivityIndicator, StyleSheet, useWindowDimensions, View } from 'react-
 import { useCurrentTrack, usePlayer } from '@/stores/player';
 import { colors, fonts, formatDuration } from '@/theme';
 import { Cover } from '../Cover';
+import { DevicesButton, useElsewhere } from '../Devices';
 import { IconButton, Text, Touchable } from '../primitives';
 import { ShuffleButton } from '../ShuffleButton';
 import { Tooltip } from '../Tooltip';
@@ -33,6 +34,7 @@ export function PlayerBar() {
   const repeat = usePlayer((s) => s.repeat);
   const p = usePlayer.getState();
   const has = !!track;
+  const elsewhere = useElsewhere();
 
   const VolIcon = muted || volume === 0 ? VolumeX : volume < 0.34 ? Volume : volume < 0.67 ? Volume1 : Volume2;
 
@@ -79,9 +81,9 @@ export function PlayerBar() {
                 {track.title}
               </Text>
               {/* Only what the owner set (artist) and which version: nothing filler. */}
-              {track.artist || track.versionCount > 1 ? (
-                <Text numberOfLines={1} style={{ fontSize: 11.5, color: colors.textDim, marginTop: 1 }}>
-                  {[track.artist, track.versionCount > 1 ? `Version ${versionNumber} of ${track.versionCount}` : null].filter(Boolean).join(' · ')}
+              {elsewhere || track.artist || track.versionCount > 1 ? (
+                <Text numberOfLines={1} style={{ fontSize: 11.5, color: elsewhere ? colors.on : colors.textDim, marginTop: 1 }}>
+                  {elsewhere ?? [track.artist, track.versionCount > 1 ? `Version ${versionNumber} of ${track.versionCount}` : null].filter(Boolean).join(' · ')}
                 </Text>
               ) : null}
             </View>
@@ -145,13 +147,19 @@ export function PlayerBar() {
       </View>
 
       <View style={[styles.side, { justifyContent: 'flex-end' }, compact && styles.fixed]}>
-        <IconButton label={muted ? 'Unmute' : 'Mute'} onPress={p.toggleMute} size={28}>
-          <VolIcon size={16} color={colors.textDim} strokeWidth={1.8} />
-        </IconButton>
-        {width < 520 ? null : (
-          <View style={{ width: width < 860 ? 72 : 104 }}>
-            <Slider label="Volume" value={muted ? 0 : volume} onChange={p.setVolume} />
-          </View>
+        <DevicesButton size={28} iconSize={16} color={colors.textDim} />
+        {/* Another device has its own. */}
+        {elsewhere ? null : (
+          <>
+            <IconButton label={muted ? 'Unmute' : 'Mute'} onPress={p.toggleMute} size={28}>
+              <VolIcon size={16} color={colors.textDim} strokeWidth={1.8} />
+            </IconButton>
+            {width < 520 ? null : (
+              <View style={{ width: width < 860 ? 72 : 104 }}>
+                <Slider label="Volume" value={muted ? 0 : volume} onChange={p.setVolume} />
+              </View>
+            )}
+          </>
         )}
       </View>
     </View>

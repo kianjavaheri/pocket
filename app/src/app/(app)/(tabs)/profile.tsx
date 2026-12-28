@@ -70,7 +70,10 @@ export default function Profile() {
       <Group>
         <Row label={passwordLabel(user?.hasPassword)} icon={<KeyRound {...ic} />} onPress={openPassword} />
         <LinkRow label="Settings" icon={<Settings {...ic} />} onPress={openSettings} />
-        <Row label="Sign out" icon={<LogOut {...ic} />} onPress={() => void askToSignOut()} />
+      </Group>
+
+      <Group>
+        <Row danger label="Sign out" icon={<LogOut {...ic} color={colors.danger} />} onPress={() => void askToSignOut()} />
       </Group>
     </ScrollView>
   );

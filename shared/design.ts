@@ -36,6 +36,14 @@ export function monogram(title: string): { letter: string; tint: string } {
 	return { letter, tint: tints[hashString(title.toLowerCase()) % tints.length]! };
 }
 
+/** Behind that letter: a little of the tint over the page's color. Solid, so it's the same wherever the cover is. */
+export function coverBg(tint: string, page: string = colors.bg): string {
+	const STRENGTH = 0x24 / 0xff;
+	const at = (hex: string, i: number) => parseInt(hex.slice(i, i + 2), 16);
+	const [r, g, b] = [1, 3, 5].map((i) => Math.round(at(tint, i) * STRENGTH + at(page, i) * (1 - STRENGTH)));
+	return `rgb(${r}, ${g}, ${b})`;
+}
+
 export function formatDuration(ms: number | null | undefined): string {
 	if (ms == null) return "";
 	const s = Math.round(ms / 1000);

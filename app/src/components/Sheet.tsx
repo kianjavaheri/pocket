@@ -32,6 +32,23 @@ import { SheetScroll } from "./SheetScroll";
 
 const OPEN = { duration: 320, easing: Easing.out(Easing.cubic) };
 const CLOSE = { duration: 220, easing: Easing.in(Easing.cubic) };
+/**
+ * How the iPhone's keyboard moves, measured from a screen recording: a spring that starts fast and settles
+ * without swinging. The sheet has to move the same way, or the keyboard slides over it on the way up and
+ * leaves it hanging on the way down.
+ */
+const SPEED = 25 * 0.38;
+const settle = (x: number) => {
+  "worklet";
+  return 1 - (1 + x) * Math.exp(-x);
+};
+const KEYBOARD = {
+  duration: 380,
+  easing: (t: number) => {
+    "worklet";
+    return settle(t * SPEED) / settle(SPEED);
+  },
+};
 
 /** Height of a row in an action menu, and of the buttons above the rows. */
 const ACTION_H = 46;
@@ -124,29 +141,33 @@ function BottomSheet({
   /** A long text with unsaved changes: a stray tap or swipe hides the keyboard, only Cancel drops it. */
   const [unsaved, setUnsaved] = useState(false);
   const travel = sheetH || screenH;
+  /** What the sheet can use: the whole screen, or what the screen it's inside of has. */
+  const [spaceH, setSpaceH] = useState(screenH);
+  /** Going up with the keyboard stops here: the title stays on screen and the rest goes behind the keyboard. */
+  const room = Math.max(0, spaceH - sheetH - Math.max(8, insets.top + 8 - (screenH - spaceH)));
   const padBottom = Math.max(insets.bottom, 16) + 8;
 
-  // Slide out, then unmount.
+  // Slide out (together with the keyboard, if it's up), then unmount.
   useEffect(() => {
     if (!closing) return;
+    const typing = keyboard.get() > 0;
+    if (typing) Keyboard.dismiss();
     offset.set(
-      withTiming(travel, CLOSE, (done) => {
+      withTiming(travel, typing ? KEYBOARD : CLOSE, (done) => {
         if (done) scheduleOnRN(onClosed);
       }),
     );
-  }, [closing, travel, offset, onClosed]);
+  }, [closing, travel, offset, keyboard, onClosed]);
 
   // Sit on top of the keyboard (prompts).
   useEffect(() => {
     const show = Keyboard.addListener("keyboardWillShow", (e) => {
       keyboard.set(
-        withTiming(Math.max(0, e.endCoordinates.height + 12 - padBottom), {
-          duration: e.duration || 250,
-        }),
+        withTiming(Math.max(0, e.endCoordinates.height + 12 - padBottom), KEYBOARD),
       );
     });
-    const hide = Keyboard.addListener("keyboardWillHide", (e) => {
-      keyboard.set(withTiming(0, { duration: e.duration || 250 }));
+    const hide = Keyboard.addListener("keyboardWillHide", () => {
+      keyboard.set(withTiming(0, KEYBOARD));
     });
     return () => {
       show.remove();
@@ -155,7 +176,8 @@ function BottomSheet({
   }, [keyboard, padBottom]);
 
   const leave = () => {
-    if (!unsaved) return close();
+    // With other things in the sheet than what's being typed, the keyboard goes first.
+    if (!unsaved && !(dialog.kind === "custom" && Keyboard.isVisible())) return close();
     Keyboard.dismiss();
     offset.set(withSpring(0, { damping: 26, stiffness: 320 }));
   };
@@ -183,7 +205,7 @@ function BottomSheet({
   });
 
   const sheetStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: offset.get() - keyboard.get() }],
+    transform: [{ translateY: offset.get() - Math.min(keyboard.get(), room) }],
   }));
   const backdropStyle = useAnimatedStyle(() => ({
     opacity: interpolate(offset.get(), [0, travel], [1, 0], "clamp"),
@@ -229,7 +251,7 @@ function BottomSheet({
           accessibilityLabel="Close"
         />
       </Animated.View>
-      <View pointerEvents="box-none" style={styles.wrap}>
+      <View pointerEvents="box-none" style={styles.wrap} onLayout={(e) => setSpaceH(e.nativeEvent.layout.height)}>
         <Animated.View
           onLayout={(e) => {
             const h = e.nativeEvent.layout.height;
@@ -247,6 +269,7 @@ function BottomSheet({
             sheetStyle,
           ]}
         >
+          <View pointerEvents="none" style={styles.below} />
           {scrolls ? (
             <>
               <GestureDetector gesture={pan}>{header}</GestureDetector>
@@ -410,8 +433,8 @@ function PromptBody({
         multiline={dialog.multiline}
         style={
           dialog.multiline
-            ? { height: 110, paddingTop: 14, textAlignVertical: "top" }
-            : undefined
+            ? { height: 110, paddingTop: 14, textAlignVertical: "top", backgroundColor: colors.surfaceHigh }
+            : { backgroundColor: colors.surfaceHigh }
         }
         // One line gets replaced; long text gets added to, so the first key mustn't wipe it.
         selectTextOnFocus={!dialog.multiline}
@@ -508,6 +531,8 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 24,
     borderCurve: "continuous",
   },
+  // The sheet goes on under the edge of the screen, so nothing shows between it and a keyboard on the move.
+  below: { position: "absolute", top: "100%", left: 0, right: 0, height: 500, marginTop: -1, backgroundColor: colors.surface },
   grabber: {
     alignSelf: "center",
     width: 40,

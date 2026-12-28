@@ -17,7 +17,7 @@ import { setSpelling, type Spelling, useSpelling } from '@/components/tempoKeyFi
 import { API_URL } from '@/lib/api';
 import { isDesktop, isMacDesktop, loadBackground, setBackground, useBackground } from '@/lib/desktop';
 import { askAboutExisting, chooseWatchFolder, clearWatchFolder, useWatcher } from '@/lib/exportWatcher';
-import { type Sort, SORT_LABEL, sortChoices, useSort } from '@/lib/libraryView';
+import { inMenu, type Sort, SORT_LABEL, sortChoices, useSort } from '@/lib/libraryView';
 import { useOutbox } from '@/lib/outbox';
 import { thisDevice, type UploadTo, useUploadTo } from '@/lib/uploadTo';
 import { useAuth } from '@/stores/auth';
@@ -76,7 +76,7 @@ function useSections(): Section[] {
             label: 'Sort songs by',
             description: 'Collections keep their own order.',
             words: 'order newest oldest name default',
-            control: <Select<Sort> label="Sort songs by" value={sort.sort} options={sortChoices(sort.sort).map((id) => ({ id, label: SORT_LABEL[id] }))} onChange={sort.set} />,
+            control: <Select<Sort> label="Sort songs by" value={inMenu(sort.sort)} options={sortChoices(sort.sort).map((id) => ({ id, label: SORT_LABEL[id] }))} onChange={sort.set} />,
           },
           {
             label: 'Black keys in the key filter',

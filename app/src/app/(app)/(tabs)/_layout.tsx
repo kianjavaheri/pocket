@@ -1,4 +1,4 @@
-import { router, usePathname } from 'expo-router';
+import { usePathname } from 'expo-router';
 import { NativeTabs } from 'expo-router/native-tabs';
 import { TabList, Tabs, TabSlot, TabTrigger } from 'expo-router/ui';
 import { useEffect } from 'react';
@@ -6,51 +6,35 @@ import { View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { configureSystemTabBar } from '../../../../modules/pocket-tab-bar';
-import { bottomOffset, CHROME_GAP, ChromeInset, CHROME_SIDE, TAB_BAR_H } from '@/components/bottomChrome';
+import { bottomOffset, CHROME_GAP, ChromeInset, LIVE_SIDE, TAB_BAR_H } from '@/components/bottomChrome';
 import { GlassTabBar, NowPlaying } from '@/components/GlassTabBar';
-import { addSongs } from '@/components/localSongs';
-import { haptic } from '@/components/primitives';
+import { NavBar } from '@/components/NavBar';
+import { addAudio, tabOf } from '@/components/phoneTabs';
 import { useTabBarStyle } from '@/components/tabBarStyle';
-import { pickAudio } from '@/lib/pick';
 import { useCurrentTrack } from '@/stores/player';
-import { useUi } from '@/stores/ui';
 import { colors } from '@/theme';
 
 export default function TabsLayout() {
   const style = useTabBarStyle((s) => s.style);
   const insets = useSafeAreaInsets();
-  return <ChromeInset value={insets.bottom}>{style === 'native' ? <NativeTabBarLayout /> : <GlassTabsLayout />}</ChromeInset>;
+  return <ChromeInset value={insets.bottom}>{style === 'native' ? <NativeTabBarLayout /> : <OwnTabsLayout Bar={style === 'simple' ? NavBar : GlassTabBar} />}</ChromeInset>;
 }
 
-/**
- * Floating Liquid Glass bar over expo-router's headless tabs: a full-width 3-tab glass pill
- * paired with a detached "+" glass circle (no gap).
- */
-function GlassTabsLayout() {
+/** One of our own bars over expo-router's headless tabs: floating Liquid Glass, or the plain one. */
+function OwnTabsLayout({ Bar }: { Bar: typeof GlassTabBar }) {
   const path = usePathname();
   return (
     <Tabs>
       <TabSlot />
-      {/* Registers the routes; the visible triggers live in GlassTabBar. */}
+      {/* Registers the routes; the visible triggers live in the bar. */}
       <TabList style={{ display: 'none' }}>
         <TabTrigger name="(library)" href="/" />
         <TabTrigger name="collections" href="/collections" />
         <TabTrigger name="profile" href="/profile" />
       </TabList>
-      <GlassTabBar active={path === '/profile' ? 'profile' : path.startsWith('/collections') ? 'collections' : '(library)'} />
+      <Bar active={tabOf(path)} />
     </Tabs>
   );
-}
-
-async function addAudio() {
-  haptic();
-  const sources = await pickAudio(true);
-  addSongs(sources, () => {
-    // Already in the library tab (on To-do, say): go back to its list instead of stacking another.
-    const { path } = useUi.getState();
-    if (path === '/profile' || path.startsWith('/collections')) router.navigate('/');
-    else router.dismissTo('/');
-  });
 }
 
 /**
@@ -71,7 +55,7 @@ function NativeTabBarLayout() {
     <>
       <SystemTabs />
       {/* Always mounted (NowPlaying renders nothing without a track) so it can animate in and out. */}
-      <View pointerEvents="box-none" style={{ position: 'absolute', left: CHROME_SIDE, right: CHROME_SIDE, bottom: bottomOffset(insets.bottom) + TAB_BAR_H + CHROME_GAP }}>
+      <View pointerEvents="box-none" style={{ position: 'absolute', left: LIVE_SIDE, right: LIVE_SIDE, bottom: bottomOffset(insets.bottom) + TAB_BAR_H + CHROME_GAP }}>
         <NowPlaying />
       </View>
     </>

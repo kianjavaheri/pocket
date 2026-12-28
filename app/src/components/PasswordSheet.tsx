@@ -7,7 +7,8 @@ import { api, ApiError } from '@/lib/api';
 import { useAuth } from '@/stores/auth';
 import { ui, useUi } from '@/stores/ui';
 import { colors } from '@/theme';
-import { Button, Field, Text } from './primitives';
+import { PasswordField } from './PasswordField';
+import { Button, Text } from './primitives';
 
 export const MIN_PASSWORD = 8;
 const phone = Platform.OS === 'ios';
@@ -69,15 +70,13 @@ function PasswordSheet({ hasPassword, hasApple }: { hasPassword: boolean; hasApp
   return (
     <View style={{ gap: 10, paddingBottom: 4 }}>
       {hasPassword ? (
-        <Field autoFocus value={current} onChangeText={setCurrent} placeholder="Current password" secureTextEntry autoCapitalize="none" autoComplete="current-password" textContentType="password" />
+        <PasswordField autoFocus value={current} onChangeText={setCurrent} placeholder="Current password" autoComplete="current-password" textContentType="password" />
       ) : null}
-      <Field
+      <PasswordField
         autoFocus={!hasPassword}
         value={next}
         onChangeText={setNext}
         placeholder={`New password (${MIN_PASSWORD}+ characters)`}
-        secureTextEntry
-        autoCapitalize="none"
         autoComplete="new-password"
         textContentType="newPassword"
         returnKeyType="go"

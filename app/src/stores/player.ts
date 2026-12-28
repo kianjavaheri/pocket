@@ -50,6 +50,8 @@ interface PlayerState {
   repeat: RepeatMode;
   /** Index Next will play, or null at the end of the queue. */
   upNext: number | null;
+  /** Another device is playing: all of this is what it says, and the buttons work over there (connect.ts). */
+  elsewhere: boolean;
 
   /** No `startIndex`: from the top, or a random song when shuffle is on. */
   playTracks(trackIds: string[], startIndex?: number, from?: string | null): Promise<void>;
@@ -72,6 +74,8 @@ interface PlayerState {
   replaceTrack(oldTrackId: string, merged: Track): void;
   /** Put back what was on when Pocket was closed, paused. Nothing loads until play is pressed. */
   restore(queue: QueueItem[], index: number, position: number, duration: number, loop: Loop | null, from?: string | null): void;
+  /** Whatever was on, go on with this: something moved here from another device. */
+  take(what: Taken, play: boolean): Promise<void>;
   /** Take songs that no longer exist out of the queue (never the one playing). */
   dropMissing(): void;
 }
@@ -81,6 +85,13 @@ export interface Loop {
   start: number;
   end: number;
 }
+
+export type Taken = Pick<PlayerState, 'queue' | 'index' | 'from' | 'position' | 'shuffle' | 'repeat' | 'stayOnTrack' | 'loop'>;
+
+/** What another device can be asked to do. (`cycleRepeat` ends up in `setRepeat`.) */
+export const SENDABLE = ['playTracks', 'playVersion', 'toggle', 'next', 'previous', 'seek', 'setLoop', 'setRepeat', 'toggleShuffle', 'toggleStayOnTrack'] as const;
+export type Sendable = (typeof SENDABLE)[number];
+let send: ((what: Sendable, args: unknown[]) => void) | null = null;
 
 const VOLUME_KEY = 'pocket.volume';
 const SHUFFLE_KEY = 'pocket.shuffle';
@@ -127,6 +138,21 @@ function metadataFor(item: QueueItem | undefined) {
 /** Load ahead (next in queue, the A/B partner) so pressing it is instant. Best-effort. */
 export function prefetchVersion(version: TrackVersion | null | undefined) {
   if (version?.url) engine.prepare(sourceOf(version)).catch(() => {});
+}
+
+/** From here on another device plays: quiet here, and the buttons go to `to`. Null: they work here again. */
+export function playElsewhere(to: typeof send) {
+  if (to) {
+    token++;
+    loaded = false;
+    ended = false;
+    if (poll) clearInterval(poll);
+    poll = null;
+    engine.stop();
+    setInUse(null);
+  }
+  send = to;
+  usePlayer.setState(to ? { elsewhere: true, buffering: false } : { elsewhere: false, playing: false, buffering: false });
 }
 
 export const usePlayer = create<PlayerState>((set, get) => {
@@ -308,7 +334,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     else if (command === 'seek' && position != null) p.seek(position);
   });
 
-  return {
+  const player: PlayerState = {
     queue: [],
     index: 0,
     from: null,
@@ -324,6 +350,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     stayOnTrack: false,
     repeat: 'off' as RepeatMode,
     upNext: null,
+    elsewhere: false,
 
     async playTracks(trackIds, startIndex, from = null) {
       const items: QueueItem[] = [];
@@ -364,6 +391,20 @@ export const usePlayer = create<PlayerState>((set, get) => {
       played = [index];
       // A newer mix may have come in meanwhile, and be shorter.
       set({ queue, index, from, position: length && position >= length ? 0 : position, duration: length, loop: loop?.trackId === item.trackId ? loop : null });
+      set({ upNext: pickNext() });
+    },
+
+    async take({ queue, index, position, ...how }, play) {
+      if (!queue[index]) return;
+      set(how);
+      if (play) return load(queue, index, position, true);
+      token++;
+      loaded = false;
+      ended = false;
+      stopPolling();
+      engine.stop();
+      played = [index];
+      set({ queue, index, position, duration: (queue[index].version.durationMs ?? 0) / 1000, playing: false, buffering: false });
       set({ upNext: pickNext() });
     },
 
@@ -560,6 +601,11 @@ export const usePlayer = create<PlayerState>((set, get) => {
         .catch(() => {});
     },
   };
+  for (const what of SENDABLE) {
+    const here = player[what] as (...args: unknown[]) => unknown;
+    Object.assign(player, { [what]: (...args: unknown[]) => (send ? Promise.resolve(send(what, args)) : here(...args)) });
+  }
+  return player;
 });
 
 function onItemStarted(item: QueueItem, duration: number) {
@@ -650,7 +696,8 @@ void kv.get<{ volume: number; muted: boolean }>(VOLUME_KEY).then((v) => {
 useLibrary.subscribe((s, prev) => {
   const p = usePlayer.getState();
   const item = p.queue[p.index];
-  if (!item) return;
+  // (The device that plays looks after its own queue.)
+  if (!item || p.elsewhere) return;
   // Deleted here or on another device: stop it if it's on, and drop it from what's coming up.
   if (s.tracks !== prev.tracks || s.stems !== prev.stems) {
     const gone = (id: string) => !findTrack(s, id) && !!findTrack(prev, id);

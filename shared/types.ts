@@ -143,6 +143,15 @@ export function producersOf(t: { producer?: string | null }): string[] {
 /** As it's stored; null for nobody. */
 export const joinProducers = (names: string[]): string | null => producersOf({ producer: names.join(",") }).join(", ") || null;
 export const hasProducer = (t: { producer?: string | null }, name: string) => producersOf(t).some((x) => x.toLowerCase() === name.toLowerCase());
+/** How a person's own name is written in there: a comma would make two of it. */
+export const producerName = (name: string) => name.replace(/,/g, " ").replace(/\s+/g, " ").trim();
+/** The list with one of them called something else, or null when they aren't in it. */
+export function renameProducer(t: { producer?: string | null }, from: string, to: string): string | null {
+	const old = producerName(from).toLowerCase();
+	const now = producerName(to);
+	if (!old || !now || !hasProducer(t, old)) return null;
+	return joinProducers(producersOf(t).map((x) => (x.toLowerCase() === old ? now : x)));
+}
 
 /** A song's text and bullet points. Songs saved before the two were split have one of them, by style. */
 export function generalNotes(t: { notes?: string | null; notesText?: string; notesBullets?: string; notesStyle?: NotesStyle | null }): { text: string; bullets: string } {

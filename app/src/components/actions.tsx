@@ -27,6 +27,7 @@ import {
 import { Platform, View } from 'react-native';
 
 import { api, ApiError } from '@/lib/api';
+import { isPhoneBrowser } from '@/lib/device';
 import { isLocalId } from '@/lib/localLibrary';
 import { pickAudio } from '@/lib/pick';
 import { saveSongFiles } from '@/lib/saveFile';
@@ -77,7 +78,7 @@ export function openTrackActions(track: Track, opts: { withPlay?: boolean; extra
   }
   if (opts.extra) actions.push(...opts.extra);
   // Computer only, for now.
-  if (web && track.currentVersion) {
+  if (web && !isPhoneBrowser && track.currentVersion) {
     actions.push({
       label: 'Open in editor',
       icon: <AudioLines {...ic} />,

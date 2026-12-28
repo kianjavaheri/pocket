@@ -16,6 +16,8 @@ interface AuthState {
   init(): Promise<void>;
   signedIn(res: AuthResponse): Promise<void>;
   setUser(user: User): void;
+  /** Asks the server who this is now: the name may have been changed on another device. */
+  refreshUser(): void;
   signOut(): Promise<void>;
 }
 
@@ -35,13 +37,7 @@ export const useAuth = create<AuthState>((set, get) => ({
     setAuthToken(token);
     shareSession(token, API_URL); // share extension uploads as this user
     set({ status: 'signedIn', user });
-    api
-      .me()
-      .then((fresh) => {
-        set({ user: fresh });
-        kv.set(USER_KEY, fresh);
-      })
-      .catch(() => {});
+    get().refreshUser();
   },
 
   async signedIn({ token, user }) {
@@ -54,6 +50,13 @@ export const useAuth = create<AuthState>((set, get) => ({
   setUser(user) {
     set({ user });
     kv.set(USER_KEY, user);
+  },
+
+  refreshUser() {
+    api.me().then(
+      (user) => get().user?.id === user.id && get().setUser(user),
+      () => {},
+    );
   },
 
   async signOut() {

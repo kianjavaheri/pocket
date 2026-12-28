@@ -13,6 +13,17 @@ export const FINDER = isMac ? 'Finder' : 'File Explorer';
 export const TRASH = isMac ? 'Trash' : 'Recycle Bin';
 
 export type SortBy = 'name' | 'date' | 'size' | 'kind';
+export type SortOf = { by: SortBy; up: boolean } | null;
+/** Clicking a column: up, down, then off again. */
+export const nextFileSort = (by: SortBy, now: SortOf): SortOf => (now?.by !== by ? { by, up: true } : now.up ? { by, up: false } : null);
+
+export interface FileFilter {
+  /** "wav", "mp3"… */
+  type: string | null;
+  /** Only songs that are in Pocket, or only those that aren't. */
+  pocket: 'in' | 'out' | null;
+}
+const NO_FILTER: FileFilter = { type: null, pocket: null };
 
 interface FilesView {
   /** The folder on screen. */
@@ -25,13 +36,27 @@ interface FilesView {
   /** Where a ⇧-click starts from, and the row the arrow keys go on from. */
   anchor: string | null;
   lead: string | null;
-  sort: { by: SortBy; up: boolean };
+  /** Null: by name, like any folder. */
+  sort: SortOf;
+  filter: FileFilter;
+  /** What was unfolded before a filter unfolded everything with a match in it. */
+  openBefore: Set<string> | null;
   /** Being renamed. */
   naming: string | null;
 }
 
-const start = { back: [], forward: [], open: new Set<string>(), selected: new Set<string>(), anchor: null, lead: null, naming: null };
-export const useFiles = create<FilesView>(() => ({ at: '', ...start, sort: { by: 'name', up: true } }));
+const start = { back: [], forward: [], open: new Set<string>(), selected: new Set<string>(), anchor: null, lead: null, naming: null, filter: NO_FILTER, openBefore: null };
+export const useFiles = create<FilesView>(() => ({ at: '', ...start, sort: null }));
+
+export const isFiltering = (f: FileFilter) => !!(f.type || f.pocket);
+/** `holding`: the folders with something in them that passes. They unfold, so all of it is on screen. */
+export function setFilter(filter: FileFilter, holding: Set<string>) {
+  const { open, openBefore } = useFiles.getState();
+  const before = openBefore ?? open;
+  const on = isFiltering(filter);
+  useFiles.setState({ filter, open: on ? new Set([...before, ...holding]) : before, openBefore: on ? before : null, selected: new Set(), anchor: null, lead: null, naming: null });
+}
+export const clearFilter = () => setFilter(NO_FILTER, new Set());
 
 interface Step {
   moves: [from: string, to: string][];
@@ -95,7 +120,7 @@ function follow(pairs: [string, string][]) {
   const now = (p: string) => pairs.reduce((x, [from, to]) => pathAfter(x, from, to), p);
   const s = useFiles.getState();
   const to = pairs.map(([, x]) => x);
-  useFiles.setState({ at: now(s.at), back: s.back.map(now), forward: s.forward.map(now), open: new Set([...s.open].map(now)), selected: new Set(to), lead: to.at(-1) ?? null, anchor: to.at(-1) ?? null });
+  useFiles.setState({ at: now(s.at), back: s.back.map(now), forward: s.forward.map(now), open: new Set([...s.open].map(now)), openBefore: s.openBefore && new Set([...s.openBefore].map(now)), selected: new Set(to), lead: to.at(-1) ?? null, anchor: to.at(-1) ?? null });
 }
 
 // ---------------------------------------------------------------- changing files
@@ -190,6 +215,8 @@ export async function newFolder(dir: string, withPaths: string[] = []) {
   const path = joinPath(dir, freeName('New folder', (n) => names.has(n.toLowerCase()), true));
   const error = await makeFolder(path);
   if (error) return ui.toast(`Couldn’t make a folder. ${error}`);
+  // It has nothing in it that passes, so it wouldn't show.
+  if (isFiltering(useFiles.getState().filter)) clearFilter();
   if (dir !== useFiles.getState().at) fold(dir, true);
   if (withPaths.length) await moveInto(withPaths, path, path);
   else did({ moves: [], made: path });

@@ -68,7 +68,7 @@ export default function CollectionScreen() {
     );
   }
 
-  const play = (index?: number) => void usePlayer.getState().playTracks(tracks.map((t) => t.id), index);
+  const play = (index?: number) => void usePlayer.getState().playTracks(tracks.map((t) => t.id), index, `/collections/${c.id}`);
   const onPress = (t: Track, index: number) => {
     const p = usePlayer.getState();
     if (p.queue[p.index]?.trackId === t.id) openTrack(t.id);

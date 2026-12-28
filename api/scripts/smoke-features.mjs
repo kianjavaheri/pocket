@@ -85,6 +85,8 @@ up = await upload("Night Drive v5.wav", new Uint8Array(2200).fill(3), { analysis
 assert(up.track.currentVersion.bpm === 72 && up.track.currentVersion.bpmManual, "manual bpm carried to new version");
 r = await api("PATCH", `/api/tracks/${trackId}/versions/${up.track.currentVersion.id}`, { bpm: null });
 assert(r.json.bpm === null && !r.json.bpmManual && !r.json.analyzed, "clearing manual bpm re-arms detection");
+r = await api("PATCH", `/api/tracks/${trackId}/versions/${up.track.currentVersion.id}`, { analysis: { bpm: 200, key: "C major", lufs: -11 } });
+assert(r.json.bpm === 100, "measured as 200 is a 100 song");
 
 // --- general notes: text and bullet points apart, older apps still work
 const gen = async (patch) => { const x = (await api("PATCH", `/api/tracks/${trackId}`, patch)).json; return [x.notesText, x.notesBullets, x.notesStyle, x.notes].join("|"); };
@@ -182,6 +184,29 @@ assert(r.json.producer === null && r.json.artist === "Someone", "producer cleare
 await api("PATCH", `/api/tracks/${other.id}`, { producer: "Jared" });
 r = await api("PATCH", `/api/tracks/${other.id}`, { versionOf: trackId });
 assert(r.json.id === trackId && r.json.producer === "Jared", "a merged song brings its producer along");
+
+// --- changing your name changes it on your songs, and only there
+r = await api("GET", "/api/me");
+const oldName = r.json.displayName;
+const third = (await upload("a third tune.wav", new Uint8Array(5000).fill(11), { peaks: peaksB })).track;
+await api("PATCH", `/api/tracks/${trackId}`, { producer: `Jared, ${oldName.toUpperCase()}` });
+await api("PATCH", `/api/tracks/${third.id}`, { producer: `${oldName} Jr` });
+const binned = (await upload("a fourth tune.wav", new Uint8Array(5000).fill(12), { peaks: peaksB })).track;
+await api("PATCH", `/api/tracks/${binned.id}`, { producer: oldName });
+await api("DELETE", `/api/tracks/${binned.id}`);
+r = await api("PATCH", "/api/me", { displayName: "New, Name" });
+assert(r.status === 200 && r.json.displayName === "New, Name", `renamed ${r.text}`);
+r = await api("GET", "/api/library");
+const by = (id) => r.json.tracks.find((t) => t.id === id)?.producer;
+assert(by(trackId) === "Jared, New Name", `my songs follow my name: ${by(trackId)}`);
+assert(by(third.id) === `${oldName} Jr`, "someone with a longer name keeps theirs");
+r = await api("POST", `/api/trash/${binned.id}/restore`);
+assert(r.json.producer === "New Name", `so do deleted ones: ${r.json.producer}`);
+await api("PATCH", "/api/me", { displayName: "jared" });
+r = await api("GET", "/api/library");
+assert(by(trackId) === "Jared", `nobody listed twice: ${by(trackId)}`);
+await api("DELETE", `/api/tracks/${third.id}`);
+await api("DELETE", `/api/tracks/${binned.id}`);
 
 // --- cleanup
 r = await api("DELETE", `/api/tracks/${trackId}`);

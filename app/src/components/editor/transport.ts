@@ -79,7 +79,8 @@ export function play(from = position()) {
   halt();
   const c = audio();
   void c.resume();
-  if (usePlayer.getState().playing) usePlayer.getState().toggle();
+  const p = usePlayer.getState();
+  if (p.playing && !p.elsewhere) p.toggle();
   const { loop } = useEditor.getState();
   const r = loop ? range() : { start: 0, end };
   // Past the end, or outside of what goes round: from its beginning.

@@ -1,5 +1,6 @@
-// "prod. Kian": a gray pill beside a song. The names are cut short when it's tight; pointing at it says them all.
+// Who produced a song: a gray pill beside it. The names are cut short when it's tight; pointing at it says them all.
 import { producersOf, type Track } from '@shared/types';
+import { UserRound } from 'lucide-react-native';
 import { useState } from 'react';
 import { View } from 'react-native';
 
@@ -29,7 +30,7 @@ export function ProducerPill({ track, max, short, onPick }: { track: Track; max:
     <View
       {...(events as object)}
       style={{ flexShrink: 0, maxWidth: max, height: 20, paddingHorizontal: 9, borderRadius: 10, flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: hover && onPick ? 'rgba(255,255,255,0.17)' : 'rgba(255,255,255,0.08)' }}>
-      {short ? null : <Text style={{ fontFamily: fonts.medium, fontSize: 11, color: colors.textDim }}>prod.</Text>}
+      {short ? null : <UserRound size={11} color={colors.textDim} strokeWidth={2.2} />}
       <Text numberOfLines={1} style={{ flexShrink: 1, fontFamily: fonts.medium, fontSize: 11, color: '#CBC9C2' }}>
         {people.join(', ')}
       </Text>

@@ -34,6 +34,8 @@ export interface Engine {
   stop(): void;
   status(): Promise<{ position: number; playing: boolean }>;
   setNowPlaying(meta: NowPlaying, canNext: boolean, canPrevious: boolean): void;
+  /** It should be making sound but the browser doesn't let it (nobody clicked in the page yet). */
+  silenced?(): boolean;
   /** Local file for a version if one exists (phone), for on-device analysis. */
   localFile(id: string): string | null;
   onEnded(cb: () => void): void;

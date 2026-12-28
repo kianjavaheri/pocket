@@ -5,7 +5,8 @@
 //   Peak:     sample peak in dBFS.
 //   Tempo:    spectral-flux onset envelope, scored over 60–200 BPM by autocorrelation (which
 //             also peaks at half/third tempo) × a Fourier tempogram (which also peaks at double/
-//             triple) — the product only agrees on the real tempo — and a preference near 125.
+//             triple) — the product mostly agrees on the real tempo — and a preference near 125.
+//             Nothing is called 200 or more, unless the half of it isn't a whole number (`settle`).
 //   Key:      per-semitone spectrum (55 Hz–1.76 kHz) folded to chroma, correlated against the
 //             Albrecht–Shanahan major/minor profiles.
 //
@@ -248,11 +249,11 @@ export async function detectTempo(x: Float32Array, rate: number): Promise<number
   for (let i = 0; i < frames; i++) mean += env[i]!;
   mean /= frames;
   // |DFT| of the onset envelope at the beat frequency (rotating phasor instead of cos/sin per sample).
-  const tempogram = (bpm: number) => {
+  const tempogram = (bpm: number, from = 0, to = frames) => {
     const w = (2 * Math.PI * bpm) / 60 / fps;
     const cw = Math.cos(w), sw = Math.sin(w);
     let c = 1, s = 0, re = 0, im = 0;
-    for (let i = 0; i < frames; i++) {
+    for (let i = from; i < to; i++) {
       const v = env[i]! - mean;
       re += v * c;
       im -= v * s;
@@ -260,7 +261,32 @@ export async function detectTempo(x: Float32Array, rate: number): Promise<number
       s = s * cw + c * sw;
       c = nc;
     }
-    return Math.hypot(re, im) / frames;
+    return Math.hypot(re, im) / (to - from);
+  };
+  /** The tempo near `bpm` to a few hundredths, in a part of the song. */
+  const exact = (bpm: number, from: number, to: number) => {
+    let at = bpm, most = 0;
+    for (let i = -40; i <= 40; i++) {
+      const b = bpm + i * 0.02;
+      const m = tempogram(b, from, to) + tempogram(2 * b, from, to) + tempogram(4 * b, from, to);
+      if (m > most) {
+        most = m;
+        at = b;
+      }
+    }
+    return at;
+  };
+  /**
+   * 100 BPM often scores best at 200, so from 200 up it's the half. Songs are made at whole tempos though:
+   * one that holds 105.5 from start to end is really 211.
+   */
+  const settle = (found: number) => {
+    const bpm = found >= 199.5 ? found / 2 : found;
+    if (bpm < 100 || bpm > 110.5 || frames < fps * 30) return bpm;
+    const mid = frames >> 1;
+    const onHalf = (b: number) => Math.abs(b - Math.floor(b) - 0.5) < 0.12;
+    const [a, b] = [exact(bpm, 0, mid), exact(bpm, mid, frames)];
+    return onHalf(a) && onHalf(b) && Math.abs(a - b) < 0.12 ? Math.round(a + b) : bpm;
   };
 
   let best = 0, bestScore = 0;
@@ -276,8 +302,9 @@ export async function detectTempo(x: Float32Array, rate: number): Promise<number
     }
   }
   if (!(bestScore > 0)) return null;
-  return Math.round(best);
+  return Math.round(settle(best));
 }
+
 // ---------------------------------------------------------------- key
 
 export function detectKey(x: Float32Array, rate: number): string | null {

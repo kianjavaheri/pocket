@@ -34,7 +34,10 @@ const popIn = {
 } as const;
 const fadeIn = { animationName: { from: { opacity: 0 }, to: { opacity: 1 } }, animationDuration: '120ms' } as const;
 
-export function DialogHost(_: { scope?: string; inline?: boolean }) {
+/** The one in the root layout is over everything. The iPhone's sheets need their own (`scope`); here that would show it twice. */
+export const DialogHost = ({ scope }: { scope?: string; inline?: boolean }) => (scope ? null : <Dialogs />);
+
+function Dialogs() {
   const dialog = useUi((s) => s.dialog);
   const close = useUi((s) => s.close);
 
@@ -351,7 +354,9 @@ function ConfirmBody({ dialog, onCancel }: { dialog: Extract<Dialog, { kind: 'co
   );
 }
 
-export function Toast(_: { scope?: string }) {
+export const Toast = ({ scope }: { scope?: string }) => (scope ? null : <Toasts />);
+
+function Toasts() {
   const toast = useUi((s) => s.toast);
   if (!toast) return null;
   const { action } = toast;

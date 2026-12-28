@@ -11,6 +11,8 @@ export const NO_BARS: BarInfo = { bpm: null, beats: 4, startMs: null, markers: [
 const round = (n: number, places: number) => Math.round(n * 10 ** places) / 10 ** places;
 /** FL's tempo has three decimals. Rounding further makes the bars drift over a song. */
 export const roundBpm = (n: number) => round(n, 3);
+/** A measured tempo of 200 or more is the double of the real one, unless half of it isn't a whole number (211 is 105.5). */
+export const measuredBpm = (n: number | null | undefined) => (n == null ? null : n >= 200 && n % 2 === 0 ? n / 2 : n);
 
 // ---------------------------------------------------------------- reading the file
 

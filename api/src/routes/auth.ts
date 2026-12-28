@@ -3,6 +3,7 @@ import type { AuthResponse, User } from "../../../shared/types.ts";
 import { type AppEnv, createRouter, fail, newId, now } from "../context.ts";
 import { verifyAppleToken } from "../lib/apple.ts";
 import { hashPassword, randomToken, sha256, verifyPassword } from "../lib/crypto.ts";
+import { followName } from "../lib/producers.ts";
 import { canEmail, sendResetCode, spendResetCode } from "../lib/resetCode.ts";
 import { body, z } from "../lib/validate.ts";
 
@@ -181,9 +182,13 @@ me.get("/", async (c) => {
 
 me.patch("/", async (c) => {
 	const input = await body(c, z.object({ displayName: z.string().trim().min(1).max(60) }));
-	await c.env.DB.prepare("UPDATE users SET display_name = ? WHERE id = ?").bind(input.displayName, c.get("userId")).run();
-	const user = await c.env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(c.get("userId")).first<UserRow>();
-	return c.json(toUser(user!));
+	const { DB } = c.env;
+	const user = await DB.prepare("SELECT * FROM users WHERE id = ?").bind(c.get("userId")).first<UserRow>();
+	if (!user) fail(404, "not_found", "Account not found.");
+	// Songs first: if this stops halfway, saving the name again finishes it.
+	if (user.display_name !== input.displayName) await followName(DB, user.id, user.display_name, input.displayName);
+	await DB.prepare("UPDATE users SET display_name = ? WHERE id = ?").bind(input.displayName, user.id).run();
+	return c.json(toUser({ ...user, display_name: input.displayName }));
 });
 
 const APPLE_FRESH = 10 * 60_000;

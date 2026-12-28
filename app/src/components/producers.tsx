@@ -27,8 +27,8 @@ export function producersIn(tracks: Track[]): { name: string; count: number }[] 
   return [...all.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
 }
 
-/** "prod. Kian, Jared" */
-export const producerText = (t: Pick<Track, 'producer'>) => (t.producer ? `prod. ${producersOf(t).join(', ')}` : '');
+/** "Produced by Kian, Jared" */
+export const producerText = (t: Pick<Track, 'producer'>) => (t.producer ? `Produced by ${producersOf(t).join(', ')}` : '');
 
 const menuOf = (ids: string[]): MenuDialog => ({ kind: 'custom', title: 'Produced by', render: () => <ProducerPicker ids={ids} /> });
 export const producerMenu = menuOf;
@@ -87,7 +87,7 @@ function PersonRow({ label, you, mark, onPress }: { label: string; you?: boolean
 
 /** What the filter is stored as for songs that say nothing. */
 export const NOBODY = '';
-export const producerFilterLabel = (p: string | null) => (p === null ? 'Producer' : p === NOBODY ? 'No producer' : `prod. ${p}`);
+export const producerFilterLabel = (p: string | null) => (p === null ? 'Producer' : p === NOBODY ? 'No producer' : p);
 
 export function openProducerFilter(tracks: Track[], current: string | null, onChange: (name: string | null) => void) {
   const missing = tracks.filter((t) => !t.producer).length;

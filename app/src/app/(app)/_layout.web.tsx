@@ -5,6 +5,7 @@ import { StyleSheet, useWindowDimensions, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 
 import { dragRegion, installScrollbarStyle } from '@/components/desktop/dom';
+import { PhoneBar } from '@/components/desktop/PhoneBar';
 import { PlayerBar } from '@/components/desktop/PlayerBar';
 import { importFiles, searchLibrary, Sidebar } from '@/components/desktop/Sidebar';
 import { SettingsWindow } from '@/components/desktop/SettingsWindow';
@@ -14,8 +15,11 @@ import { installTooltips } from '@/components/desktop/tooltips';
 import { FileQuestions } from '@/components/files/Questions';
 import { closeTab, cycleTab, newEmptyTab, pruneTabs, restoreTabs, SIDEBAR_MIN, syncTabsToPath, tabBack, tabForward, toggleSidebar, useTabs } from '@/components/desktop/tabs';
 import { IconButton, Text, Touchable } from '@/components/primitives';
+import { TrackSheetProvider, useTrackSheet } from '@/components/TrackSheet';
+import { ViewSwitch } from '@/components/ViewSwitch';
 import { restoreAppIcon } from '@/lib/appIcon';
 import { installZoomShortcuts, isDesktop, isMacDesktop } from '@/lib/desktop';
+import { installPhoneStyle, isPhoneBrowser } from '@/lib/device';
 import { pageKeys } from '@/lib/pageKeys';
 import { findTrack, useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
@@ -23,15 +27,26 @@ import { useUi } from '@/stores/ui';
 import { colors } from '@/theme';
 
 installScrollbarStyle();
+installPhoneStyle();
 
 /** Below this width the sidebar and workspace swap places instead of sitting side by side. */
 const SPLIT_MIN = 760;
+
+/** In a phone's browser the player's bar pulls up a sheet, as in the app. */
+export default function AppShell() {
+  if (!isPhoneBrowser) return <DesktopShell />;
+  return (
+    <TrackSheetProvider>
+      <DesktopShell />
+    </TrackSheetProvider>
+  );
+}
 
 /**
  * Desktop/web shell: navigation sidebar (library, views, collections), tabbed workspace (each tab
  * a list or a track), transport across the bottom.
  */
-export default function DesktopShell() {
+function DesktopShell() {
   const { width } = useWindowDimensions();
   const path = usePathname();
   const sidebarOpen = useTabs((s) => s.sidebarOpen);
@@ -40,8 +55,11 @@ export default function DesktopShell() {
   const [resizing, setResizing] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const back = useTabs((s) => s.tabs.find((t) => t.id === s.active)?.back.length ?? 0);
-  const split = width >= SPLIT_MIN;
+  // (A phone on its side is wide enough, but not tall enough.)
+  const split = width >= SPLIT_MIN && !isPhoneBrowser;
+  const sheet = useTrackSheet();
   const atHome = path === '/';
+  const trackId = path.startsWith('/track/') ? path.slice(7) : null;
   const ready = useTabSync(path);
 
   // Widened with the drawer open: it's the regular sidebar now.
@@ -50,7 +68,7 @@ export default function DesktopShell() {
   useShortcuts();
   // The editor has its own play button. (Something started from elsewhere still needs its bar.)
   const playing = usePlayer((s) => s.playing);
-  const bar = path === '/editor' && !playing ? null : <PlayerBar />;
+  const bar = isPhoneBrowser ? <PhoneBar /> : path === '/editor' && !playing ? null : <PlayerBar />;
 
   if (!split) {
     // Narrow window: one page at a time, sidebar slides over it.
@@ -59,14 +77,19 @@ export default function DesktopShell() {
         <View style={styles.body}>
           <View nativeID="main-area" style={styles.main}>
             <View style={[styles.narrowChrome, { paddingLeft: isMacDesktop ? 78 : 8 }]} {...dragRegion}>
-              <IconButton label="Show sidebar" onPress={() => setDrawer(true)}>
-                <PanelLeft size={15} color={colors.textDim} strokeWidth={1.8} />
+              <IconButton label="Show sidebar" size={isPhoneBrowser ? 40 : undefined} onPress={() => setDrawer(true)}>
+                <PanelLeft size={isPhoneBrowser ? 20 : 15} color={colors.textDim} strokeWidth={1.8} />
               </IconButton>
               {!atHome && back ? (
                 <Touchable onPress={tabBack} style={styles.back}>
                   <ChevronLeft size={16} color={colors.textDim} />
                   <Text variant="caption">Back</Text>
                 </Touchable>
+              ) : null}
+              {sheet && trackId ? (
+                <View pointerEvents="box-none" style={styles.switch}>
+                  <ViewSwitch view="details" onChange={() => sheet.open(trackId)} />
+                </View>
               ) : null}
             </View>
             <View style={{ flex: 1 }}>{ready ? <Slot /> : null}</View>
@@ -280,7 +303,8 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg, height: '100%' as unknown as number },
   body: { flex: 1, flexDirection: 'row', minHeight: 0 },
   main: { flex: 1, minWidth: 0, backgroundColor: colors.bg },
-  narrowChrome: { height: isDesktop ? 44 : 40, flexDirection: 'row', alignItems: 'center', gap: 4 },
+  switch: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
+  narrowChrome: { height: isPhoneBrowser ? 48 : isDesktop ? 44 : 40, flexDirection: 'row', alignItems: 'center', gap: 4 },
   back: { flexDirection: 'row', alignItems: 'center', gap: 2, paddingVertical: 4, paddingRight: 8 },
   scrim: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.45)' },
   drawer: { position: 'absolute', top: 0, left: 0, bottom: 0, width: 280, shadowColor: '#000', shadowOpacity: 0.5, shadowRadius: 24 },

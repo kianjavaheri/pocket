@@ -2,11 +2,15 @@ import { createContext, use } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { usePlayer } from '@/stores/player';
+import { useTabBarStyle } from './tabBarStyle';
 
 /** Geometry of the floating iPhone tab bar (GlassTabBar), shared so screens can pad for it. */
 export const TAB_BAR_H = 62;
-/** Now-playing bar: a fat rounded rectangle (not a capsule), like Rerack's. */
-export const NOW_PLAYING_H = 60;
+/** The live bar (LiveBar.tsx), wider than the tab bar. */
+export const NOW_PLAYING_H = 62;
+export const LIVE_SIDE = 8;
+/** The plain tab bar (NavBar.tsx), above the home indicator's space. */
+export const NAV_H = 56;
 /** Matches the system tab bar's side margins and its gap above the bar (measured on device). */
 export const CHROME_SIDE = 18;
 export const CHROME_GAP = 10;
@@ -23,5 +27,7 @@ export function useBottomChrome() {
   const insets = useSafeAreaInsets();
   const inset = use(ChromeInset) ?? insets.bottom;
   const hasPlayer = usePlayer((s) => s.queue.length > 0);
+  const plain = useTabBarStyle((s) => s.style === 'simple');
+  if (plain) return inset + NAV_H + (hasPlayer ? NOW_PLAYING_H : 0) + 20;
   return bottomOffset(inset) + TAB_BAR_H + (hasPlayer ? NOW_PLAYING_H + CHROME_GAP : 0) + 16;
 }

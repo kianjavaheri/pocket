@@ -166,6 +166,22 @@ fn toggle_zoom_animated(window: tauri::WebviewWindow, state: tauri::State<'_, Zo
   }
 }
 
+/// What the computer is called, for the list of devices on the others.
+#[tauri::command]
+fn device_name() -> String {
+  #[cfg(target_os = "macos")]
+  let name = std::process::Command::new("/usr/sbin/scutil")
+    .args(["--get", "ComputerName"])
+    .output()
+    .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    .unwrap_or_default();
+  #[cfg(target_os = "windows")]
+  let name = std::env::var("COMPUTERNAME").unwrap_or_default();
+  #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+  let name = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
+  name.trim().to_owned()
+}
+
 /// App icon choice. The bundle ships the dark tile; "light" swaps in the black-on-white one.
 #[tauri::command]
 fn set_app_icon(window: tauri::WebviewWindow, variant: String) {
@@ -443,6 +459,7 @@ pub fn run() {
     .invoke_handler(tauri::generate_handler![
       toggle_zoom_animated,
       set_app_icon,
+      device_name,
       background::background_settings,
       background::set_open_at_login,
       background::set_keep_running,

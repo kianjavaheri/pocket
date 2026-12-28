@@ -1,7 +1,7 @@
 import type { Context } from "hono";
 import { AUDIO_EXTENSIONS, autoStatus, stripAudioExt, titleFromFilename, titleKey } from "../../../shared/types.ts";
 import type { BarInfo, CompleteUploadResponse, CreateUploadResponse, SplitVersionResponse, UploadCheckResponse } from "../../../shared/types.ts";
-import { carryBars, MAX_MARKER_NAME, MAX_MARKERS, roundBpm, sameLength, tidyMarkers } from "../../../shared/bars.ts";
+import { carryBars, MAX_MARKER_NAME, MAX_MARKERS, measuredBpm, roundBpm, sameLength, tidyMarkers } from "../../../shared/bars.ts";
 import { type AppEnv, createRouter, fail, newId, now, originOf } from "../context.ts";
 import { randomToken } from "../lib/crypto.ts";
 import { type TrackRow, type VersionRow, deleteObjects, loadLibrary, loadTracks, notesOfRow, toVersion } from "../lib/library.ts";
@@ -109,7 +109,7 @@ function analysisUpdate(DB: D1Database, versionId: string, a: NonNullable<Analys
 		   musical_key = CASE WHEN key_manual = 1 THEN musical_key ELSE ? END,
 		   lufs = ?, peak_db = ?, sample_rate = COALESCE(?, sample_rate), channels = COALESCE(?, channels), analyzed_at = ?
 		 WHERE id = ?`,
-	).bind(a.bpm ?? null, a.key ?? null, a.lufs ?? null, a.peakDb ?? null, a.sampleRate ?? null, a.channels ?? null, now(), versionId);
+	).bind(measuredBpm(a.bpm), a.key ?? null, a.lufs ?? null, a.peakDb ?? null, a.sampleRate ?? null, a.channels ?? null, now(), versionId);
 }
 
 /** Save where the bars are, and the tempo that comes with them. */

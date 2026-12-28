@@ -1,7 +1,7 @@
 import { Image } from 'expo-image';
 import { View } from 'react-native';
 
-import { colors, fonts, monogram } from '@/theme';
+import { colors, coverBg, fonts, monogram } from '@/theme';
 import { Text } from './primitives';
 
 /** Custom artwork if set, otherwise a monogram: first letter on a tinted tile. */
@@ -17,7 +17,7 @@ export function Cover({ title, url, size = 66, radius }: { title: string; url?: 
         width: size,
         height: size,
         borderRadius: r,
-        backgroundColor: `${tint}24`,
+        backgroundColor: coverBg(tint),
         alignItems: 'center',
         justifyContent: 'center',
         borderWidth: 1,

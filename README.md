@@ -8,12 +8,25 @@ upload exports from anywhere, stream or keep them offline on every device, with 
 tags, timestamped notes and share links.
 
 **UI by platform.** iPhone: floating Liquid Glass tab bar (Library, Profile, detached “+” import)
-built on expo-router's headless tabs + expo-glass-effect, now-playing capsule above it; track view
-opens as a sheet. Desktop/web: collapsible sidebar track list, tabbed workspace (one track per
+built on expo-router's headless tabs + expo-glass-effect, the live bar above it; a song
+opens as a sheet with two views: **Listen** (cover and controls on black, what the live bar opens) and **Review**
+(called `details` in the code; the track page: versions, notes, stems). Phone browsers get the same two, with a small sidebar and a live bar of their own
+(`isPhoneBrowser` in `lib/device.web.ts`). Desktop/web: collapsible sidebar track list, tabbed workspace (one track per
 tab), transport + volume bar along the bottom, context menus on right-click.
 Shortcuts: Space play/pause, ⌘F search, ⌘O import, ⌘T new tab, ⌘⇧[ / ⌘⇧] or ⌃Tab switch tabs,
 ⌘\ toggle sidebar, ⌘, settings, ⌘+ / ⌘− / ⌘0 zoom (desktop app), ⌘←/→ previous/next.
-Click a track to open it in the current tab, ⌘-click or middle-click for a new tab.
+Double-click a track to play it, ⌘-click or middle-click for a new tab. Column headers sort up, then down, then not at all.
+
+**Listen and Review.** In the app both live in one sheet (`SongPages.tsx`) under a bar that never moves. Switching is one movement
+from 0 to 1: the cover travels between its two places (`SongFlight.tsx`) while the rest fades over. In a phone's browser Review
+is a page of its own.
+
+**Live bar, devices, navigation.** The phone's live bar (`LiveBar.tsx`) is a flat black card, the same in the app and in
+phone browsers. Its devices button (`Devices.tsx`, `stores/connect.ts`) lists the account's other open Pockets and moves the
+music between them. Devices never talk directly: `LiveHub` (`api/src/live.ts`) passes messages along within one account, in the
+shapes in `shared/devices.ts`. While another device plays, `stores/player.ts` holds a copy of its state and forwards the
+controls. Songs kept on one device can't be moved. On the iPhone the same list opens the system's Bluetooth and AirPlay menu.
+Settings > Look and feel > "New navigation bar" swaps the glass tab bar for a plain one (`NavBar.tsx`, iPhone app only).
 
 Routes live in `app/src/app/(app)/`: `_layout.tsx` (iPhone stack) vs `_layout.web.tsx`
 (desktop shell); `(tabs)/_layout.tsx` (glass tab bar) vs `(tabs)/_layout.web.tsx` (plain slot).
@@ -60,8 +73,14 @@ shared/   Dependency-free TS shared by api/ and app/: wire types, design tokens,
   in the browser's IndexedDB `pocket-editor`, with a copy of every file in them; nothing is uploaded). `shared/mp4.ts` finds
   the sound in MP4/MOV without reading the picture; other formats are decoded first (`app/src/lib/wavFiles.web.ts`).
   `wavFiles.ts` and `AudioConverter.swift` do that on the iPhone, for the editor it doesn't have yet.
+  Phone browsers get a page saying it's on the computer (`editor/OnComputer.tsx`).
+- **Tempo**: measured on the device that uploads (`audioFeatures.ts`, `AudioAnalyzer.swift`). 200 and up is halved, except
+  a song that sits steadily on 100.5, 101.5 … 110.5, which is doubled to a whole number (105.5 is 211). `measuredBpm` in
+  `shared/bars.ts` does the halving for older app builds. A typed tempo or one from the file is never touched.
 - **Producers**: `tracks.producer`, apart from the artist; several names separated by commas (`producersOf` in
   `shared/types.ts`). Shown as a pill in the song list, picked from a song's menu, filtered with the Producer button.
+  On phones it's only shown in the song itself. Changing your display name changes it on your songs (`api/src/lib/producers.ts`;
+  `stores/ownName.ts` for songs kept on one device; migration 0015 did it for names changed before that).
 - **Song notes**: text and bullet points are two separate things (`notesText`, `notesBullets`); `notesStyle` is which
   one shows. The old `notes` field is still sent and accepted for app builds from before the split.
 - **Share links**: `/s/<token>` is a standalone player page; links can be revoked.
@@ -75,6 +94,7 @@ cf d1 migrations apply 71fe079c-8020-4bf8-b58d-569288f3c0f5 --local
 cf dev --port 8788
 node scripts/smoke.mjs                 # 48 end-to-end checks
 node scripts/smoke-trash.mjs http://localhost:8788          # Recently deleted (local server only)
+node scripts/smoke-devices.mjs http://localhost:8788        # devices list and moving music (local server only)
 node scripts/smoke-bars.mjs http://localhost:8788           # bars and sections
 node scripts/smoke-passwords.mjs http://localhost:8788       # changing and resetting a password (local server only)
 node ../app/test/editing.mjs          # trim, chop, sound from videos (needs ffmpeg)
@@ -82,6 +102,8 @@ sh ../app/modules/pocket-analysis/test/run.sh     # the iPhone's converter, run 
 node ../app/test/outbox.mjs           # offline edits
 node ../app/test/local-trash.mjs      # Recently deleted, device-only songs
 node ../app/test/phone-start.mjs      # every iPhone screen loads (no browser-only code on start)
+node ../app/test/connect.mjs          # playing on another device, and controlling it from here
+node ../app/test/own-name.mjs         # songs on this device follow a changed name
 node ../app/test/web-audio.mjs        # desktop playback after sitting idle or asleep
 node ../app/test/export-folder.mjs    # the desktop export folder: uploads, moves, copies, deletes, collections
 (cd ../desktop/src-tauri && cargo test --lib)   # moving and deleting files on disk
@@ -150,6 +172,7 @@ file). Which song a file belongs to is kept per computer and account:
   Pocket asks in a corner whether it's a version; the answer is remembered for that file.
 - Moved, renamed or copied files keep their song, wherever that was done.
 - Files deleted outside Pocket: it asks whether to keep their songs.
+- Filters by file type, and by songs in or not in Pocket (folders holding a match unfold meanwhile). Double-click plays a song.
 - Right-click a folder → **Turn into a collection**, which can keep adding the folder's new songs.
 
 The rules are in `app/src/lib/exportFiles.ts`, the watching in `exportWatcher.web.ts`, the page in `app/src/components/files/`.
