@@ -2,8 +2,8 @@
 // do. Only the bar until there's something typed. (⌘F searches the list that's on screen.)
 import { type Collection, producersOf, type Track, TRACK_STATUSES, versionFile } from '@shared/types';
 import { AudioLines, Folder, FolderPlus, History, Layers, Library, ListTodo, PanelLeft, PanelTop, Pause, Play, Plus, Settings, Shuffle, SkipBack, SkipForward, Tag as TagIcon, Trash2 } from 'lucide-react-native';
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
-import { ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ScrollView, StyleSheet, Text as Plain, TextInput, View } from 'react-native';
 
 import { isDesktop, modKey, shiftKeys } from '@/lib/desktop';
 import { isPhoneBrowser } from '@/lib/device';
@@ -247,20 +247,7 @@ function Bar({ tab, groupId }: { tab: boolean; groupId?: string }) {
       {/* A click beside it puts it away, and does nothing else. */}
       <View {...dom({ onPointerDown: (e: PointerEvent) => { e.preventDefault(); closePalette(); } })} style={StyleSheet.absoluteFill} />
       <View {...dom({ role: 'dialog', 'aria-label': tab ? 'New tab' : 'Search', dataSet: { palette: '' } })} style={styles.panel}>
-        <TextInput
-          autoFocus
-          value={text}
-          onChangeText={type}
-          placeholder={tab ? 'Open a song in a new tab' : 'Search or do anything'}
-          placeholderTextColor={DIM_AMBER}
-          onKeyPress={onKey as never}
-          blurOnSubmit={false}
-          autoCorrect={false}
-          autoCapitalize="none"
-          spellCheck={false}
-          {...({ role: 'combobox', 'aria-label': 'Search', 'aria-expanded': found.length > 0, 'aria-controls': 'palette-list', 'aria-activedescendant': found.length ? `palette-${at}` : undefined } as object)}
-          style={[styles.input, { outlineStyle: 'none', caretColor: colors.on } as object]}
-        />
+        <SearchField value={text} onChange={type} onKey={onKey} placeholder={tab ? 'Open a song in a new tab' : 'Search or do anything'} count={found.length} at={at} />
         {found.length ? (
           <ScrollView ref={scroller} nativeID="palette-list" {...({ role: 'listbox' } as object)} keyboardShouldPersistTaps="always" style={styles.list} contentContainerStyle={{ paddingBottom: 9 }}>
             {found.map((item, i) => (
@@ -279,6 +266,58 @@ function Bar({ tab, groupId }: { tab: boolean; groupId?: string }) {
           <Text style={styles.nothing}>Nothing called “{text.trim()}”</Text>
         ) : null}
       </View>
+    </View>
+  );
+}
+
+/** The browser's own cursor can't shine, so this draws one where that one would be. */
+function SearchField({ value, onChange, onKey, placeholder, count, at }: { value: string; onChange: (v: string) => void; onKey: (e: KeyboardEvent & { nativeEvent: KeyboardEvent }) => void; placeholder: string; count: number; at: number }) {
+  const input = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const before = useRef<React.ComponentRef<typeof Plain>>(null);
+  const cursor = useRef<React.ComponentRef<typeof View>>(null);
+  const place = useCallback(() => {
+    const field = input.current as unknown as HTMLInputElement | null;
+    const ruler = before.current as unknown as HTMLElement | null;
+    const line = cursor.current as unknown as HTMLElement | null;
+    if (!field || !ruler || !line) return;
+    const { selectionStart: from, selectionEnd: to } = field;
+    ruler.textContent = field.value.slice(0, to ?? field.value.length);
+    line.style.transform = `translateX(${ruler.getBoundingClientRect().width - field.scrollLeft}px)`;
+    line.style.visibility = from === to && document.activeElement === field ? 'visible' : 'hidden';
+    // It stays lit while it moves, and blinks once it's still.
+    for (const a of line.getAnimations()) a.currentTime = 0;
+  }, []);
+  useLayoutEffect(place, [place, value]);
+  useEffect(() => {
+    const field = input.current as unknown as HTMLInputElement;
+    // The letters may only just have loaded, and then they're another width.
+    void document.fonts?.ready.then(place);
+    document.addEventListener('selectionchange', place);
+    for (const e of ['scroll', 'focus', 'blur']) field.addEventListener(e, place);
+    return () => {
+      document.removeEventListener('selectionchange', place);
+      for (const e of ['scroll', 'focus', 'blur']) field.removeEventListener(e, place);
+    };
+  }, [place]);
+  return (
+    <View>
+      <TextInput
+        ref={input}
+        autoFocus
+        value={value}
+        onChangeText={onChange}
+        placeholder={placeholder}
+        placeholderTextColor="rgba(255,255,255,0.62)"
+        onKeyPress={onKey as never}
+        blurOnSubmit={false}
+        autoCorrect={false}
+        autoCapitalize="none"
+        spellCheck={false}
+        {...({ role: 'combobox', 'aria-label': 'Search', 'aria-expanded': count > 0, 'aria-controls': 'palette-list', 'aria-activedescendant': count ? `palette-${at}` : undefined } as object)}
+        style={[styles.letters, styles.input]}
+      />
+      <Plain ref={before} aria-hidden style={[styles.letters, styles.before]} />
+      <View ref={cursor} aria-hidden style={styles.cursor} />
     </View>
   );
 }
@@ -330,26 +369,45 @@ function Row({ item, n, on, onPoint, onOpen, onPlay }: { item: Item; n: number; 
   );
 }
 
-// Almost black glass with amber in it, so it's Pocket's own and not a copy of the Mac's.
-const SHEER = 'blur(40px) saturate(1.5)';
-const DIM_AMBER = `${colors.on}80`;
+// Black glass: what's behind it shines through softly, and light catches its edge. What you type is amber.
+const SHEER = 'blur(26px) saturate(1.35) brightness(1.15)';
+const BAR = 72;
+const SIDE = 32;
+const CURSOR = 30;
 const styles = StyleSheet.create({
   layer: { position: 'fixed' as 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 950, alignItems: 'center', paddingHorizontal: 20, paddingTop: '17vh' as unknown as number },
   panel: {
     width: '100%',
     maxWidth: 640,
-    borderRadius: 29,
+    borderRadius: BAR / 2,
     overflow: 'hidden',
-    backgroundColor: 'rgba(7,7,8,0.8)',
+    backgroundImage: 'linear-gradient(180deg, rgba(3,3,4,0.84), rgba(20,20,22,0.76) 72px)',
     backdropFilter: SHEER,
     WebkitBackdropFilter: SHEER,
-    boxShadow: '0 0 0 0.5px rgba(0,0,0,0.6), inset 0 0 0 1px rgba(255,255,255,0.09), 0 28px 80px rgba(0,0,0,0.6)',
+    boxShadow: '0 0 0 0.5px rgba(0,0,0,0.7), inset 0 0 0 0.5px rgba(255,255,255,0.12), inset 0 1px 0.5px rgba(255,255,255,0.13), inset 0 -1px 0.5px rgba(255,255,255,0.2), 0 28px 80px rgba(0,0,0,0.6)',
     animationKeyframes: { from: { opacity: 0 } },
     animationDuration: '90ms',
   } as object,
-  input: { height: 58, paddingHorizontal: 24, fontFamily: fonts.regular, fontSize: 22, letterSpacing: -0.3, color: colors.on, backgroundColor: 'transparent', borderWidth: 0 },
+  letters: { fontFamily: fonts.regular, fontSize: 25, letterSpacing: -0.4, color: colors.on },
+  input: { height: BAR, paddingHorizontal: SIDE, backgroundColor: 'transparent', borderWidth: 0, outlineStyle: 'none', caretColor: 'transparent' } as object,
+  /** What's before the cursor, unseen: its width is where the cursor goes. */
+  before: { position: 'absolute', top: 0, left: 0, whiteSpace: 'pre', visibility: 'hidden', pointerEvents: 'none' } as object,
+  cursor: {
+    position: 'absolute',
+    left: SIDE - 1,
+    top: (BAR - CURSOR) / 2,
+    width: 2,
+    height: CURSOR,
+    borderRadius: 1,
+    pointerEvents: 'none',
+    backgroundColor: '#FFE0A3',
+    boxShadow: `0 0 4px ${colors.on}D9, 0 0 13px ${colors.on}80`,
+    animationKeyframes: { '0%, 50%': { opacity: 1 }, '62%, 88%': { opacity: 0 }, '100%': { opacity: 1 } },
+    animationDuration: '1150ms',
+    animationIterationCount: 'infinite',
+  } as object,
   list: { maxHeight: ROW * FIT + 9, paddingHorizontal: 9 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 12, height: ROW, paddingHorizontal: 13, borderRadius: 14, cursor: 'default' as 'auto' },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12, height: ROW, paddingHorizontal: 15, borderRadius: 20, cursor: 'default' as 'auto' },
   on: { backgroundColor: 'rgba(255,255,255,0.11)' },
   art: { width: ART, height: ART, alignItems: 'center', justifyContent: 'center' },
   names: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'baseline', gap: 9 },
@@ -357,5 +415,5 @@ const styles = StyleSheet.create({
   about: { flexShrink: 3, fontFamily: fonts.regular, fontSize: 13, color: 'rgba(255,255,255,0.45)' },
   kind: { fontSize: 12, color: 'rgba(255,255,255,0.42)' },
   play: { width: 26, height: 26, borderRadius: 13, alignItems: 'center', justifyContent: 'center', paddingLeft: 1, backgroundColor: 'rgba(255,255,255,0.14)' },
-  nothing: { paddingHorizontal: 24, paddingBottom: 20, fontSize: 13.5, color: 'rgba(255,255,255,0.5)' },
+  nothing: { paddingHorizontal: SIDE, paddingBottom: 24, fontSize: 13.5, color: 'rgba(255,255,255,0.5)' },
 });

@@ -1550,6 +1550,7 @@ function DesktopTitle({ track, wide }: { track: Track; wide: boolean }) {
   );
 }
 
+/** As wide as what's in it: an unseen copy of the text gives the box its size, and the field fills that. */
 function DesktopTitleEditor({ initial, size, onDone }: { initial: string; size: number; onDone: (next: string | null) => void }) {
   const [text, setText] = useState(initial);
   const done = useRef(false);
@@ -1558,35 +1559,27 @@ function DesktopTitleEditor({ initial, size, onDone }: { initial: string; size: 
     done.current = true;
     onDone(save ? text : null);
   };
+  const font = { fontFamily: fonts.bold, fontSize: size, letterSpacing: -1, color: colors.text, paddingHorizontal: 6 };
   return (
-    <TextInput
-      autoFocus
-      selectTextOnFocus
-      value={text}
-      onChangeText={setText}
-      onBlur={() => finish(true)}
-      onSubmitEditing={() => finish(true)}
-      onKeyPress={(e) => {
-        if ((e.nativeEvent as unknown as KeyboardEvent).key === 'Escape') finish(false);
-      }}
-      maxLength={200}
-      style={[
-        {
-          fontFamily: fonts.bold,
-          fontSize: size,
-          letterSpacing: -1,
-          color: colors.text,
-          paddingVertical: 0,
-          paddingHorizontal: 6,
-          marginHorizontal: -6,
-          borderRadius: 6,
-          backgroundColor: colors.surface,
-          borderWidth: StyleSheet.hairlineWidth,
-          borderColor: '#3A3A40',
-        },
-        { outlineStyle: 'none' } as object,
-      ]}
-    />
+    <View style={styles.titleEditor}>
+      <Text aria-hidden style={[font, { paddingRight: 9, visibility: 'hidden', whiteSpace: 'pre' } as object]}>
+        {text || ' '}
+      </Text>
+      <TextInput
+        autoFocus
+        selectTextOnFocus
+        accessibilityLabel="Song name"
+        value={text}
+        onChangeText={setText}
+        onBlur={() => finish(true)}
+        onSubmitEditing={() => finish(true)}
+        onKeyPress={(e) => {
+          if ((e.nativeEvent as unknown as KeyboardEvent).key === 'Escape') finish(false);
+        }}
+        maxLength={200}
+        style={[font, styles.titleField]}
+      />
+    </View>
   );
 }
 
@@ -1688,6 +1681,9 @@ function Section({ title, extra, action, children }: { title: string; extra?: Re
 }
 
 const styles = StyleSheet.create({
+  // In the same place as the title it's for.
+  titleEditor: { alignSelf: 'flex-start', minWidth: 48, maxWidth: '100%', marginHorizontal: -6, borderRadius: 6, overflow: 'hidden', backgroundColor: colors.surface, boxShadow: 'inset 0 0 0 0.5px #3A3A40' },
+  titleField: { position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', paddingVertical: 0, borderWidth: 0, backgroundColor: 'transparent', outlineStyle: 'none' } as object,
   coverBusy: { ...StyleSheet.absoluteFill, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.5)' },
   coverPencil: { position: 'absolute', top: 10, right: 10, width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.55)' },
   screen: { flex: 1, backgroundColor: colors.bg },

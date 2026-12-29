@@ -31,7 +31,7 @@ import { type SheetAction, ui, useUi } from '@/stores/ui';
 import { colors, fonts, formatDuration, playingBg } from '@/theme';
 import { dom } from './dom';
 import { scrollAt, usePlace } from './place';
-import { type Pointed, pointAt, pointAway, pointedRow, ROW_KEYS, rowKey } from './pointed';
+import { arrowed, type Pointed, pointAt, pointAway, pointedRow, ROW_KEYS, rowKey } from './pointed';
 import { openTrackInNewTab, useTabs } from './tabs';
 import { usePalette } from './paletteStore';
 import { startTrackDrag, useTrackDrag, wasTrackDrag } from './trackDrag';
@@ -252,6 +252,23 @@ function Table({ place, title, icon, subtitle, tracks, manual, onOrder, rowActio
   const allPicked = !!visible.length && pickedIds.length === visible.length;
   const pickAll = () => setPicked(allPicked ? [] : visible.map((t) => t.id));
 
+  /** The arrow keys go to the song above or below the picked one. Without one: to the first or last you can see. */
+  const step = (by: 1 | -1) => {
+    const el = listRef.current?.getScrollableNode() as HTMLElement | undefined;
+    if (!el || !visible.length) return;
+    const at = visible.findIndex((t) => t.id === selected);
+    const inView = by > 0 ? Math.ceil(el.scrollTop / ROW_H) : Math.floor((el.scrollTop + el.clientHeight) / ROW_H) - 1;
+    const to = Math.max(0, Math.min(visible.length - 1, at < 0 ? inView : at + by));
+    setSelected(visible[to]!.id);
+    arrowed();
+    // A button clicked before still has the focus, and would take Enter for itself.
+    (document.activeElement as HTMLElement | null)?.blur();
+    // Just far enough to see all of it.
+    const top = to * ROW_H;
+    if (top < el.scrollTop) el.scrollTop = top;
+    else if (top + ROW_H > el.scrollTop + el.clientHeight) el.scrollTop = top + ROW_H - el.clientHeight;
+  };
+
   // Enter (also with ⌘ or ⇧) is for the song you point at, else the picked one. In select mode: ⌘A ticks everything, Escape leaves.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -274,6 +291,11 @@ function Table({ place, title, icon, subtitle, tracks, manual, onOrder, rowActio
         e.preventDefault();
         e.stopPropagation(); // nor the button that was clicked last
         if (!e.repeat) rowKey(e, row);
+      } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !isPhoneBrowser && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        // Something with arrow keys of its own.
+        if (el?.closest('[role=slider],[role=listbox],[role=menu],select')) return;
+        e.preventDefault();
+        step(e.key === 'ArrowDown' ? 1 : -1);
       } else if (e.key === 'Escape') setSelected(null);
     };
     window.addEventListener('keydown', onKey, true);
@@ -471,7 +493,6 @@ function Table({ place, title, icon, subtitle, tracks, manual, onOrder, rowActio
             selecting={selecting}
             onSelect={selecting ? toggle : setSelected}
             onRange={selecting ? undefined : pickRange}
-            onProducer={selecting ? undefined : setProducer}
             onTag={selecting || isPhoneBrowser ? undefined : pickTag}
             onBulkMenu={selecting && pickedIds.length > 1 && pickedIds.includes(item.id) ? bulkMenu : undefined}
           />
@@ -532,7 +553,6 @@ const Row = memo(function Row({
   selecting,
   onSelect,
   onRange,
-  onProducer,
   onTag,
   onBulkMenu,
 }: {
@@ -553,8 +573,6 @@ const Row = memo(function Row({
   selecting: boolean;
   onSelect: (id: string, range: boolean) => void;
   onRange?: (id: string) => void;
-  /** Clicking who produced it shows only theirs. */
-  onProducer?: (name: string) => void;
   /** Clicking one of its tags shows only songs with that. */
   onTag?: (id: string) => void;
   /** Set when this row is one of several picked songs: right-click acts on all of them. */
@@ -674,11 +692,11 @@ const Row = memo(function Row({
             </Text>
           ) : null}
         </View>
-        {prodMax ? <ProducerPill track={track} max={prodMax} short={tight} onPick={onProducer} /> : askHere ? <AddProducer track={track} off={selecting} /> : null}
+        {prodMax ? <ProducerPill track={track} max={prodMax} short={tight} edit={!selecting} /> : askHere ? <AddProducer track={track} off={selecting} /> : null}
       </View>
       {cols.producer ? (
         <View style={{ width: cols.producer, paddingRight: 14, alignItems: 'flex-start' }}>
-          {people.length ? <ProducerPill track={track} max={cols.producer - 14} short onPick={onProducer} /> : (
+          {people.length ? <ProducerPill track={track} max={cols.producer - 14} short edit={!selecting} /> : (
             // In the middle under the column's title, which this is as wide as.
             <View style={{ alignItems: 'center', paddingHorizontal: PILL_PAD }}>
               <Text aria-hidden style={[styles.colText, { height: 0, overflow: 'hidden' }]}>

@@ -16,7 +16,8 @@ Shortcuts: Space play/pause, ⌘K find or do anything, ⌘F search the list, ⌘
 ⌘1–8 that tab, ⌘9 the last one, ⌘⇧[ / ⌘⇧] or ⌃Tab switch tabs,
 ⌘\ toggle sidebar, ⌘, settings, ⌘+ / ⌘− / ⌘0 zoom (desktop app), ⌘←/→ previous/next.
 Double-click a track to play it, ⌘-click or middle-click for a new tab behind this one. For the song under the pointer (else the picked
-one): Enter opens it, ⌘Enter opens it in a tab behind this one, ⇧Enter plays it (`desktop/pointed.ts`); its right-click menu shows them. Column headers sort up, then down, then not at all.
+one): Enter opens it, ⌘Enter opens it in a tab behind this one, ⇧Enter plays it (`desktop/pointed.ts`); its right-click menu shows them. ↑ and ↓ pick the song above or below, and
+Enter is then for that one until the mouse moves. Column headers sort up, then down, then not at all.
 
 **Listen and Review.** In the app both live in one sheet (`SongPages.tsx`) under a bar that never moves. Switching is one movement
 from 0 to 1: the cover travels between its two places (`SongFlight.tsx`) while the rest fades over. In a phone's browser Review
@@ -140,7 +141,7 @@ shared/   Dependency-free TS shared by api/ and app/: wire types, design tokens,
 - **Bar lines** on the waveform can be switched off (next to the loop button, kept per device in `pocket.showBars`): then times
   show instead of bars and loops don't snap. `app/src/lib/waveSlots.ts` places the waveform so that one starts on every bar line.
 - **Producers**: `tracks.producer`, apart from the artist; several names separated by commas (`producersOf` in
-  `shared/types.ts`). Shown as a pill in the song list, picked from a song's menu, filtered with the Producer button.
+  `shared/types.ts`). Shown as a pill in the song list (clicking it changes who), filtered with the Producer button.
   On phones it's only shown in the song itself. Changing your display name changes it on your songs (`api/src/lib/producers.ts`;
   `stores/ownName.ts` for songs kept on one device; migration 0015 did it for names changed before that).
 - **Song notes**: text and bullet points are two separate things (`notesText`, `notesBullets`); `notesStyle` is which
