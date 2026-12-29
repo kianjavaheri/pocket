@@ -13,6 +13,7 @@ import { ui, useUi } from '@/stores/ui';
 import { setOnMoved, useUploads } from '@/stores/uploads';
 import { colors } from '@/theme';
 import { replaceTrackInTabs } from './desktop/tabs';
+import { madeForOpen } from './songStems';
 import { closeTrackSheetIfOpen, openTrackSheet } from './TrackSheet';
 
 const web = Platform.OS === 'web';
@@ -23,7 +24,7 @@ export const DeviceIcon = web ? Laptop : Smartphone;
 export function addSongs(sources: UploadSource[], onAdded?: () => void) {
   if (!sources.length) return;
   const add = (local: boolean) => {
-    useUploads.getState().enqueue(sources, { local });
+    useUploads.getState().enqueue(sources, { local, madeFor: madeForOpen() });
     onAdded?.();
   };
   const { to } = useUploadTo.getState();

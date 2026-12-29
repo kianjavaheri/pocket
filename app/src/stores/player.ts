@@ -49,8 +49,11 @@ interface PlayerState {
   /** Another device is playing: all of this is what it says, and the buttons work over there (connect.ts). */
   elsewhere: boolean;
 
-  /** No `startIndex`: from the top, or a random song when shuffle is on. */
-  playTracks(trackIds: string[], startIndex?: number, from?: string | null): Promise<void>;
+  /**
+   * No `startIndex`: from the top, or a random song when shuffle is on. `versions`: which one of a song to play, by the
+   * song's id, when it isn't the current one.
+   */
+  playTracks(trackIds: string[], startIndex?: number, from?: string | null, versions?: Record<string, TrackVersion>): Promise<void>;
   toggleShuffle(): void;
   /** Another random order for what's still to come. */
   reshuffle(): void;
@@ -339,14 +342,15 @@ export const usePlayer = create<PlayerState>((set, get) => {
     before: null,
     elsewhere: false,
 
-    async playTracks(trackIds, startIndex, from = null) {
+    async playTracks(trackIds, startIndex, from = null, versions = {}) {
       const items: QueueItem[] = [];
       let start = 0;
       trackIds.forEach((id, i) => {
         const t = trackById(id);
         if (!t?.currentVersion) return;
         if (i === startIndex) start = items.length;
-        items.push({ trackId: id, version: t.currentVersion });
+        const version = versions[id] ?? t.currentVersion;
+        items.push({ trackId: id, version, ...(version.id === t.currentVersion.id ? {} : { pinned: true }) });
       });
       if (!items.length) return;
       set({ from });

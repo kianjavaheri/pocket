@@ -1,7 +1,7 @@
 // One search bar over everything (⌘K, or the magnifier in the sidebar): type to find a song, a page or something to
 // do. Only the bar until there's something typed. (⌘F searches the list that's on screen.)
 import { type Collection, producersOf, type Track, TRACK_STATUSES, versionFile } from '@shared/types';
-import { AudioLines, Folder, FolderPlus, History, Layers, Library, ListTodo, PanelLeft, PanelTop, Pause, Play, Plus, Settings, Shuffle, SkipBack, SkipForward, Tag as TagIcon, Trash2 } from 'lucide-react-native';
+import { AudioLines, Folder, FolderPlus, History, Layers, Library, ListTodo, PanelLeft, PanelTop, Pause, Play, Plus, Settings, Shuffle, SkipBack, SkipForward, Tag as TagIcon, Trash2, UserRound } from 'lucide-react-native';
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Text as Plain, TextInput, View } from 'react-native';
 
@@ -16,13 +16,14 @@ import { CollectionCover, createCollection, playCollection } from '../collection
 import { Cover } from '../Cover';
 import { ListenIcon } from '../ListenIcon';
 import { Text } from '../primitives';
+import { partsOf, peopleIn, personPath, songsWith } from '../producers';
 import { queueKeys, toggleQueue } from '../queue';
 import { QueueIcon } from '../QueueIcon';
 import { StatusIcon } from '../StatusIcon';
 import { createTag } from '../TagManager';
 import { dom, noSelect } from './dom';
 import { closePalette, usePalette } from './paletteStore';
-import { goTo, importFiles, playAllSongs, playRecent, playStatus, playTag } from './Sidebar';
+import { goTo, importFiles, playAllSongs, playPerson, playRecent, playStatus, playTag } from './Sidebar';
 import { tabBarKeys } from './TabBar';
 import { openListening, openTrackInNewTab, toggleSidebar, toggleTabBar, trackIdOf, useTabs } from './tabs';
 
@@ -35,8 +36,8 @@ const ART = 30;
 interface Item {
   key: string;
   title: string;
-  /** Beside the title. */
-  about?: string;
+  /** Beside the title. (A function: only worked out for what's found.) */
+  about?: string | (() => string);
   /** At the right: what it is, or its keys. */
   kind: string;
   /** Also found by these. */
@@ -176,6 +177,7 @@ function Bar({ tab, groupId }: { tab: boolean; groupId?: string }) {
       ...(tab ? [] : places),
       ...(tab ? [] : TRACK_STATUSES).map((s): Item => ({ key: s.id, title: s.label, kind: 'Status', weight: 5, icon: () => <StatusIcon status={s.id} size={18} />, path: `/status/${s.id}`, play: () => playStatus(s.id) })),
       ...(tab ? [] : tags).map((t): Item => ({ key: t.id, title: t.name, kind: 'Tag', weight: 5, icon: () => <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: t.color }} />, path: `/tag/${t.id}`, play: () => playTag(t.id) })),
+      ...(tab ? [] : peopleIn([...tracks, ...stems])).map((p): Item => ({ key: `person:${p.name}`, title: p.name, about: () => partsOf(p.name, songsWith(p.name, { tracks, stems })), kind: 'Person', weight: 9, icon: icon(UserRound), path: personPath(p.name), play: () => playPerson(p.name) })),
       ...(tab ? [] : deeds()),
     ];
     return items.map((item) => ({ item, title: plain(item.title), words: plain(item.words ?? ''), of: plain(item.of ?? '') }));
@@ -345,7 +347,7 @@ function Row({ item, n, on, onPoint, onOpen, onPlay }: { item: Item; n: number; 
         </Text>
         {item.about ? (
           <Text numberOfLines={1} style={styles.about}>
-            {item.about}
+            {typeof item.about === 'function' ? item.about() : item.about}
           </Text>
         ) : null}
       </View>

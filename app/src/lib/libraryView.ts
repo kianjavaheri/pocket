@@ -1,4 +1,4 @@
-import { hasProducer, KEY_ROOTS, parseKey, type Track, TRACK_STATUSES, type TrackStatus } from '@shared/types';
+import { hasPerson, KEY_ROOTS, parseKey, type Track, TRACK_STATUSES, type TrackStatus } from '@shared/types';
 import { useMemo } from 'react';
 import { create } from 'zustand';
 
@@ -120,8 +120,8 @@ export interface ListOptions {
   bpm?: BpmRange | null;
   musicalKey?: KeyFilter | null;
   status?: TrackStatus | null;
-  /** A name; '' for songs that don't say who produced them. */
-  producer?: string | null;
+  /** Someone who's part of it, whatever they did; '' for songs that don't say who produced them. */
+  person?: string | null;
 }
 
 /** "wav", "mp3": what kind of file the current version is. */
@@ -146,14 +146,14 @@ sortValue.statusDesc = sortValue.status;
 sortValue.bpmDesc = sortValue.bpm;
 sortValue.keyDesc = sortValue.key;
 
-/** Search (title, producer and vocalist), tag, download-state, tempo, key, producer and status filters, then sort. */
+/** Search (title and people), tag, download-state, tempo, key, person and status filters, then sort. */
 export function filterTracks(tracks: Track[], o: ListOptions, files: Record<string, string> = {}): Track[] {
   const q = (o.query ?? '').trim().toLowerCase();
   const list = tracks.filter((t) => {
     if (o.tagFilter && !t.tagIds.includes(o.tagFilter)) return false;
     if (o.status && t.status !== o.status) return false;
-    if (q && !t.title.toLowerCase().includes(q) && !t.producer?.toLowerCase().includes(q) && !t.vocalist?.toLowerCase().includes(q)) return false;
-    if (o.producer != null && (o.producer ? !hasProducer(t, o.producer) : !!t.producer)) return false;
+    if (q && ![t.title, t.producer, t.vocalist, t.artist].some((x) => x?.toLowerCase().includes(q))) return false;
+    if (o.person != null && (o.person ? !hasPerson(t, o.person) : !!t.producer)) return false;
     if (o.bpm && !matchesBpm(t, o.bpm)) return false;
     if (o.musicalKey && !matchesKey(t, o.musicalKey)) return false;
     if (o.filter && o.filter !== 'all') {
@@ -192,10 +192,10 @@ export function filterTracks(tracks: Track[], o: ListOptions, files: Record<stri
 export function useVisibleTracks(o: ListOptions & { filter: Filter; sort: Sort }) {
   const tracks = useLibrary((s) => s.tracks);
   const files = useDownloads((s) => s.files);
-  const { query, tagFilter, filter, sort, bpm, musicalKey, status, producer } = o;
+  const { query, tagFilter, filter, sort, bpm, musicalKey, status, person } = o;
   return useMemo(
-    () => filterTracks(tracks, { query, tagFilter, filter, sort, bpm, musicalKey, status, producer }, files),
-    [tracks, files, query, tagFilter, filter, sort, bpm, musicalKey, status, producer],
+    () => filterTracks(tracks, { query, tagFilter, filter, sort, bpm, musicalKey, status, person }, files),
+    [tracks, files, query, tagFilter, filter, sort, bpm, musicalKey, status, person],
   );
 }
 

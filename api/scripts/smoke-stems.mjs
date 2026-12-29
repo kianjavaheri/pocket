@@ -147,6 +147,40 @@ const tag = (await api("POST", "/api/tags", { name: "Smoke", color: "#7FB2F0" })
 const edited = (await api("PATCH", `/api/tracks/${mirror.id}`, { tagIds: [tag.id], title: "mirror two" })).json;
 assert(edited.updatedAt === added && edited.createdAt === mirror.createdAt, "tags and a new name leave its dates alone");
 
+// Stems go with a version: said when they're added, later, or not at all.
+const tide = await upload("tide.wav");
+const tide1 = tide.currentVersion.id;
+const tide2 = (await upload("tide_2.wav")).currentVersion.id;
+const kick = await upload("low thing.wav", { trackId: undefined, madeFor: tide1 });
+assert(!kick.parentId, "without a song to go with it's a song");
+const addStem = async (filename, madeFor, to = tide.id) => {
+	const bytes = new Uint8Array(3000 + ++seed).fill(seed % 250);
+	const init = await api("POST", "/api/uploads", { filename, sizeBytes: bytes.length, mime: "audio/wav", madeFor });
+	const part = await api("PUT", `/api/uploads/${init.json.versionId}/parts/1`, bytes, { "content-type": "application/octet-stream" });
+	return api("POST", `/api/uploads/${init.json.versionId}/complete`, { parts: [part.json], durationMs: 30000, peaks: [0.1, 0.2], analysis: { lufs: -10, peakDb: -1 }, stemOf: to });
+};
+let pad = (await addStem("pad.wav", tide1)).json;
+assert(pad.parentId === tide.id && pad.title === "pad" && pad.currentVersion.madeFor === tide1, `added as a stem: ${pad.parentId} ${pad.currentVersion?.madeFor}`);
+const padFile = pad.currentVersion.id;
+pad = (await addStem("pad.wav", tide2)).json;
+assert(pad.versionCount === 2 && pad.currentVersion.madeFor === tide2, `the same stem again: ${pad.versionCount} ${pad.currentVersion?.madeFor}`);
+const lead = (await addStem("tide_2 lead.wav")).json;
+assert(lead.parentId === tide.id && lead.title === "lead" && !lead.currentVersion.madeFor, `a named one: ${lead.title}`);
+let files = await api("GET", `/api/tracks/${tide.id}/stems`);
+assert(files.status === 200 && files.json.length === 3 && files.json.find((f) => f.id === padFile)?.madeFor === tide1, `all their files: ${files.text.slice(0, 200)}`);
+let said = await api("PATCH", `/api/tracks/${lead.id}/versions/${lead.currentVersion.id}`, { madeFor: tide1 });
+assert(said.status === 200, `made for: ${said.status} ${said.text}`);
+files = await api("GET", `/api/tracks/${tide.id}/stems`);
+assert(files.json.find((f) => f.id === lead.currentVersion.id)?.madeFor === tide1, "said afterwards");
+const other = (await api("POST", "/api/auth/signup", { email: `smoke-s2-${Date.now()}@example.com`, password: "correct horse battery", displayName: "Someone" })).json.token;
+const mine = token;
+token = other;
+assert((await api("GET", `/api/tracks/${tide.id}/stems`)).status === 404 || !(await api("GET", `/api/tracks/${tide.id}/stems`)).json.length, "nobody else sees them");
+const stray = await addStem("stray.wav", tide1);
+assert(stray.status === 200 && !stray.json.parentId, `nobody else's song gets a stem: ${stray.status}`);
+await api("DELETE", `/api/tracks/${stray.json.id}`);
+token = mine;
+
 // Clean up.
 for (const t of await library()) if (!t.parentId) await api("DELETE", `/api/tracks/${t.id}`);
 assert((await library()).length === 0, "cleanup");

@@ -224,12 +224,14 @@ function command(what: Sendable, args: unknown[]) {
     looping = setTimeout(() => ask('setLoop', [args[0]]), 150);
     return;
   } else if (what === 'playTracks') {
-    const [ids, start, from] = args as [string[], number | undefined, string | null | undefined];
+    const [ids, start, from, versions] = args as [string[], number | undefined, string | null | undefined, Record<string, TrackVersion> | undefined];
     const first = start == null ? undefined : ids[start];
     if (isLocalId(first)) return onlyHere();
     const sent = ids.filter((id) => !isLocalId(id));
     if (!sent.length) return onlyHere();
-    return ask('playTracks', [sent, first == null ? null : sent.indexOf(first), from ?? null]);
+    // Only what it wouldn't pick by itself.
+    const older = Object.entries(versions ?? {}).filter(([id, v]) => sent.includes(id) && trackById(id)?.currentVersion?.id !== v.id);
+    return ask('playTracks', [sent, first == null ? null : sent.indexOf(first), from ?? null, ...(older.length ? [Object.fromEntries(older)] : [])]);
   } else if (what === 'playVersion' && isLocalId(args[0] as string)) {
     return onlyHere();
   } else if (what === 'addToQueue') {

@@ -14,7 +14,7 @@ import { openAddToCollection } from '@/components/collections';
 import { Cover } from '@/components/Cover';
 import { DownloadBadge } from '@/components/DownloadControl';
 import { Field, IconButton, Text } from '@/components/primitives';
-import { openProducerFilter, producerFilterLabel } from '@/components/producers';
+import { openPersonFilter, personFilterLabel } from '@/components/producers';
 import { AddProducer, ProducerPill } from '@/components/ProducerPill';
 import { ShuffleButton } from '@/components/ShuffleButton';
 import { stemCountLabel } from '@/components/stems';
@@ -91,11 +91,11 @@ interface Settings {
   query: string;
   bpm: BpmRange | null;
   musicalKey: KeyFilter | null;
-  producer: string | null;
+  person: string | null;
   tag: string | null;
 }
 const views = new Map<string, Settings>();
-const PLAIN: Settings = { sort: 'manual', query: '', bpm: null, musicalKey: null, producer: null, tag: null };
+const PLAIN: Settings = { sort: 'manual', query: '', bpm: null, musicalKey: null, person: null, tag: null };
 
 export function TrackTable(props: TrackTableProps) {
   const now = usePathname();
@@ -115,14 +115,14 @@ function Table({ place, title, icon, subtitle, tracks, manual, onOrder, rowActio
   const [query, setQuery] = useState(was.query);
   const [bpm, setBpm] = useState(was.bpm);
   const [musicalKey, setMusicalKey] = useState(was.musicalKey);
-  const [producer, setProducer] = useState(was.producer);
+  const [person, setPerson] = useState(was.person);
   const [tagId, setTag] = useState(was.tag);
   // A tag deleted while it was picked doesn't hide everything.
   const tag = useLibrary((s) => (tagId ? s.tags.find((t) => t.id === tagId) : undefined));
   const tagFilter = tag?.id ?? null;
   useEffect(() => {
-    views.set(place, { sort: manualSort, query, bpm, musicalKey, producer, tag: tagId });
-  }, [place, manualSort, query, bpm, musicalKey, producer, tagId]);
+    views.set(place, { sort: manualSort, query, bpm, musicalKey, person, tag: tagId });
+  }, [place, manualSort, query, bpm, musicalKey, person, tagId]);
   const [width, setWidth] = useState(900);
   const files = useDownloads((s) => s.files);
   const loaded = useLibrary((s) => s.loaded);
@@ -153,7 +153,7 @@ function Table({ place, title, icon, subtitle, tracks, manual, onOrder, rowActio
     };
   }, []);
 
-  const visible = useMemo(() => filterTracks(tracks, { query, sort, bpm, musicalKey, producer, tagFilter }, files), [tracks, query, sort, bpm, musicalKey, producer, tagFilter, files]);
+  const visible = useMemo(() => filterTracks(tracks, { query, sort, bpm, musicalKey, person, tagFilter }, files), [tracks, query, sort, bpm, musicalKey, person, tagFilter, files]);
   const stemCounts = useMemo(() => {
     const m = new Map<string, number>();
     for (const s of stems) if (s.parentId) m.set(s.parentId, (m.get(s.parentId) ?? 0) + 1);
@@ -161,7 +161,8 @@ function Table({ place, title, icon, subtitle, tracks, manual, onOrder, rowActio
   }, [stems]);
   const hasTempoKey = tracks.some((t) => t.currentVersion?.bpm || t.currentVersion?.key);
   const hasProducers = tracks.some((t) => t.producer);
-  const filtered = !!(query || bpm || musicalKey || producer !== null || tagFilter);
+  const hasPeople = hasProducers || tracks.some((t) => t.vocalist || t.artist);
+  const filtered = !!(query || bpm || musicalKey || person !== null || tagFilter);
   // Who produced them has a column as long as there's room (else it's beside the name). The others then
   // go a little sooner, so the name isn't what pays for it.
   const more = hasProducers ? 80 : 0;
@@ -399,8 +400,8 @@ function Table({ place, title, icon, subtitle, tracks, manual, onOrder, rowActio
                 <ToolPill menu bare={small} label={musicalKey ? keyLabel(musicalKey) : 'Key'} hint="Only songs in a certain key" active={!!musicalKey} onPress={() => openKeyFilter(musicalKey, setMusicalKey)} />
               </>
             ) : null}
-            {hasProducers || producer !== null ? (
-              <ToolPill menu bare={small} label={small && producer === null ? '' : producerFilterLabel(producer)} hint="Only songs by one producer" icon={small ? <UserRound size={13} color={producer === null ? colors.textDim : colors.accentText} strokeWidth={2} /> : undefined} active={producer !== null} onPress={() => openProducerFilter(tracks, producer, setProducer)} />
+            {hasPeople || person !== null ? (
+              <ToolPill menu bare={small} label={small && person === null ? '' : personFilterLabel(person)} hint="Only songs someone is part of" icon={small ? <UserRound size={13} color={person === null ? colors.textDim : colors.accentText} strokeWidth={2} /> : undefined} active={person !== null} onPress={() => openPersonFilter(tracks, person, setPerson)} />
             ) : null}
             {tag ? <ToolPill clears label={tag.name} hint="Show all songs again" color={tag.color} active onPress={() => setTag(null)} /> : null}
             <View style={[{ flexGrow: searching ? 0 : 1, flexBasis: 0 }, grow]} />

@@ -1,4 +1,4 @@
-// Changing your name changes it on the songs you produced. The server does that for songs in the cloud
+// Changing your name changes it on the songs you produced or are on the vocals of. The server does that for songs in the cloud
 // (api/src/lib/producers.ts); this does it for the ones kept on this device, wherever the name was changed.
 import { renameProducer, type Track } from '@shared/types';
 
@@ -15,16 +15,17 @@ async function follow(userId: string, from: string, to: string) {
   await libraryOf(userId);
   const lib = useLibrary.getState();
   const here = [...lib.tracks, ...lib.stems].filter((t) => isLocalId(t.id));
-  for (const t of here) {
+  const patchOf = (t: Track) => {
     const producer = renameProducer(t, from, to);
-    if (producer) await api.updateTrack(t.id, { producer }).then(lib.upsertTrack, () => {});
+    const vocalist = renameProducer({ producer: t.vocalist }, from, to);
+    return producer || vocalist ? { ...(producer ? { producer } : {}), ...(vocalist ? { vocalist } : {}) } : null;
+  };
+  for (const t of here) {
+    const patch = patchOf(t);
+    if (patch) await api.updateTrack(t.id, patch).then(lib.upsertTrack, () => {});
   }
   // Shown right away; the server's own answer follows.
-  const renamed = (ts: Track[]) =>
-    ts.map((t) => {
-      const producer = renameProducer(t, from, to);
-      return producer ? { ...t, producer } : t;
-    });
+  const renamed = (ts: Track[]) => ts.map((t) => ({ ...t, ...patchOf(t) }));
   useLibrary.setState((s) => ({ tracks: renamed(s.tracks), stems: renamed(s.stems) }));
   await lib.refresh();
 }

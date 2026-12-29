@@ -21,7 +21,7 @@ import { UploadTray } from '@/components/UploadTray';
 import { API_URL } from '@/lib/api';
 import { type BpmRange, type Filter, FILTER_LABEL, inMenu, type KeyFilter, SORT_LABEL, sortChoices, useSort, useVisibleTracks } from '@/lib/libraryView';
 import { bpmLabel, keyLabel, openBpmFilter, openKeyFilter } from '@/components/tempoKeyFilter';
-import { openProducerFilter, producerFilterLabel } from '@/components/producers';
+import { openPersonFilter, personFilterLabel } from '@/components/producers';
 import { openTagManager } from '@/components/TagManager';
 import { useDownloads } from '@/stores/downloads';
 import { useLibrary } from '@/stores/library';
@@ -46,15 +46,15 @@ export default function Library() {
   const [bpm, setBpm] = useState<BpmRange | null>(null);
   const [musicalKey, setMusicalKey] = useState<KeyFilter | null>(null);
   const hasTempoKey = useLibrary((s) => s.tracks.some((t) => t.currentVersion?.bpm || t.currentVersion?.key));
-  const [producer, setProducer] = useState<string | null>(null);
-  const hasProducers = useLibrary((s) => s.tracks.some((t) => t.producer));
+  const [person, setPerson] = useState<string | null>(null);
+  const hasPeople = useLibrary((s) => s.tracks.some((t) => t.producer || t.vocalist || t.artist));
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState('');
   // Filter off the keystroke path so typing never waits on the list re-render.
   const deferredQuery = useDeferredValue(query);
   const bottom = useBottomChrome();
 
-  const visible = useVisibleTracks({ query: deferredQuery, tagFilter, filter, sort, bpm, musicalKey, producer, status });
+  const visible = useVisibleTracks({ query: deferredQuery, tagFilter, filter, sort, bpm, musicalKey, person, status });
   const visibleIds = useMemo(() => visible.map((t) => t.id), [visible]);
   const sel = useSelection(visibleIds);
 
@@ -67,7 +67,7 @@ export default function Library() {
     setSearching(false);
   };
 
-  const filtering = !!(tagFilter || filter !== 'all' || bpm || musicalKey || producer !== null || status);
+  const filtering = !!(tagFilter || filter !== 'all' || bpm || musicalKey || person !== null || status);
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
@@ -136,7 +136,7 @@ export default function Library() {
               setTagFilter(null);
               setBpm(null);
               setMusicalKey(null);
-              setProducer(null);
+              setPerson(null);
               setStatus(null);
             }}
           />
@@ -154,13 +154,13 @@ export default function Library() {
               <Pill label={musicalKey ? keyLabel(musicalKey) : 'Key'} active={!!musicalKey} onPress={() => openKeyFilter(musicalKey, setMusicalKey)} />
             </>
           ) : null}
-          {hasProducers || producer !== null ? (
+          {hasPeople || person !== null ? (
             <Pill
               icon={UserRound}
-              label={producer === null ? undefined : producerFilterLabel(producer)}
-              hint="Produced by"
-              active={producer !== null}
-              onPress={() => openProducerFilter(useLibrary.getState().tracks, producer, setProducer)}
+              label={person === null ? undefined : personFilterLabel(person)}
+              hint="People"
+              active={person !== null}
+              onPress={() => openPersonFilter(useLibrary.getState().tracks, person, setPerson)}
             />
           ) : null}
           {tags.length > TAGS_OUT ? (

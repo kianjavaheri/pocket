@@ -12,7 +12,7 @@ import { mergeText } from './mergeText';
 export type NotePatch = { versionId?: string; body?: string; atMs?: number; endMs?: number | null; kind?: NoteKind; done?: boolean };
 export type NewNote = { trackId: string; versionId: string | null; atMs: number; endMs?: number | null; kind?: NoteKind; body: string };
 /** What the owner types in; null clears it back to detected (names: to its number and its file's name). */
-export type VersionEdit = { bpm?: number | null; key?: string | null; bars?: BarInfo | null; label?: string | null; name?: string | null };
+export type VersionEdit = { bpm?: number | null; key?: string | null; bars?: BarInfo | null; label?: string | null; name?: string | null; madeFor?: string | null };
 
 type Change =
   | { kind: 'track'; trackId: string; patch: TrackPatch; base: { notesText?: string; notesBullets?: string; tagIds?: string[] } }
@@ -82,6 +82,7 @@ const patchVersion = (v: TrackVersion, p: VersionEdit): TrackVersion => ({
   ...(p.bars !== undefined ? { bars: p.bars } : {}),
   ...(p.label !== undefined ? { label: p.label } : {}),
   ...(p.name !== undefined ? { name: p.name } : {}),
+  ...(p.madeFor !== undefined ? { madeFor: p.madeFor } : {}),
 });
 const withTags = (now: string[], base: string[] | undefined, mine: string[]) =>
   base ? [...now.filter((t) => !base.includes(t) || mine.includes(t)), ...mine.filter((t) => !base.includes(t) && !now.includes(t))] : mine;

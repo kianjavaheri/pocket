@@ -125,7 +125,7 @@ export const useTabs = create<TabsState>(() => ({
 
 /** Pages of the workspace: songs and places (settings isn't one). */
 export const isTabPath = (path: string) =>
-  path === '/' || /^\/(track|status|tag|collections)(\/|$)/.test(path) || path === '/recent' || path === '/review' || path === '/todo' || path === '/deleted' || path === '/editor' || path === '/files';
+  path === '/' || /^\/(track|status|tag|person|collections)(\/|$)/.test(path) || path === '/recent' || path === '/review' || path === '/todo' || path === '/deleted' || path === '/editor' || path === '/files';
 
 export const trackIdOf = (path: string) => path.match(/^\/track\/([^/]+)/)?.[1] ?? null;
 const isSong = (path: string) => trackIdOf(path) !== null;

@@ -1,4 +1,5 @@
 import { barAt, barText, gridOf, mapTime, snapLoop } from '@shared/bars';
+import { stemsAt, versionOfStem } from '@shared/stemVersions';
 import { type Note, type NoteKind, producersOf, type Track, type TrackVersion, versionFile, versionTag, versionTitle, vocalistsOf } from '@shared/types';
 import { router, useLocalSearchParams } from 'expo-router';
 import { ArrowUpRight, CalendarDays, Check, ChevronDown, ChevronUp, CloudDownload, Layers, Link2, ListFilter, ListTodo, MessageCircle, Metronome, MessageSquarePlus, MoreHorizontal, Pause, Pencil, Play, Plus, Share, SkipBack, SkipForward, Tag as TagIcon, Trash2, Upload } from 'lucide-react-native';
@@ -8,7 +9,7 @@ import { GestureDetector, type LongPressGesture, ScrollView as GHScrollView } fr
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { openStemActions, openTagPicker, openTrackActions, renameTrack, saveTrackTitle, shareLink, uploadNewVersion, withStems } from '@/components/actions';
+import { addStems, openStemActions, openTagPicker, openTrackActions, renameTrack, saveTrackTitle, shareLink, uploadNewVersion, withStems } from '@/components/actions';
 import { Credits, VocalistPill } from '@/components/Credits';
 import { Chip } from '@/components/Chip';
 import { useBarsShown } from '@/components/barsShown';
@@ -29,6 +30,7 @@ import { over, useCoverColor } from '@/components/desktop/coverColor';
 import { closeTrackTab, followTrackInActiveTab, useTabs } from '@/components/desktop/tabs';
 import { Button, Field, IconButton, OnColor, SHADE, Text, Touchable } from '@/components/primitives';
 import { openRenameVersion } from '@/components/RenameVersion';
+import { type SongStem, useOpenVersion, useStemFiles, useStemsAt } from '@/components/songStems';
 import { openTrack, playStems, splitVersion } from '@/components/stems';
 import { ABPill, BarsButton, InfoButton, LoopButton, openTempoKeyMenu, StatusPill, TempoKey, TrimButton } from '@/components/trackBits';
 import { useTrimming } from '@/components/trimming';
@@ -41,7 +43,7 @@ import { isPhoneBrowser } from '@/lib/device';
 import { fillBars } from '@/lib/fileBars';
 import { useLive } from '@/lib/live';
 import { isLocalId } from '@/lib/localLibrary';
-import { findTrack, useLibrary, useStems, useTrackById } from '@/stores/library';
+import { findTrack, useLibrary, useTrackById } from '@/stores/library';
 import { keepVersion, prefetchVersion, useFollowPlayback, usePlayer } from '@/stores/player';
 import { useTodos } from '@/stores/todos';
 import { ui } from '@/stores/ui';
@@ -110,9 +112,9 @@ const syncTodos = () => {
 function useTrack(id: string, onDeleted?: () => void, quiet?: boolean) {
   const track = useLibrary((s) => findTrack(s, id));
   /** In a browser and on a computer, a stem that's on takes the song's place in the waveform. (The phone's sheet moves on to the stem.) */
-  const stems = useStems(web && track && !track.parentId ? id : null);
+  const stemFiles = useStemFiles(track && !track.parentId ? id : null);
   const queued = usePlayer((s) => s.queue[s.index]?.trackId);
-  const stem = stems.find((t) => t.id === queued);
+  const stem = web ? stemFiles.find((s) => s.stem.id === queued)?.stem : undefined;
   /** What the waveform is of: this song, or the stem. */
   const onId = stem?.id ?? id;
   const item = usePlayer((s) => (s.queue[s.index]?.trackId === onId ? s.queue[s.index] : undefined));
@@ -187,8 +189,18 @@ function useTrack(id: string, onDeleted?: () => void, quiet?: boolean) {
     };
   }, [id, allVersions]);
 
+  /** Where a stem's file belongs, when it was put on somewhere else: the newest version if that has it, else the one it was made for. */
+  const homeOf = (file: TrackVersion | undefined) => {
+    if (!track || !file) return undefined;
+    const song = { title: track.title, versions };
+    if (stemsAt(song, currentId, stemFiles).list.some((s) => s.file.id === file.id)) return undefined;
+    return versionOfStem(file, song) ?? undefined;
+  };
   /** The song's own version that's on, or was until a stem took over. */
-  const songVersion = (stem ? versions.find((v) => v.id === beforeId) : item?.version) ?? track?.currentVersion ?? undefined;
+  const songVersion = (stem ? (versions.find((v) => v.id === beforeId) ?? homeOf(item?.version)) : item?.version) ?? track?.currentVersion ?? undefined;
+  /** The stems that go with it. */
+  const stems = useStemsAt(track, versions, songVersion?.id, stemFiles);
+  useOpenVersion(track, versions, songVersion);
   const playingVersion = stem ? (item?.version ?? stem.currentVersion ?? undefined) : songVersion;
   const grid = useMemo(() => gridOf(playingVersion), [playingVersion]);
   const barsOn = useBarsShown((s) => s.on);
@@ -226,16 +238,20 @@ function useTrack(id: string, onDeleted?: () => void, quiet?: boolean) {
   };
 
   /** Like another version: at the same spot, in the same waveform. */
-  const playStem = (t: Track) => {
-    const v = t.currentVersion;
-    if (!v) return;
-    if (item && stem?.id === t.id) {
+  const playStem = ({ stem: t, file: v }: SongStem) => {
+    if (item && stem?.id === t.id && item.version.id === v.id) {
       if (!playing) usePlayer.getState().toggle();
       return;
     }
     if (!stem && songVersion) setBeforeId(songVersion.id);
     const at = item ? mapTime(position(), playingVersion, v) : 0;
     void usePlayer.getState().playVersion(t.id, v, v.durationMs && at * 1000 >= v.durationMs ? 0 : at);
+  };
+
+  /** One after another. */
+  const playAllStems = () => {
+    if (songVersion) setBeforeId(songVersion.id);
+    playStems(stems.list, 0);
   };
 
   const sorted = [...versions].sort((a, b) => a.versionNumber - b.versionNumber);
@@ -458,7 +474,7 @@ function useTrack(id: string, onDeleted?: () => void, quiet?: boolean) {
   };
 
   return {
-    track, onId, stem, item, playing, buffering, quiet, duration, versions, notes, playingVersion, songVersion, playPause, seek, playVersion, playStem, renameVersion, saveNote, deleteNote, editNote,
+    track, onId, stem, item, playing, buffering, quiet, duration, versions, notes, playingVersion, songVersion, playPause, seek, playVersion, stems, playStem, playAllStems, renameVersion, saveNote, deleteNote, editNote,
     promptEditNote, noteMenu, noteMenuDesktop, editing, setEditing, versionMenu, abPartner, loop, noteSpot, toggleDone, onVersionChanged, marks, loopFrac, onLoopChange,
     grid, bars, spanText, noteTime, noteFilter, filterMenu, noteTotal: songNotes.length, notesOn, showAllNotes: () => setNoteFilter(ALL_NOTES),
   };
@@ -715,7 +731,7 @@ function MobileTrack(
             ))}
           </Section>
 
-          <StemsSection song={track} />
+          <StemsSection d={d} />
         </GHScrollView>
       </SheetScreen>
     );
@@ -987,7 +1003,7 @@ function MobileTrack(
               {track.versionCount === 1 ? <Text style={styles.hint}>Export again with the same name to add a version.</Text> : null}
             </View>
             <View style={twoCol ? styles.cell : styles.cellStacked}>
-              <StemsSection song={track} onPlay={d.playStem} />
+              <StemsSection d={d} />
             </View>
           </View>
           <View style={{ marginTop: 36 }}>
@@ -1149,35 +1165,44 @@ function SongVersions({ d, width }: { d: TrackData; width: number }) {
 function SongStems({ d, width }: { d: TrackData; width: number }) {
   const { track } = d;
   const open = useTabs((s) => s.stemsOpen);
-  const stems = useStems(track.parentId ? null : track.id);
-  const playingId = d.stem?.id;
-  if (!stems.length) return null;
+  const stems = d.stems.list;
+  const playingId = d.stem ? d.item?.version.id : undefined;
+  if (track.parentId) return null;
   const toggle = () => useTabs.setState({ stemsOpen: !open });
-  const some = few(stems, width, 0, (t) => chipWidth(t.title.length, true), (t) => t.id === playingId);
+  const tag = (s: SongStem) => (s.older ? versionTag(s.from) : '');
+  const some = few(stems, width, 0, (s) => chipWidth(s.stem.title.length + (s.older ? tag(s).length + 1 : 0), true), (s) => s.file.id === playingId);
   return (
     <View>
       <View style={styles.rule} />
       <PartHead title="Stems" count={stems.length}>
-        <Touchable onPress={() => playStems(stems, 0)} hint="Play the stems one after another">
-          <Text style={styles.moreText}>Play all</Text>
-        </Touchable>
-        <DetailsButton open={open} what="stem" onPress={toggle} />
+        <AddStem d={d} />
+        {stems.length ? (
+          <>
+            <Touchable onPress={d.playAllStems} hint="Play the stems one after another" style={{ marginLeft: 16 }}>
+              <Text style={styles.moreText}>Play all</Text>
+            </Touchable>
+            <DetailsButton open={open} what="stem" onPress={toggle} />
+          </>
+        ) : null}
       </PartHead>
-      {open ? (
+      {!stems.length ? (
+        <NoStems d={d} />
+      ) : open ? (
         <View {...dom({ dataSet: { files: 'stems' } })} style={styles.scroller}>
-          <StemRows stems={stems} onPlay={d.playStem} />
+          <StemRows d={d} />
         </View>
       ) : (
         <View style={styles.chips}>
-          {some.map((t) => (
+          {some.map((s) => (
             <FileChip
-              key={t.id}
-              label={t.title}
-              hint={`Play ${t.title}. Right-click for more`}
-              on={t.id === playingId}
-              icon={<Layers size={13} color={t.id === playingId ? colors.on : colors.textDim} strokeWidth={1.9} />}
-              onPress={() => d.playStem(t)}
-              onMenu={() => openStemActions(t)}
+              key={s.stem.id}
+              label={s.stem.title}
+              tag={tag(s)}
+              hint={s.older ? `Play ${s.stem.title}, still the one from ${tag(s)}. Right-click for more` : `Play ${s.stem.title}. Right-click for more`}
+              on={s.file.id === playingId}
+              icon={<Layers size={13} color={s.file.id === playingId ? colors.on : colors.textDim} strokeWidth={1.9} />}
+              onPress={() => d.playStem(s)}
+              onMenu={() => stemMenu(d, s)}
             />
           ))}
           {some.length < stems.length ? <FileChip label={`+${stems.length - some.length}`} hint={`${stems.length - some.length} more stems`} onPress={toggle} /> : null}
@@ -1187,7 +1212,24 @@ function SongStems({ d, width }: { d: TrackData; width: number }) {
   );
 }
 
-function FileChip({ label, hint, icon, iconOnly, on, onPress, onMenu }: { label: string; hint?: string; icon?: ReactNode; iconOnly?: boolean; on?: boolean; onPress: () => void; onMenu?: () => void }) {
+const stemMenu = (d: TrackData, s: SongStem) => openStemActions(s, d.versions, () => d.playStem(s));
+
+/** Files that become stems, for the version that's on. */
+function AddStem({ d }: { d: TrackData }) {
+  const { songVersion } = d;
+  return (
+    <Touchable onPress={() => void addStems(d.track, d.versions, songVersion)} hint={songVersion && d.versions.length > 1 ? `Add stems for ${versionTag(songVersion)}` : 'Add stems, like drums or vocals'}>
+      <Text style={styles.moreText}>Add stem</Text>
+    </Touchable>
+  );
+}
+
+function NoStems({ d }: { d: TrackData }) {
+  const { first } = d.stems;
+  return <Text style={[styles.hint, { marginTop: 0 }]}>{first ? `No stems this early. The first ones are from ${versionTag(first)}.` : 'None yet. Drums, vocals or anything else on its own.'}</Text>;
+}
+
+function FileChip({ label, tag, hint, icon, iconOnly, on, onPress, onMenu }: { label: string; /** Small, after it. */ tag?: string; hint?: string; icon?: ReactNode; iconOnly?: boolean; on?: boolean; onPress: () => void; onMenu?: () => void }) {
   const [hover, setHover] = useState(false);
   return (
     <View
@@ -1211,6 +1253,11 @@ function FileChip({ label, hint, icon, iconOnly, on, onPress, onMenu }: { label:
           {label}
         </Text>
       )}
+      {tag ? (
+        <Text numberOfLines={1} style={{ flexShrink: 0, maxWidth: 48, marginLeft: -1, fontSize: 10.5, color: colors.textDim, opacity: 0.75 }}>
+          {tag}
+        </Text>
+      ) : null}
     </View>
   );
 }
@@ -1469,33 +1516,37 @@ function StemOf({ track }: { track: Track }) {
 }
 
 /** Parts of the song (drums, bass, vox…), separate from its versions. */
-function StemsSection({ song, onPlay }: { song: Track; onPlay?: (stem: Track) => void }) {
-  const stems = useStems(song.parentId ? null : song.id);
-  if (!stems.length) return null;
-  const rows = <StemRows stems={stems} onPlay={onPlay} />;
-  const title = `Stems · ${stems.length}`;
-  const playAll = { label: 'Play all', onPress: () => playStems(stems, 0) };
-  if (!web) return <Section title={title} action={playAll}>{rows}</Section>;
+function StemsSection({ d }: { d: TrackData }) {
+  const { list, first } = d.stems;
+  // On a phone only once there are some.
+  if (d.track.parentId || (!web && !first)) return null;
+  const rows = list.length ? <StemRows d={d} /> : <NoStems d={d} />;
+  const title = list.length ? `Stems · ${list.length}` : 'Stems';
+  if (!web) return <Section title={title} action={list.length ? { label: 'Play all', onPress: d.playAllStems } : undefined}>{rows}</Section>;
   return (
     <View>
       <View style={styles.cellHead}>
         <Text style={styles.colTitle}>{title}</Text>
         <View style={{ flex: 1 }} />
-        <Touchable onPress={playAll.onPress}>
-          <Text style={{ fontSize: 12, color: colors.textDim }}>{playAll.label}</Text>
-        </Touchable>
+        <AddStem d={d} />
+        {list.length ? (
+          <Touchable onPress={d.playAllStems} style={{ marginLeft: 16 }}>
+            <Text style={{ fontSize: 12, color: colors.textDim }}>Play all</Text>
+          </Touchable>
+        ) : null}
       </View>
       {rows}
     </View>
   );
 }
 
-function StemRows({ stems, onPlay }: { stems: Track[]; /** Otherwise they play one after another from there. */ onPlay?: (stem: Track) => void }) {
-  const playingId = usePlayer((s) => s.queue[s.index]?.trackId);
-  return stems.map((t, i) => {
-    const isPlaying = playingId === t.id;
-    const meta = [formatDuration(t.currentVersion?.durationMs), t.versionCount > 1 ? `${t.versionCount} versions` : null].filter(Boolean).join(' · ');
-    const menu = () => openStemActions(t);
+function StemRows({ d }: { d: TrackData }) {
+  const playingId = usePlayer((s) => s.queue[s.index]?.version.id);
+  return d.stems.list.map((s, i) => {
+    const { stem: t, file, from, older } = s;
+    const isPlaying = playingId === file.id;
+    const meta = [formatDuration(file.durationMs), older ? `from ${versionTag(from)}` : null].filter(Boolean).join(' · ');
+    const menu = () => stemMenu(d, s);
     const body = (
       <>
         <View style={[styles.vBadge, isPlaying && { backgroundColor: colors.accent }]}>
@@ -1521,11 +1572,11 @@ function StemRows({ stems, onPlay }: { stems: Track[]; /** Otherwise they play o
       </>
     );
     return web ? (
-      <HoverRow key={t.id} hint="Play this stem. Double-click to open it" onPress={() => (onPlay ? onPlay(t) : playStems(stems, i))} onDoublePress={() => openTrack(t.id)} onMenu={menu} style={styles.versionRow}>
+      <HoverRow key={t.id} hint="Play this stem. Double-click to open it" onPress={() => d.playStem(s)} onDoublePress={() => openTrack(t.id)} onMenu={menu} style={styles.versionRow}>
         {body}
       </HoverRow>
     ) : (
-      <Touchable key={t.id} onPress={() => playStems(stems, i)} onLongPress={menu} style={styles.versionRow}>
+      <Touchable key={t.id} onPress={() => playStems(d.stems.list, i)} onLongPress={menu} style={styles.versionRow}>
         {body}
       </Touchable>
     );

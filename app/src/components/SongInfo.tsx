@@ -14,6 +14,7 @@ import { colors, fonts } from '@/theme';
 import { Cover } from './Cover';
 import { NO_PRODUCERS } from './patchAll';
 import { Button, Field, Text } from './primitives';
+import { asKnown } from './producers';
 import { SheetScroll } from './SheetScroll';
 
 const web = Platform.OS === 'web';
@@ -116,7 +117,7 @@ function SongInfo({ ids }: { ids: string[] }) {
       const v = values[k]?.trim() ?? '';
       if (k === 'year') patch.year = v ? Number(v) : null;
       else if (k === 'title') patch.title = v;
-      else if (k === 'producer' || k === 'vocalist') patch[k] = joinProducers([v]);
+      else if (k === 'producer' || k === 'vocalist') patch[k] = joinProducers(asKnown(v));
       else patch[k] = v || null;
     }
     if (!Object.keys(patch).length) return ui.dismiss();

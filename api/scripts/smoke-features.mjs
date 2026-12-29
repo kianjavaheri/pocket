@@ -217,7 +217,7 @@ r = await api("GET", "/api/me");
 const oldName = r.json.displayName;
 const third = (await upload("a third tune.wav", new Uint8Array(5000).fill(11), { peaks: peaksB })).track;
 await api("PATCH", `/api/tracks/${trackId}`, { producer: `Jared, ${oldName.toUpperCase()}` });
-await api("PATCH", `/api/tracks/${third.id}`, { producer: `${oldName} Jr` });
+await api("PATCH", `/api/tracks/${third.id}`, { producer: `${oldName} Jr`, vocalist: `Mia, ${oldName}` });
 const binned = (await upload("a fourth tune.wav", new Uint8Array(5000).fill(12), { peaks: peaksB })).track;
 await api("PATCH", `/api/tracks/${binned.id}`, { producer: oldName });
 await api("DELETE", `/api/tracks/${binned.id}`);
@@ -226,6 +226,7 @@ assert(r.status === 200 && r.json.displayName === "New, Name", `renamed ${r.text
 r = await api("GET", "/api/library");
 const by = (id) => r.json.tracks.find((t) => t.id === id)?.producer;
 assert(by(trackId) === "Jared, New Name", `my songs follow my name: ${by(trackId)}`);
+assert(r.json.tracks.find((t) => t.id === third.id)?.vocalist === "Mia, New Name", "also where I'm on the vocals");
 assert(by(third.id) === `${oldName} Jr`, "someone with a longer name keeps theirs");
 r = await api("POST", `/api/trash/${binned.id}/restore`);
 assert(r.json.producer === "New Name", `so do deleted ones: ${r.json.producer}`);

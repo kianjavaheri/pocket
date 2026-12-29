@@ -81,6 +81,11 @@ function toTrack(rec: LocalRecord): Track {
 const namesOf = (r: LocalRecord) => [r.track.title, ...r.versions.map((v) => titleFromFilename(v.filename))].map(titleKey);
 
 /** The song on this device that a name is a stem of ("chowa drums" → chowa), like the server does for cloud songs. */
+/** Added to this song as a stem: named by what follows the song's name, if that's in there. */
+function stemIn(songId: string, title: string) {
+  const m = new StemMatcher(namesOf(need(songId)).map((key) => ({ id: songId, key }))).match(title);
+  return { songId, stemTitle: m?.stemTitle || title, stemKey: m?.stemKey || titleKey(title), sure: true };
+}
 function stemOf(title: string) {
   const songs = [...recs.values()].filter((r) => !r.track.parentId);
   // Titles before file names: a song actually called that wins.
@@ -104,6 +109,9 @@ async function sameBytes(a: UploadSource, b: UploadSource): Promise<boolean> {
   }
   return true;
 }
+
+/** What's known about a file that may be a stem: its song, and the version of that it was made for. */
+type StemInfo = { stemOf?: string; madeFor?: string };
 
 const cloudOnly = (what: string) => new ApiError(400, 'local_only', `${what} Upload it to the cloud first.`);
 
@@ -132,19 +140,22 @@ export const local = {
     return [...recs.values()].map(toTrack).map((t) => (tagIds ? { ...t, tagIds: t.tagIds.filter((x) => tagIds.has(x)) } : t));
   },
 
-  /** Adds a file: a new song, a stem of one here, or a new version of one with the same name (or of `trackId`). */
-  add(source: UploadSource, a: Measured | null, trackId?: string): Promise<Added> {
-    const run = adding.then(() => local.addNow(source, a, trackId));
+  /**
+   * Adds a file: a new song, a stem of one here, or a new version of one with the same name (or of `trackId`).
+   * `stem.of`: it's a stem of that song, whatever it's called.
+   */
+  add(source: UploadSource, a: Measured | null, trackId?: string, as?: StemInfo): Promise<Added> {
+    const run = adding.then(() => local.addNow(source, a, trackId, as));
     adding = run.catch(() => {});
     return run;
   },
 
-  async addNow(source: UploadSource, a: Measured | null, trackId?: string): Promise<Added> {
+  async addNow(source: UploadSource, a: Measured | null, trackId?: string, as?: StemInfo): Promise<Added> {
     if (!owner) throw new ApiError(401, 'signed_out', 'Sign in first.');
     const title = source.newSong ?? titleFromFilename(source.name);
     const key = titleKey(title);
-    let rec = trackId ? need(trackId) : source.newSong ? undefined : [...recs.values()].find((r) => !r.track.parentId && namesOf(r).includes(key));
-    const stem = rec || source.newSong ? null : stemOf(title);
+    let rec = trackId ? need(trackId) : source.newSong || as?.stemOf ? undefined : [...recs.values()].find((r) => !r.track.parentId && namesOf(r).includes(key));
+    const stem = rec || source.newSong ? null : as?.stemOf ? stemIn(as.stemOf, title) : stemOf(title);
     if (stem?.sure) {
       rec = [...recs.values()].find(
         (r) => r.track.parentId === stem.songId && (titleKey(r.track.title) === stem.stemKey || r.versions.some((v) => titleKey(titleFromFilename(v.filename)) === key)),
@@ -187,6 +198,7 @@ export const local = {
       bpmManual: bpm != null,
       keyManual: musicalKey != null,
       bars,
+      ...(as?.madeFor ? { madeFor: as.madeFor } : {}),
       createdAt: now,
       file,
     };
@@ -276,6 +288,8 @@ export const local = {
 
   track: async (id: string) => toTrack(need(id)),
   versions: async (id: string) => [...need(id).versions].sort(byNewest).map(toVersion),
+  /** Every file of every stem of a song. */
+  stemFiles: async (songId: string) => [...recs.values()].filter((r) => r.track.parentId === songId).flatMap((r) => [...r.versions].sort(byNewest).map(toVersion)),
 
   /** Moves the song and any stems filed under it to Recently deleted. */
   async remove(id: string) {
@@ -447,6 +461,7 @@ export const local = {
     if (p.key !== undefined) Object.assign(next, p.key ? { key: p.key, keyManual: true } : { key: null, keyManual: false, analyzed: false });
     if (p.label !== undefined) next.label = p.label;
     if (p.name !== undefined) next.name = p.name;
+    if (p.madeFor !== undefined) next.madeFor = p.madeFor;
     await commit({ ...rec, versions: rec.versions.map((x) => (x.id === versionId ? next : x)) });
     return toVersion(next);
   },

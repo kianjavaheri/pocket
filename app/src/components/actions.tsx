@@ -1,4 +1,4 @@
-import type { Tag, Track } from '@shared/types';
+import { type Tag, type Track, type TrackVersion, versionTag } from '@shared/types';
 import { router } from 'expo-router';
 import {
   AudioLines,
@@ -9,6 +9,7 @@ import {
   ArrowUpRight,
   FolderInput,
   GitMerge,
+  History,
   Layers,
   Link2,
   SquareArrowOutUpRight,
@@ -48,6 +49,7 @@ import { openSongInfo } from './SongInfo';
 import { openAddToCollection } from './collections';
 import { closeTrackTab, useTabs } from './desktop/tabs';
 import { moveToCloud, offerMoveToCloud } from './localSongs';
+import { madeForOf, setMadeFor, type SongStem } from './songStems';
 import { makeOwnSong, mergeAsVersion, openMoveToSong, openTrack } from './stems';
 import { openStatusPicker, statusLabel, statusMenu } from './trackBits';
 import { openTagManager, TagColors } from './TagManager';
@@ -143,11 +145,29 @@ export function openTrackActions(track: Track, opts: { withPlay?: boolean; /** H
 }
 
 /** A stem's menu, from its song's page. */
-export function openStemActions(stem: Track) {
+export function openStemActions(at: SongStem, versions: TrackVersion[], play: () => void) {
+  const { stem, from } = at;
+  const madeFor = (): MenuDialog => ({
+    kind: 'actions',
+    title: `${stem.title} was made for`,
+    actions: [...versions]
+      .sort((a, b) => b.versionNumber - a.versionNumber)
+      .map((v) => ({ label: versionTag(v), selected: v.id === from.id, onPress: () => void setMadeFor(at, v) })),
+  });
   openTrackActions(stem, {
     withPlay: true,
-    extra: [{ label: 'Open', icon: <SquareArrowOutUpRight {...ic} />, onPress: () => openTrack(stem.id) }],
+    play: { onPress: play },
+    extra: [
+      { label: 'Open', icon: <SquareArrowOutUpRight {...ic} />, onPress: () => openTrack(stem.id) },
+      ...(versions.length > 1 ? [{ label: 'Made for', detail: versionTag(from), opens: true, icon: <History {...ic} />, submenu: madeFor, onPress: () => ui.menu(madeFor()) }] : []),
+    ],
   });
+}
+
+/** Files that become stems of a song, for the version that's on. */
+export async function addStems(song: Track, versions: TrackVersion[], on: TrackVersion | undefined) {
+  const sources = await pickAudio(true);
+  if (sources.length) useUploads.getState().enqueue(sources, { stemOf: song.id, madeFor: madeForOf(song, versions, on) });
 }
 
 /** Save (desktop) or share (iPhone) songs' files, with their song info written in. */

@@ -15,6 +15,7 @@ import { Cover } from './Cover';
 import { replaceTrackInTabs } from './desktop/tabs';
 import { Button, Field, Text, Touchable } from './primitives';
 import { SheetScroll } from './SheetScroll';
+import type { SongStem } from './songStems';
 import { closeTrackSheetIfOpen, openTrackSheet } from './TrackSheet';
 
 const web = Platform.OS === 'web';
@@ -28,7 +29,13 @@ export function openTrack(id: string) {
 }
 
 /** Play a song's stems in order, starting at `index`. */
-export const playStems = (stems: Track[], index: number) => void usePlayer.getState().playTracks(stems.map((t) => t.id), index);
+export const playStems = (stems: SongStem[], index: number) =>
+  void usePlayer.getState().playTracks(
+    stems.map((s) => s.stem.id),
+    index,
+    null,
+    Object.fromEntries(stems.map((s) => [s.stem.id, s.file])),
+  );
 
 /** File a track under a song (or back out on its own) and update the library; throws on failure. */
 async function applyParent(track: Track, parentId: string | null) {

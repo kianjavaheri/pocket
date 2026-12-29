@@ -33,6 +33,8 @@ export interface VersionRow {
 	/** Typed in by the owner, instead of "v6" and the file's name. */
 	label: string | null;
 	name: string | null;
+	/** On a stem: the song's version it was made for, if that's been said. */
+	made_for: string | null;
 	created_at: number;
 }
 
@@ -85,6 +87,7 @@ export async function toVersion(ctx: Ctx, v: VersionRow): Promise<TrackVersion> 
 		bpmManual: !!v.bpm_manual,
 		keyManual: !!v.key_manual,
 		bars: v.bars ? (JSON.parse(v.bars) as BarInfo) : null,
+		madeFor: v.made_for ?? null,
 		createdAt: v.created_at,
 	};
 }

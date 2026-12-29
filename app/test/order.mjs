@@ -61,9 +61,13 @@ const p = (id, filename, producer) => ({ ...t(id, 1, 1), producer, currentVersio
 const made = [p('a', 'x.MP3', 'Kian, Jared'), p('b', 'no ending', null), p('c', 'v1.2 mix.wav', 'jared'), p('d', 'y.flac'), p('e', 'z.wav', 'Jar')];
 const find = (o) => filterTracks(made, { sort: 'name', ...o }).map((x) => x.id).join('');
 is('file type, unknown last both ways', [find({ sort: 'type' }), find({ sort: 'typeDesc' })], ['daceb', 'ceadb']);
-is('one producer, however it is written', [find({ producer: 'Jared' }), find({ producer: 'KIAN' }), find({ producer: 'Ki' })], ['ac', 'a', '']);
+is('one producer, however it is written', [find({ person: 'Jared' }), find({ person: 'KIAN' }), find({ person: 'Ki' })], ['ac', 'a', '']);
 is('by producer, nobody last both ways', [find({ sort: 'producer' }), find({ sort: 'producerDesc' })], ['ecabd', 'acebd']);
-is('nobody filled in', [find({ producer: '' }), find({ producer: null })], ['bd', 'abcde']);
+is('nobody filled in', [find({ person: '' }), find({ person: null })], ['bd', 'abcde']);
+{
+  const both = [{ ...p('x', 'x.wav', 'Kian'), vocalist: 'jared' }, { ...p('y', 'y.wav', null), artist: 'Jared' }, p('z', 'z.wav', 'Jared'), p('w', 'w.wav', 'Mia')];
+  is('a person, whatever they did on it', filterTracks(both, { sort: 'name', person: 'Jared' }, {}).map((x) => x.id).join(''), 'xyz');
+}
 is('search finds producers too', find({ query: 'jared' }), 'ac');
 
 const list = ['a', 'b', 'c', 'd'];

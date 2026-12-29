@@ -65,6 +65,11 @@ A slim bar below moves the part that shows, and the view follows the song. The f
 **Trim silence.** The scissors on a song's page cut the silence off both ends (`trimSilence.ts`, `trimming.ts`). It's saved as a new version, the
 original stays, and the notes move along. Undo takes the version away again.
 
+**Stems per version.** The stems on a song's page are the ones that go with the version that's on: of each the newest file made for it or for an
+older one, which then says which ("v5"). `shared/stemVersions.ts` decides: what the owner said (`track_versions.made_for`, migration 0019; right-click a
+stem, Made for), else a version in the file's name, else the newest version there was when the file came in. Add stem files any audio under the song for
+the version that's open (`stemOf` and `madeFor` in an upload); `components/songStems.ts` has the app's side.
+
 **Credits.** `tracks.vocalist` (several names separated by commas) and `tracks.samples` (free text), migration 0018. Shown on the song's page only
 (`Credits.tsx`), not in the library's columns; search finds the vocalist.
 
@@ -152,8 +157,10 @@ shared/   Dependency-free TS shared by api/ and app/: wire types, design tokens,
   `shared/bars.ts` does the halving for older app builds. A typed tempo or one from the file is never touched.
 - **Bar lines** on the waveform can be switched off (next to the loop button, kept per device in `pocket.showBars`): then times
   show instead of bars and loops don't snap. `app/src/lib/waveSlots.ts` places the waveform so that one starts on every bar line.
+- **People**: producers, vocalists and artists are one pool of names (`peopleOf` in `shared/types.ts`, `components/producers.tsx`): whoever
+  is picked for one can be picked for the other, capitals don't matter. The People filter, ⌘K and `/person/<name>` find everything someone is part of.
 - **Producers**: `tracks.producer`, apart from the artist; several names separated by commas (`producersOf` in
-  `shared/types.ts`). Shown as a pill in the song list (clicking it changes who), filtered with the Producer button.
+  `shared/types.ts`). Shown as a pill in the song list (clicking it changes who).
   On phones it's only shown in the song itself. Changing your display name changes it on your songs (`api/src/lib/producers.ts`;
   `stores/ownName.ts` for songs kept on one device; migration 0015 did it for names changed before that).
 - **Song notes**: text and bullet points are two separate things (`notesText`, `notesBullets`); `notesStyle` is which

@@ -31,10 +31,17 @@ export interface UploadItem {
   stemOf?: string;
 }
 
+interface StemOpts {
+  /** Add them to this song as stems, whatever they're called. */
+  stemOf?: string;
+  /** For files that are, or turn out to be, stems: the version of the song a file of this name was made for, if it isn't up to Pocket. */
+  madeFor?: (filename: string) => string | undefined;
+}
+
 interface UploadsState {
   items: UploadItem[];
   /** `local`: keep them only on this device. A new version always goes where its song is. */
-  enqueue(sources: UploadSource[], opts?: { trackId?: string; local?: boolean }): number;
+  enqueue(sources: UploadSource[], opts?: { trackId?: string; local?: boolean } & StemOpts): number;
   /** Upload a song kept on this device (every version, its notes, cover and details), then drop the local copy. */
   moveToCloud(track: Track, stemOf?: string): void;
   /** Try a failed one again. */
@@ -62,6 +69,8 @@ interface Job {
 type Moved = (oldId: string, track: Track, versions: Map<string, TrackVersion>) => void;
 let onMoved: Moved = () => {};
 export const setOnMoved = (fn: Moved) => void (onMoved = fn);
+
+type UploadTo = Pick<CreateUploadRequest, 'trackId' | 'title' | 'forceNewTrack' | 'exportedAt' | 'madeFor'>;
 
 const PART_CONCURRENCY = 3;
 
@@ -106,10 +115,11 @@ export const useUploads = create<UploadsState>((set, get) => {
   async function send(
     job: Job,
     source: UploadSource,
-    req: Pick<CreateUploadRequest, 'trackId' | 'title' | 'forceNewTrack' | 'exportedAt'>,
+    req: UploadTo,
     analysis: Promise<Measured>,
     onSent: (bytes: number) => void,
     onFinishing: () => void,
+    stemOf?: string,
   ): Promise<{ done: CompleteUploadResponse; versionId: string; versionNumber: number }> {
     const { ctrl } = job;
     const init = await sturdy(ctrl.signal, () => api.createUpload({ filename: source.name, sizeBytes: source.size, mime: source.mime, ...req }));
@@ -147,13 +157,13 @@ export const useUploads = create<UploadsState>((set, get) => {
     onFinishing();
     const a = body(await analysis);
     const done = await sturdy(ctrl.signal, () =>
-      api.completeUpload(init.versionId, { parts, ...a }),
+      api.completeUpload(init.versionId, { parts, ...a, stemOf }),
     );
     job.versionId = undefined;
     return { done, versionId: init.versionId, versionNumber: init.versionNumber };
   }
 
-  const uploadJob = (source: UploadSource, trackId?: string): Job => {
+  const uploadJob = (source: UploadSource, trackId?: string, { stemOf, madeFor }: StemOpts = {}): Job => {
     const job: Job = {
       source,
       ctrl: new AbortController(),
@@ -162,12 +172,12 @@ export const useUploads = create<UploadsState>((set, get) => {
         await source.prepare?.();
         // Decode for waveform, duration, tempo/key/loudness in parallel with the upload.
         const analysis = measureFile(source);
-        const place = trackId ? undefined : await source.place?.();
+        const place = trackId || stemOf ? undefined : await source.place?.();
         const into = trackId ?? place?.trackId;
         const newSong = place?.newSong ?? source.newSong;
-        const req = { trackId: into, exportedAt: source.exportedAt, ...(newSong && !into ? { title: newSong, forceNewTrack: true } : {}) };
+        const req = { trackId: into, exportedAt: source.exportedAt, madeFor: madeFor?.(source.name), ...(stemOf ? { forceNewTrack: true } : newSong && !into ? { title: newSong, forceNewTrack: true } : {}) };
         if (nativeUploads && source.uri) {
-          await handOver(id, job, source, req, analysis);
+          await handOver(id, job, source, req, analysis, stemOf);
           return 'handed over';
         }
         const { done, versionNumber } = await send(
@@ -177,6 +187,7 @@ export const useUploads = create<UploadsState>((set, get) => {
           analysis,
           (sent) => patch(id, { sent }),
           () => patch(id, { status: 'finishing', sent: source.size }),
+          stemOf,
         );
         landed(id, done, versionNumber, source.quiet);
         source.onUploaded?.(done);
@@ -202,13 +213,13 @@ export const useUploads = create<UploadsState>((set, get) => {
   /** Uploads iOS has, by item id, with their id on the server. */
   const handed = new Map<string, string>();
 
-  async function handOver(id: string, job: Job, source: UploadSource, req: Pick<CreateUploadRequest, 'trackId' | 'title' | 'forceNewTrack' | 'exportedAt'>, analysis: Promise<Measured>) {
+  async function handOver(id: string, job: Job, source: UploadSource, req: UploadTo, analysis: Promise<Measured>, stemOf?: string) {
     const { signal } = job.ctrl;
     const init = await sturdy(signal, () => api.createUpload({ filename: source.name, sizeBytes: source.size, mime: source.mime, ...req }));
     job.versionId = init.versionId;
     const a = await analysis;
     stopIfCancelled(signal);
-    const complete = JSON.stringify(body(a));
+    const complete = JSON.stringify({ ...body(a), stemOf });
     handed.set(id, init.versionId);
     try {
       await nativeUploads!.start(id, init.versionId, source.name, source.uri!, init.partSize, API_URL, complete, JSON.stringify({ versionNumber: init.versionNumber }));
@@ -251,12 +262,12 @@ export const useUploads = create<UploadsState>((set, get) => {
   /** Successful uploads leave the list after a moment. */
   const clearDoneSoon = () => setTimeout(() => set((s) => ({ items: s.items.filter((i) => i.status !== 'done' || jobs.has(i.id)) })), 4000);
 
-  const keepJob = (source: UploadSource, trackId?: string): Job => ({
+  const keepJob = (source: UploadSource, trackId?: string, { stemOf, madeFor }: StemOpts = {}): Job => ({
     source,
     ctrl: new AbortController(),
     async run(id) {
       patch(id, { status: 'finishing' });
-      const { track, versionNumber, duplicateOfVersion, filed } = await local.add(source, await measureFile(source), trackId);
+      const { track, versionNumber, duplicateOfVersion, filed } = await local.add(source, await measureFile(source), trackId, { stemOf, madeFor: madeFor?.(source.name) });
       [track, ...(filed ?? [])].forEach(useLibrary.getState().upsertTrack);
       if (duplicateOfVersion) ui.toast(`Same audio as v${duplicateOfVersion}, skipped`);
       patch(id, { status: 'done', trackId: track.id, versionNumber, same: !!duplicateOfVersion });
@@ -291,7 +302,7 @@ export const useUploads = create<UploadsState>((set, get) => {
             cloudId = done.id;
             before += v.sizeBytes;
             newIds.set(v.id, done.duplicateOfVersion ? done.currentVersion!.id : versionId);
-            if (v.bpmManual || v.keyManual || v.bars || v.label || v.name) await direct.patchVersion(cloudId, newIds.get(v.id)!, { ...(v.bpmManual ? { bpm } : {}), ...(v.keyManual ? { key } : {}), ...(v.bars ? { bars: v.bars } : {}), ...(v.label ? { label: v.label } : {}), ...(v.name ? { name: v.name } : {}) });
+            if (v.bpmManual || v.keyManual || v.bars || v.label || v.name || v.madeFor) await direct.patchVersion(cloudId, newIds.get(v.id)!, { ...(v.bpmManual ? { bpm } : {}), ...(v.keyManual ? { key } : {}), ...(v.bars ? { bars: v.bars } : {}), ...(v.label ? { label: v.label } : {}), ...(v.name ? { name: v.name } : {}), ...(v.madeFor ? { madeFor: v.madeFor } : {}) });
           }
           if (!cloudId) throw new Error('This song has no file.');
           stopIfCancelled(job.ctrl.signal);
@@ -326,6 +337,10 @@ export const useUploads = create<UploadsState>((set, get) => {
           onMoved(songId, track, new Map([...newIds].flatMap(([old, now]) => (byId.has(now) ? [[old, byId.get(now)!] as const] : []))));
           // Its stems follow as uploads of their own; until then they stand on their own here.
           const stems = local.tracks().filter((x) => x.parentId === songId);
+          for (const f of await local.stemFiles(songId)) {
+            const madeFor = f.madeFor && newIds.get(f.madeFor);
+            if (madeFor) await local.patchVersion(f.trackId, f.id, { madeFor });
+          }
           for (const x of stems) useLibrary.getState().upsertTrack(await local.setParent(x.id, null));
           useLibrary.getState().removeTrack(songId);
           await local.movedAway(songId);
@@ -395,8 +410,9 @@ export const useUploads = create<UploadsState>((set, get) => {
       const accepted = sources.filter((s) => isAudioFile(s.name));
       const items: UploadItem[] = accepted.map((s) => {
         const id = Math.random().toString(36).slice(2);
-        const keep = opts?.trackId ? isLocalId(opts.trackId) : !!opts?.local;
-        const make = () => (keep ? keepJob(s, opts?.trackId) : uploadJob(s, opts?.trackId));
+        const home = opts?.trackId ?? opts?.stemOf;
+        const keep = home ? isLocalId(home) : !!opts?.local;
+        const make = () => (keep ? keepJob(s, opts?.trackId, opts) : uploadJob(s, opts?.trackId, opts));
         makers.set(id, make);
         jobs.set(id, make());
         return { id, name: s.name, size: s.size, sent: 0, status: 'queued', local: keep, key: s.key };

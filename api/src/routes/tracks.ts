@@ -165,6 +165,7 @@ uploads.post("/", async (c) => {
 			trackId: z.string().optional(),
 			forceNewTrack: z.boolean().optional(),
 			exportedAt: z.number().int().optional(),
+			madeFor: z.string().max(64).optional(),
 		}),
 	);
 	const ext = input.filename.split(".").pop()?.toLowerCase() ?? "";
@@ -226,10 +227,10 @@ uploads.post("/", async (c) => {
 		customMetadata: { filename: input.filename },
 	});
 	await DB.prepare(
-		`INSERT INTO track_versions (id, track_id, user_id, version_number, r2_key, r2_upload_id, filename, mime, size_bytes, status, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'uploading', ?)`,
+		`INSERT INTO track_versions (id, track_id, user_id, version_number, r2_key, r2_upload_id, filename, mime, size_bytes, status, made_for, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'uploading', ?, ?)`,
 	)
-		.bind(versionId, track.id, userId, versionNumber, r2Key, mpu.uploadId, input.filename, mime, input.sizeBytes, t)
+		.bind(versionId, track.id, userId, versionNumber, r2Key, mpu.uploadId, input.filename, mime, input.sizeBytes, input.madeFor ?? null, t)
 		.run();
 
 	return c.json(
@@ -284,6 +285,7 @@ uploads.post("/:versionId/complete", async (c) => {
 			peaks,
 			analysis,
 			bars,
+			stemOf: z.string().optional(),
 		}),
 	);
 	const parts = [...input.parts].sort((a, b) => a.partNumber - b.partNumber);
@@ -369,10 +371,14 @@ uploads.post("/:versionId/complete", async (c) => {
 	await refreshStatus(DB, v.track_id, slot == null);
 	// A new song may be a stem of an existing one (or existing tracks may be stems of it).
 	const parent = await DB.prepare("SELECT parent_id FROM tracks WHERE id = ?").bind(v.track_id).first<{ parent_id: string | null }>();
-	const tidy = parent && !parent.parent_id ? await regroup(c.env, c.get("userId"), { mergeDuplicates: false, waitUntil: (p) => c.executionCtx.waitUntil(p) }) : null;
+	const waitUntil = (p: Promise<unknown>) => c.executionCtx.waitUntil(p);
+	const loose = !!parent && !parent.parent_id;
+	// Added to a song as a stem. (The song may have been deleted meanwhile: then it's on its own.)
+	const filed = loose && input.stemOf ? await fileAsStem(c.env, c.get("userId"), v.track_id, input.stemOf, waitUntil) : null;
+	const tidy = loose && !input.stemOf ? await regroup(c.env, c.get("userId"), { mergeDuplicates: false, waitUntil }) : null;
 	// Filing as a stem can fold this track into an existing stem; answer with wherever the version ended up.
 	// If that stem already had this exact audio, the new copy is gone and the old one stands for it.
-	const kept = tidy?.replaced.get(v.id);
+	const kept = (filed ?? tidy?.replaced)?.get(v.id);
 	const home = await DB.prepare("SELECT track_id, version_number FROM track_versions WHERE id = ?").bind(kept ?? v.id).first<{ track_id: string; version_number: number }>();
 	return c.json({
 		...(await trackJson(c, home?.track_id ?? v.track_id)),
@@ -510,6 +516,18 @@ tracks.delete("/:id", async (c) => {
 	return c.body(null, 204);
 });
 
+/** Every file of every stem of a song. (A stem's own `currentVersion` is only its newest.) */
+tracks.get("/:id/stems", async (c) => {
+	const t = await ownedTrack(c, c.req.param("id"));
+	const { results } = await c.env.DB.prepare(
+		"SELECT v.* FROM track_versions v JOIN tracks s ON s.id = v.track_id WHERE s.parent_id = ? AND v.status = 'ready' ORDER BY v.track_id, v.version_number DESC",
+	)
+		.bind(t.id)
+		.all<VersionRow>();
+	const ctx = ctxOf(c);
+	return c.json(await Promise.all(results.map((v) => toVersion(ctx, v))));
+});
+
 tracks.get("/:id/versions", async (c) => {
 	const t = await ownedTrack(c, c.req.param("id"));
 	const { results } = await c.env.DB.prepare("SELECT * FROM track_versions WHERE track_id = ? AND status = 'ready' ORDER BY version_number DESC")
@@ -529,7 +547,7 @@ tracks.patch("/:id/versions/:versionId", async (c) => {
 	const t = await ownedTrack(c, c.req.param("id"));
 	const v = await ownedVersion(c, c.req.param("versionId"));
 	if (v.track_id !== t.id) fail(404, "not_found", "Version not found.");
-	const input = await body(c, z.object({ durationMs, peaks, analysis, bpm, key: musicalKey, bars, fileBars: bars, label: oneLine(MAX_VERSION_LABEL), name: oneLine(MAX_VERSION_NAME) }));
+	const input = await body(c, z.object({ durationMs, peaks, analysis, bpm, key: musicalKey, bars, fileBars: bars, label: oneLine(MAX_VERSION_LABEL), name: oneLine(MAX_VERSION_NAME), madeFor: z.string().max(64).nullable().optional() }));
 	const { DB } = c.env;
 	const stmts = [
 		DB.prepare("UPDATE track_versions SET duration_ms = COALESCE(?, duration_ms), peaks = COALESCE(?, peaks) WHERE id = ?").bind(
@@ -543,6 +561,7 @@ tracks.patch("/:id/versions/:versionId", async (c) => {
 	if (input.bars !== undefined) stmts.push(input.bars ? barsUpdate(DB, v.id, input.bars) : DB.prepare("UPDATE track_versions SET bars = NULL WHERE id = ?").bind(v.id));
 	if (input.label !== undefined) stmts.push(DB.prepare("UPDATE track_versions SET label = ? WHERE id = ?").bind(input.label, v.id));
 	if (input.name !== undefined) stmts.push(DB.prepare("UPDATE track_versions SET name = ? WHERE id = ?").bind(input.name, v.id));
+	if (input.madeFor !== undefined) stmts.push(DB.prepare("UPDATE track_versions SET made_for = ? WHERE id = ?").bind(input.madeFor, v.id));
 	if (input.analysis) stmts.push(analysisUpdate(DB, v.id, input.analysis));
 	if (input.bpm !== undefined) {
 		// Clearing a typed tempo also clears analyzed_at so a client re-detects it.

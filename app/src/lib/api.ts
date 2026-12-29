@@ -129,6 +129,8 @@ export interface VersionPatch {
   /** What the owner calls it, instead of "v6" and the file's name (null clears it). */
   label?: string | null;
   name?: string | null;
+  /** A stem's file: the version of the song it was made for. */
+  madeFor?: string | null;
 }
 
 // Edits go through the outbox, so they aren't lost without a connection. They give up on a stalled one sooner.
@@ -180,6 +182,8 @@ export const api = {
   /** To Recently deleted, or gone right away with `forever`. */
   deleteTrack: (id: string, forever = false) => isLocalId(id) ? local.remove(id) : request<void>('DELETE', `/api/tracks/${id}${forever ? '?forever=1' : ''}`),
   versions: (id: string) => isLocalId(id) ? local.versions(id) : outbox.fetchVersions(id, () => request<TrackVersion[]>('GET', `/api/tracks/${id}/versions`)),
+  /** Every file of every stem of a song. */
+  stemFiles: (id: string) => isLocalId(id) ? local.stemFiles(id) : request<TrackVersion[]>('GET', `/api/tracks/${id}/stems`),
   setCurrentVersion: (id: string, versionId: string) => isLocalId(id) ? local.setCurrent(id, versionId) : song(request<Track>('POST', `/api/tracks/${id}/current`, { versionId })),
   deleteVersion: (id: string, versionId: string) => isLocalId(id) ? local.deleteVersion(id, versionId) : song(request<Track | undefined>('DELETE', `/api/tracks/${id}/versions/${versionId}`)),
   patchVersion(id: string, versionId: string, patch: VersionPatch) {

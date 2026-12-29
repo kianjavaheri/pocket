@@ -29,6 +29,8 @@ export interface StemMatch {
 	stemKey: string;
 	/** Exact song name plus a stem word. Otherwise (no stem word, or a near-miss spelling) ask first. */
 	sure: boolean;
+	/** The song's own number in there, as typed ("8" in "chowa_8 synth", "v8"). */
+	version: string | null;
 }
 
 const tokens = (s: string) => s.toLowerCase().split(/[^a-z0-9#]+/).filter(Boolean);
@@ -116,6 +118,6 @@ export class StemMatcher {
 		const stemTitle = restAfter(title, used) || restTokens.join(" ");
 		const stemKey = titleKey(stemTitle) || restTokens.join(" ");
 		const sure = !best.fuzzy && restTokens.some((w) => STEM_WORDS.has(w));
-		return { songId: best.song.id, stemTitle, stemKey, sure };
+		return { songId: best.song.id, stemTitle, stemKey, sure, version: used > best.used ? t[best.used]! : null };
 	}
 }

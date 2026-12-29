@@ -46,6 +46,8 @@ export interface TrackVersion {
 	keyManual: boolean;
 	/** Where its bars and sections are (see bars.ts). Null or missing: the file hasn't been read for them yet. */
 	bars?: BarInfo | null;
+	/** On a stem's file: the version of the song its owner said it was made for. Read `versionOfStem` (stemVersions.ts). */
+	madeFor?: string | null;
 	createdAt: number;
 	/** Signed, expiring URL that streams/downloads this version (supports Range). */
 	url: string;
@@ -168,6 +170,13 @@ export function producersOf(t: { producer?: string | null }): string[] {
 export const vocalistsOf = (t: { vocalist?: string | null }) => producersOf({ producer: t.vocalist });
 export const joinProducers = (names: string[]): string | null => producersOf({ producer: names.join(",") }).join(", ") || null;
 export const hasProducer = (t: { producer?: string | null }, name: string) => producersOf(t).some((x) => x.toLowerCase() === name.toLowerCase());
+/**
+ * Everyone who had a part in a song, each once: one person can produce one song and rap on the next. Names are all there is
+ * to go by, whatever their capitals.
+ */
+export const peopleOf = (t: { producer?: string | null; vocalist?: string | null; artist?: string | null }): string[] =>
+	producersOf({ producer: [t.producer, t.vocalist, t.artist].filter(Boolean).join(",") });
+export const hasPerson = (t: Parameters<typeof peopleOf>[0], name: string) => peopleOf(t).some((x) => x.toLowerCase() === name.toLowerCase());
 /** How a person's own name is written in there: a comma would make two of it. */
 export const producerName = (name: string) => name.replace(/,/g, " ").replace(/\s+/g, " ").trim();
 /** The list with one of them called something else, or null when they aren't in it. */
@@ -365,6 +374,8 @@ export interface CreateUploadRequest {
 	 * (numbered before newer versions, not made current over them).
 	 */
 	exportedAt?: number;
+	/** A stem's file: the version of the song it was made for. Ignored when it turns out not to be one of that song's. */
+	madeFor?: string;
 }
 
 /** Which of these files (by filename + size) are already in the library. */
@@ -395,6 +406,8 @@ export interface CompleteUploadRequest {
 	analysis?: AudioAnalysis | null;
 	/** Read from the file by the client. */
 	bars?: BarInfo | null;
+	/** File it under this song as a stem, whatever it's called. (Start such an upload with `forceNewTrack`.) */
+	stemOf?: string;
 }
 
 /** completeUpload's response: the track, plus a note if the render matched the previous version. */

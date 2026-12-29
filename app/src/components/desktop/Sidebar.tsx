@@ -9,6 +9,7 @@ import { CollectionCover, createCollection, openCollectionActions, playCollectio
 import { Avatar } from '@/components/Cover';
 import { addSongs } from '@/components/localSongs';
 import { IconButton, Text } from '@/components/primitives';
+import { personPath, songsWith } from '@/components/producers';
 import { StatusIcon } from '@/components/StatusIcon';
 import { createTag } from '@/components/TagManager';
 import { UploadTray } from '@/components/UploadTray';
@@ -49,6 +50,7 @@ export const playTag = (id: string) => {
   const { tracks, stems } = useLibrary.getState();
   playPage(`/tag/${id}`, [...tracks, ...stems].filter((t) => t.tagIds.includes(id)));
 };
+export const playPerson = (name: string) => playPage(personPath(name), songsWith(name, useLibrary.getState()));
 export const playRecent = () => {
   const ids = recentlyPlayed().slice(0, 100);
   if (ids.length) void usePlayer.getState().playTracks(ids, undefined, '/recent');
@@ -68,7 +70,7 @@ export const goToLibrary = () => goTo('/');
 /** ⌘F: search the list on screen, or the whole library from a track page. */
 export function searchLibrary() {
   const path = useUi.getState().path;
-  const onList = path === '/' || /^\/(status|tag|collections\/[^/]+$)/.test(path) || path === '/recent';
+  const onList = path === '/' || /^\/(status|tag|person\/[^/]+$|collections\/[^/]+$)/.test(path) || path === '/recent';
   focusListSearch(); // a list that isn't on screen yet picks this up when it appears
   if (!onList) router.push('/');
 }

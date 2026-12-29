@@ -46,17 +46,18 @@ user('u', 'Kian J');
 await tick();
 is('waits for the songs', saved, []);
 useLibrary.setState({ userId: 'u', upsertTrack, refresh: async () => void refreshed++, stems: [], tracks: [
-  { id: 'local-1', producer: 'kian99' }, { id: 'local-2', producer: 'Jared' }, { id: 'local-3', producer: null }, { id: 'c1', producer: 'Jared, Kian99' },
+  { id: 'local-1', producer: 'kian99' }, { id: 'local-2', producer: 'Jared' }, { id: 'local-3', producer: null }, { id: 'c1', producer: 'Jared, Kian99' }, { id: 'local-4', producer: null, vocalist: 'Mia, kian99' },
 ] });
 await tick();
-is('only the one on this device is saved here', saved, [['local-1', { producer: 'Kian J' }]]);
-is('all of them show it', useLibrary.getState().tracks.map((t) => t.producer), ['Kian J', 'Jared', null, 'Jared, Kian J']);
+is('only the one on this device is saved here', saved, [['local-1', { producer: 'Kian J' }], ['local-4', { vocalist: 'Mia, Kian J' }]]);
+is('all of them show it', useLibrary.getState().tracks.map((t) => t.producer), ['Kian J', 'Jared', null, 'Jared, Kian J', null]);
+is('on the vocals too', useLibrary.getState().tracks[4].vocalist, 'Mia, Kian J');
 is('then asks the server', refreshed, 1);
 user('u', 'Kian J');
 user(null);
 user('other', 'Someone');
 await tick();
-is('another account is not a new name', [saved.length, refreshed], [1, 1]);
+is('another account is not a new name', [saved.length, refreshed], [2, 1]);
 
 console.log(`own name: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

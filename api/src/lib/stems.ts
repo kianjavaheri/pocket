@@ -107,7 +107,7 @@ export async function sameAudio(bucket: R2Bucket, a: string, b: string): Promise
 	return !!x && !!y && x.size === y.size && x.etag === y.etag;
 }
 
-type VersionLite = { id: string; r2_key: string; bpm: number | null; bpm_manual: number; musical_key: string | null; key_manual: number; size_bytes: number; peaks: string; bars: string | null; label: string | null; name: string | null };
+type VersionLite = { id: string; r2_key: string; bpm: number | null; bpm_manual: number; musical_key: string | null; key_manual: number; size_bytes: number; peaks: string; bars: string | null; label: string | null; name: string | null; made_for: string | null };
 
 /**
  * Delete versions of a track whose audio is identical to an earlier version, keeping the earlier one.
@@ -115,7 +115,7 @@ type VersionLite = { id: string; r2_key: string; bpm: number | null; bpm_manual:
  */
 async function dropDuplicateVersions(DB: D1Database, trackId: string, waitUntil: (p: Promise<unknown>) => void, bucket: R2Bucket): Promise<Map<string, string>> {
 	const { results } = await DB.prepare(
-		`SELECT id, r2_key, bpm, bpm_manual, musical_key, key_manual, size_bytes, peaks, bars, label, name FROM track_versions
+		`SELECT id, r2_key, bpm, bpm_manual, musical_key, key_manual, size_bytes, peaks, bars, label, name, made_for FROM track_versions
 		 WHERE track_id = ? AND status = 'ready' AND peaks IS NOT NULL ORDER BY created_at, id`,
 	)
 		.bind(trackId)
@@ -141,7 +141,9 @@ async function dropDuplicateVersions(DB: D1Database, trackId: string, waitUntil:
 		if (d.key_manual) stmts.push(DB.prepare("UPDATE track_versions SET musical_key = ?, key_manual = 1 WHERE id = ? AND key_manual = 0").bind(d.musical_key, keep));
 		if (d.bars) stmts.push(DB.prepare("UPDATE track_versions SET bars = ?1 WHERE id = ?2 AND (bars IS NULL OR (json_extract(?1, '$.manual') = 1 AND json_extract(bars, '$.manual') IS NULL))").bind(d.bars, keep));
 		if (d.label || d.name) stmts.push(DB.prepare("UPDATE track_versions SET label = COALESCE(label, ?), name = COALESCE(name, ?) WHERE id = ?").bind(d.label, d.name, keep));
+		if (d.made_for) stmts.push(DB.prepare("UPDATE track_versions SET made_for = COALESCE(made_for, ?) WHERE id = ?").bind(d.made_for, keep));
 		stmts.push(
+			DB.prepare("UPDATE track_versions SET made_for = ?1 WHERE made_for = ?2").bind(keep, d.id),
 			DB.prepare("UPDATE notes SET version_id = ?1 WHERE version_id = ?2").bind(keep, d.id),
 			DB.prepare("UPDATE notes SET done_version_id = ?1 WHERE done_version_id = ?2").bind(keep, d.id),
 			DB.prepare("DELETE FROM track_versions WHERE id = ?").bind(d.id),
@@ -364,14 +366,17 @@ export async function regroup(
 	return result;
 }
 
-/** Make `track` a stem of `songId` (owner confirmed), naming it by what follows the song's name. */
-export async function fileAsStem(env: Env, userId: string, trackId: string, songId: string, waitUntil: (p: Promise<unknown>) => void) {
+/**
+ * Make `track` a stem of `songId` (owner confirmed), naming it by what follows the song's name. Null when that can't be;
+ * otherwise the versions dropped because the same audio was already there → the version kept.
+ */
+export async function fileAsStem(env: Env, userId: string, trackId: string, songId: string, waitUntil: (p: Promise<unknown>) => void): Promise<Map<string, string> | null> {
 	const { DB } = env;
 	const [track, song] = await Promise.all([
 		DB.prepare("SELECT * FROM tracks WHERE id = ? AND user_id = ?").bind(trackId, userId).first<Row>(),
 		DB.prepare("SELECT * FROM tracks WHERE id = ? AND user_id = ? AND parent_id IS NULL").bind(songId, userId).first<Row>(),
 	]);
-	if (!track || !song || track.id === song.id) return false;
+	if (!track || !song || track.id === song.id) return null;
 	// Its own stems (if any) move up to the new song.
 	const names = await DB.prepare("SELECT track_id, filename FROM track_versions WHERE track_id = ? AND status = 'ready' ORDER BY created_at DESC")
 		.bind(song.id)
@@ -389,8 +394,7 @@ export async function fileAsStem(env: Env, userId: string, trackId: string, song
 			track.id,
 		),
 	]);
-	if (existing) await mergeTracks(DB, env.BUCKET, existing, [{ ...track, parent_id: song.id }], waitUntil);
-	return true;
+	return existing ? mergeTracks(DB, env.BUCKET, existing, [{ ...track, parent_id: song.id }], waitUntil) : new Map();
 }
 
 /** Owner says this is its own song: back to the top level under its file name, never auto-filed again. */
