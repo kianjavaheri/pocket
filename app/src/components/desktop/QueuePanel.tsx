@@ -14,12 +14,11 @@ import { Cover } from '../Cover';
 import { useFromName } from '../fromName';
 import { IconButton, Text } from '../primitives';
 import { producerText } from '../producers';
-import { type Upcoming, useUpcoming } from '../queue';
+import { queueKeys, type Upcoming, useUpcoming } from '../queue';
 import { dom, dragRegion, leaveField, noSelect } from './dom';
 import { TAB_BAR_HEIGHT } from './TabBar';
 import { openTrackInNewTab, useTabs } from './tabs';
 
-export const QUEUE_W = 320;
 const ROW = 58;
 const HEADING = 42;
 /** Far more than anyone looks through. */
@@ -137,7 +136,7 @@ export function QueuePanel() {
     <View style={[styles.panel, noSelect]} aria-label="Queue" role="complementary">
       {/* Goes on where the tab bar ends, with the same button the sidebar has on the other side. */}
       <View style={styles.head} {...dragRegion}>
-        <IconButton label="Close queue" onPress={close}>
+        <IconButton label="Close queue" hint={`Close queue (${queueKeys})`} onPress={close}>
           <PanelRight size={15} color={colors.textDim} strokeWidth={1.8} />
         </IconButton>
         <View style={{ flex: 1, alignSelf: 'stretch' }} {...dragRegion} />
@@ -157,12 +156,12 @@ export function QueuePanel() {
             <View ref={(el) => void (list.current = el as unknown as HTMLElement | null)} style={{ height }}>
               {inQueue ? (
                 <Place top={0}>
-                  <Heading button={{ label: 'Clear queue', onPress: () => p.removeQueued(rows.slice(0, queued).map((r) => r.at), rows.slice(0, queued).map((r) => r.trackId)) }}>Next in queue</Heading>
+                  <Heading button={{ label: 'Clear queue', hint: 'Take out the songs you added', onPress: () => p.removeQueued(rows.slice(0, queued).map((r) => r.at), rows.slice(0, queued).map((r) => r.trackId)) }}>Next in queue</Heading>
                 </Place>
               ) : null}
               {hasRest ? (
                 <Place top={restAt}>
-                  <Heading button={shuffle ? { label: 'Reshuffle', icon: <Shuffle size={12} color={colors.textDim} strokeWidth={2.2} />, onPress: () => p.reshuffle() } : undefined}>{from ? `Next from: ${from}` : 'Next up'}</Heading>
+                  <Heading button={shuffle ? { label: 'Reshuffle', hint: 'Shuffle them again', icon: <Shuffle size={12} color={colors.textDim} strokeWidth={2.2} />, onPress: () => p.reshuffle() } : undefined}>{from ? `Next from: ${from}` : 'Next up'}</Heading>
                 </Place>
               ) : null}
               {/* In a fixed order, so moving one never takes it out of the page. */}
@@ -203,7 +202,7 @@ const Place = ({ top, held, children }: { top: number; held?: boolean; children:
   <View style={[styles.place, { transform: [{ translateY: top }], zIndex: held ? 2 : 0 }, held ? null : (glide as object)]}>{children}</View>
 );
 
-function Heading({ button, children }: { button?: { label: string; icon?: ReactNode; onPress: () => void }; children: ReactNode }) {
+function Heading({ button, children }: { button?: { label: string; hint: string; icon?: ReactNode; onPress: () => void }; children: ReactNode }) {
   const [hover, setHover] = useState(false);
   return (
     <View style={styles.heading}>
@@ -212,7 +211,7 @@ function Heading({ button, children }: { button?: { label: string; icon?: ReactN
       </Text>
       {button ? (
         <View
-          {...dom({ onClick: button.onPress, onMouseEnter: () => setHover(true), onMouseLeave: () => setHover(false), role: 'button', 'aria-label': button.label })}
+          {...dom({ onClick: button.onPress, onMouseEnter: () => setHover(true), onMouseLeave: () => setHover(false), role: 'button', 'aria-label': button.label, title: button.hint })}
           style={[styles.headingButton, hover && { backgroundColor: colors.surfaceHigh }]}>
           {button.icon}
           <Text style={{ fontFamily: fonts.medium, fontSize: 12, color: hover ? colors.text : colors.textDim }}>{button.label}</Text>
@@ -250,8 +249,11 @@ const Row = memo(
             e.preventDefault();
             openTrackActions(track, {
               extra: [
-                { label: 'Open', icon: <SquareArrowOutUpRight {...ic} />, onPress: () => router.push(`/track/${id}`) },
-                { label: 'Open in new tab', icon: <SquarePlus {...ic} />, onPress: () => openTrackInNewTab(id) },
+                { label: 'Open', icon: <SquareArrowOutUpRight {...ic} />, onPress: () => {
+                  useTabs.setState({ listening: false });
+                  router.push(`/track/${id}`);
+                } },
+                { label: 'Open in background tab', icon: <SquarePlus {...ic} />, onPress: () => openTrackInNewTab(id, false) },
                 ...(at != null ? [{ label: 'Remove from queue', icon: <X {...ic} />, onPress: remove }] : []),
               ],
             });
@@ -263,7 +265,7 @@ const Row = memo(
         <View>
           <Cover title={track.title} url={track.coverUrl} size={42} radius={6} />
           {hover && !still && at != null ? (
-            <View {...dom({ onClick: (e: MouseEvent) => (e.stopPropagation(), play()), role: 'button', 'aria-label': `Play ${track.title}` })} style={styles.over}>
+            <View {...dom({ onClick: (e: MouseEvent) => (e.stopPropagation(), play()), role: 'button', 'aria-label': `Play ${track.title}`, title: `Play ${track.title}` })} style={styles.over}>
               <Play size={16} color="#FFF" fill="#FFF" strokeWidth={0} />
             </View>
           ) : null}
@@ -293,7 +295,7 @@ const glide = { transitionProperty: 'transform', transitionDuration: '180ms', tr
 
 const styles = StyleSheet.create({
   panel: { flex: 1, backgroundColor: colors.panel, borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: colors.border },
-  head: { height: TAB_BAR_HEIGHT, flexDirection: 'row', alignItems: 'center', paddingLeft: 8, paddingRight: 16, paddingTop: isDesktop && !isMacDesktop ? 4 : 0, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+  head: { height: TAB_BAR_HEIGHT, flexDirection: 'row', alignItems: 'center', paddingLeft: 8, paddingRight: 16, paddingTop: isDesktop && !isMacDesktop ? 4 : 0 },
   left: { fontSize: 12, color: colors.textDim, fontVariant: ['tabular-nums'] },
   title: { fontFamily: fonts.bold, fontSize: 20, letterSpacing: -0.6, color: colors.text, paddingHorizontal: 8, paddingTop: 16, paddingBottom: 4 },
   heading: { height: HEADING, flexDirection: 'row', alignItems: 'center', gap: 8, paddingLeft: 8, paddingRight: 2 },

@@ -1,5 +1,5 @@
 import { Pause, Play } from 'lucide-react-native';
-import type { Track } from '@shared/types';
+import { type Track, type TrackVersion, versionTitle } from '@shared/types';
 import { useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { GestureDetector } from 'react-native-gesture-handler';
@@ -72,15 +72,15 @@ function Progress() {
   return <Animated.View onLayout={(e) => setWidth(e.nativeEvent.layout.width)} style={[{ height: 2, borderRadius: 1, backgroundColor: colors.text, opacity: width ? 1 : 0 }, style]} />;
 }
 
-const versionText = (track: Track, n: number | undefined) => (track.versionCount > 1 && n ? `Version ${n}` : null);
+const versionText = (track: Track, v: TrackVersion | null | undefined) => (track.versionCount > 1 && v ? versionTitle(v) : null);
 
 function Song({ id, current }: { id: string; current: boolean }) {
   const track = useLibrary((s) => findTrack(s, id));
-  const playing = usePlayer((s) => (current ? s.queue[s.index]?.version.versionNumber : undefined));
+  const playing = usePlayer((s) => (current ? s.queue[s.index]?.version : undefined));
   const device = useElsewhere();
   if (!track) return null;
   const elsewhere = current ? device : null;
-  const about = elsewhere ?? [track.artist, versionText(track, playing ?? track.currentVersion?.versionNumber)].filter(Boolean).join(' · ');
+  const about = elsewhere ?? [track.artist, versionText(track, playing ?? track.currentVersion)].filter(Boolean).join(' · ');
   return (
     <View style={styles.song}>
       <Cover title={track.title} url={track.coverUrl} size={44} radius={6} />

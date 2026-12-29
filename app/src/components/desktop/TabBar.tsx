@@ -1,20 +1,20 @@
-import { STATUS_COLORS, TRACK_STATUSES, type TrackStatus } from '@shared/types';
-import { AudioLines, ChevronLeft, ChevronRight, Folder, History, Layers, Library, ListTodo, MoreHorizontal, PanelLeft, Plus, Trash2, X } from 'lucide-react-native';
+import { ChevronLeft, ChevronRight, EyeOff, Layers, MoreHorizontal, Pin, PinOff, Plus, X } from 'lucide-react-native';
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, TextInput, View } from 'react-native';
 
-import { CollectionCover } from '@/components/collections';
 import { Cover } from '@/components/Cover';
 import { IconButton, Text } from '@/components/primitives';
-import { isDesktop, isMacDesktop, modKey } from '@/lib/desktop';
-import { findTrack, useLibrary } from '@/stores/library';
+import { isDesktop, isMacDesktop, modKey, shiftKeys } from '@/lib/desktop';
+import { findTrack, trackById, useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
-import { type SheetAction, ui, useUi } from '@/stores/ui';
+import { type SheetAction, ui } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
 import { dom, dragRegion, leaveField, noSelect } from './dom';
 import {
   activateTab,
   addTabsToGroup,
+  canGoBack,
+  canGoForward,
   closeOtherTabs,
   closeTab,
   closeTabs,
@@ -23,19 +23,19 @@ import {
   deleteGroup,
   editGroupName,
   GROUP_COLORS,
-  isTabPath,
   moveGroup,
   moveTabToStrip,
   newEmptyTab,
   newTabInGroup,
   openingTabs,
+  pinTabs,
   removeFromGroup,
   type StripItem,
   tabBack,
   tabForward,
   type TabGroup,
   toggleGroupCollapsed,
-  toggleSidebar,
+  toggleTabBar,
   toggleTabSelected,
   trackIdOf,
   ungroup,
@@ -48,35 +48,53 @@ import { useTrackDrag } from './trackDrag';
 
 export const TAB_BAR_HEIGHT = isDesktop ? 46 : 40;
 /** Where the macOS traffic lights end (they're placed in tauri.conf.json). */
-export const TRAFFIC_LIGHTS_WIDTH = 72;
+const TRAFFIC_LIGHTS_END = 74;
+/** The sidebar folded up (SidebarRail.tsx). */
+export const RAIL_W = 60;
 
 const SLIDE_EASE = 'cubic-bezier(0.2, 0.8, 0.2, 1)';
+export const tabBarKeys = shiftKeys('B');
 const GROUP_SLIDE_MS = 220;
 const TAB_SLIDE_MS = 200;
 const ic = { size: 20, color: colors.text, strokeWidth: 1.6 };
 /** Room on each side of the line between two tabs. */
 const GAP = 4;
-const DIVIDER = '#34343A';
+const DIVIDER = '#2A2A30';
 const groupLabel = (g: TabGroup) => g.name || 'Unnamed group';
 const stripKey = (item: StripItem) => `${item.kind}:${item.id}`;
 
-/** Orca-style tab strip across the top of the workspace. Doubles as the window drag area. */
+/** The songs you have open, across the top of the workspace. Doubles as the window drag area. */
 export function TabBar({ sidebarOpen }: { sidebarOpen: boolean }) {
   const tabs = useTabs((s) => s.tabs);
   const groups = useTabs((s) => s.groups);
   const order = useTabs((s) => s.order);
   const closing = useTabs((s) => s.closing);
   const active = useTabs((s) => s.active);
-  const onTabRoute = useUi((s) => isTabPath(s.path));
-  const canGoBack = useTabs((s) => onTabRoute && !!s.tabs.find((t) => t.id === s.active)?.back.length);
-  const canGoForward = useTabs((s) => onTabRoute && !!s.tabs.find((t) => t.id === s.active)?.forward.length);
+  const back = useTabs(canGoBack);
+  const forward = useTabs(canGoForward);
   const drag = useTabDrag();
   const trackDragGroup = useTrackDrag((s) => s.overGroup);
   const trackDragStrip = useTrackDrag((s) => s.overStrip);
 
   const tabById = new Map(tabs.map((t) => [t.id, t]));
   const groupById = new Map(groups.map((g) => [g.id, g]));
-  const closable = tabs.length > 1 || tabs[0]?.path !== '/';
+  const hidden = useTabs((s) => s.tabsHidden);
+  /** On a Mac the window's own buttons are here while the sidebar is folded up: the bar stays then, only without tabs. */
+  const stays = isMacDesktop && !sidebarOpen;
+
+  // The tab you're on is always in view, also when there are more than fit.
+  useEffect(() => {
+    if (hidden) return;
+    const later = setTimeout(() => {
+      const box = document.querySelector('[data-tab-strip]')?.firstElementChild;
+      const tab = box?.querySelector(`[data-tab-id="${CSS.escape(active)}"]`)?.getBoundingClientRect();
+      if (!box || !tab) return;
+      const { left, right } = box.getBoundingClientRect();
+      const by = tab.left < left ? tab.left - left - 10 : tab.right > right ? tab.right - right + 10 : 0;
+      if (by) box.scrollBy({ left: by, behavior: 'smooth' });
+    }, TAB_SLIDE_MS + 60);
+    return () => clearTimeout(later);
+  }, [active, hidden]);
 
   // Build top-level strip items in `order`, weaving in any loose closing tabs at their former spot.
   const looseClosing = closing.filter((c) => !c.groupId);
@@ -121,101 +139,90 @@ export function TabBar({ sidebarOpen }: { sidebarOpen: boolean }) {
 
   return (
     <>
-      <View style={[styles.bar, noSelect]} {...dragRegion}>
-        {!sidebarOpen ? (
-          <View style={styles.lead} {...dragRegion}>
-            {isMacDesktop ? (
-              <>
-                <View style={{ width: TRAFFIC_LIGHTS_WIDTH - 6 }} {...dragRegion} />
-                <Text style={styles.brand} {...dragRegion}>
-                  Pocket
-                </Text>
-              </>
-            ) : null}
-            <IconButton label={`Show sidebar (${modKey}\\)`} onPress={() => toggleSidebar(false)}>
-              <PanelLeft size={15} color={colors.textDim} strokeWidth={1.8} />
-            </IconButton>
-          </View>
-        ) : null}
-        <View style={styles.navArrows}>
-          <IconButton label={`Back (${modKey}[)`} onPress={tabBack} size={26}>
-            <ChevronLeft size={16} color={canGoBack ? colors.textDim : colors.textFaint} strokeWidth={2} style={{ opacity: canGoBack ? 1 : 0.45 }} />
-          </IconButton>
-          <IconButton label={`Forward (${modKey}])`} onPress={tabForward} size={26}>
-            <ChevronRight size={16} color={canGoForward ? colors.textDim : colors.textFaint} strokeWidth={2} style={{ opacity: canGoForward ? 1 : 0.45 }} />
-          </IconButton>
-        </View>
-        <View {...dom({ dataSet: { tabStrip: '' } })} style={{ flexShrink: 1, flexDirection: 'row', alignItems: 'center' }}>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, flexShrink: 1 }} contentContainerStyle={styles.strip}>
-            {renderedStrip.map((entry, i) => {
-              if (entry.kind === 'tab') {
-                const prev = renderedStrip[i - 1];
-                // A closed group ends in its coloured chip, which needs no line after it.
-                const line = prev?.kind === 'tab' || (!!prev?.tabs.length && !prev.group.collapsed);
-                const dropBefore = !entry.exiting && drag.over?.kind === 'strip' && drag.over.before?.kind === 'tab' && drag.over.before.id === entry.tab.id;
-                return (
-                  <AnimatedTab key={entry.tab.id} tabId={entry.tab.id} exiting={entry.exiting} gap={GAP}>
-                    <Tab
-                      tab={entry.tab}
-                      divider={prev ? (line ? 'line' : 'space') : null}
-                      active={!entry.exiting && onTabRoute && entry.tab.id === active}
-                      closable={closable && !entry.exiting}
-                      drag={drag}
-                      dropBefore={dropBefore ? colors.text : null}
-                      dropAfter={null}
-                    />
-                  </AnimatedTab>
-                );
-              }
-              const { group, tabs: groupTabs } = entry;
-              const liveCount = groupTabs.filter((x) => !x.exiting).length;
-              const dropIntoGroup = (drag.over?.kind === 'group-add' && drag.over.groupId === group.id) || trackDragGroup === group.id;
-              const dropBeforeGroup = drag.over?.kind === 'strip' && drag.over.before?.kind === 'group' && drag.over.before.id === group.id;
-              const dropAtGroupEnd = drag.over?.kind === 'group-add' && drag.over.groupId === group.id && drag.over.beforeTabId === null;
-              const draggingGroup = drag.dragging?.kind === 'group' && drag.dragging.id === group.id;
+      <View {...dom({ dataSet: { tabBar: '' }, 'aria-hidden': hidden && !stays })} style={[styles.shade, hidden && !stays && (styles.away as object)]}>
+        <View style={[styles.bar, noSelect]} {...dragRegion}>
+          {/* The window's own buttons are wider than the rail under them. */}
+          {isMacDesktop && !sidebarOpen ? <View style={{ width: TRAFFIC_LIGHTS_END - RAIL_W }} {...dragRegion} /> : null}
+          <View {...dragRegion} style={[styles.tabs, hidden && stays && ({ visibility: 'hidden' } as object)]}>
+            <View style={styles.navArrows}>
+              <IconButton label={`Back (${modKey}[)`} onPress={tabBack} size={26}>
+                <ChevronLeft size={16} color={back ? colors.textDim : colors.textFaint} strokeWidth={2} style={{ opacity: back ? 1 : 0.45 }} />
+              </IconButton>
+              <IconButton label={`Forward (${modKey}])`} onPress={tabForward} size={26}>
+                <ChevronRight size={16} color={forward ? colors.textDim : colors.textFaint} strokeWidth={2} style={{ opacity: forward ? 1 : 0.45 }} />
+              </IconButton>
+            </View>
+            <View {...dom({ dataSet: { tabStrip: '' } })} style={{ flexShrink: 1, flexDirection: 'row', alignItems: 'center' }}>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, flexShrink: 1 }} contentContainerStyle={styles.strip}>
+                {renderedStrip.map((entry, i) => {
+                  if (entry.kind === 'tab') {
+                    const prev = renderedStrip[i - 1];
+                    // A closed group ends in its coloured chip, which needs no line after it.
+                    const line = prev?.kind === 'tab' || (!!prev?.tabs.length && !prev.group.collapsed);
+                    const dropBefore = !entry.exiting && drag.over?.kind === 'strip' && drag.over.before?.kind === 'tab' && drag.over.before.id === entry.tab.id;
+                    return (
+                      <AnimatedTab key={entry.tab.id} tabId={entry.tab.id} exiting={entry.exiting} gap={GAP}>
+                        <Tab
+                          tab={entry.tab}
+                          divider={prev ? (line ? 'line' : 'space') : null}
+                          active={!entry.exiting && entry.tab.id === active}
+                          closable={!entry.exiting}
+                          drag={drag}
+                          dropBefore={dropBefore ? colors.text : null}
+                          dropAfter={null}
+                        />
+                      </AnimatedTab>
+                    );
+                  }
+                  const { group, tabs: groupTabs } = entry;
+                  const liveCount = groupTabs.filter((x) => !x.exiting).length;
+                  const dropIntoGroup = (drag.over?.kind === 'group-add' && drag.over.groupId === group.id) || trackDragGroup === group.id;
+                  const dropBeforeGroup = drag.over?.kind === 'strip' && drag.over.before?.kind === 'group' && drag.over.before.id === group.id;
+                  const dropAtGroupEnd = drag.over?.kind === 'group-add' && drag.over.groupId === group.id && drag.over.beforeTabId === null;
+                  const draggingGroup = drag.dragging?.kind === 'group' && drag.dragging.id === group.id;
 
-              return (
-                <View key={group.id} {...dom({ dataSet: { groupRun: group.id } })} style={[styles.groupRun, draggingGroup && { opacity: 0.35 }]}>
-                  {dropBeforeGroup ? <View style={[styles.insertBar, { backgroundColor: colors.text }]} /> : null}
-                  <GroupChip group={group} count={liveCount} drop={dropIntoGroup} drag={drag} />
-                  {groupTabs.length ? (
-                    <GroupTabs collapsed={group.collapsed}>
-                      {groupTabs.map(({ tab: t, exiting }, idx) => {
-                        const isLastLive = !exiting && groupTabs.slice(idx + 1).every((x) => x.exiting);
-                        const dropBeforeTab =
-                          !exiting && drag.over?.kind === 'group-add' && drag.over.groupId === group.id && drag.over.beforeTabId === t.id;
-                        const dropAfterTab = isLastLive && dropAtGroupEnd;
-                        return (
-                          <AnimatedTab key={t.id} tabId={t.id} exiting={exiting} gap={GAP}>
-                            <Tab
-                              tab={t}
-                              divider={idx ? 'line' : null}
-                              active={!exiting && onTabRoute && t.id === active}
-                              closable={closable && !exiting}
-                              drag={drag}
-                              dropBefore={dropBeforeTab ? group.color : null}
-                              dropAfter={dropAfterTab ? group.color : null}
-                            />
-                          </AnimatedTab>
-                        );
-                      })}
-                    </GroupTabs>
-                  ) : null}
-                  {/* Chrome-style line under the group's chip and tabs. */}
-                  <View pointerEvents="none" style={[styles.groupLine, { backgroundColor: group.color }]} />
-                </View>
-              );
-            })}
-            {dropAtStripEnd ? <View style={[styles.insertBar, { backgroundColor: colors.text }]} /> : null}
-          </ScrollView>
+                  return (
+                    <View key={group.id} {...dom({ dataSet: { groupRun: group.id } })} style={[styles.groupRun, draggingGroup && { opacity: 0.35 }]}>
+                      {dropBeforeGroup ? <View style={[styles.insertBar, { backgroundColor: colors.text }]} /> : null}
+                      <GroupChip group={group} count={liveCount} drop={dropIntoGroup} drag={drag} />
+                      {groupTabs.length ? (
+                        <GroupTabs collapsed={group.collapsed}>
+                          {groupTabs.map(({ tab: t, exiting }, idx) => {
+                            const isLastLive = !exiting && groupTabs.slice(idx + 1).every((x) => x.exiting);
+                            const dropBeforeTab =
+                              !exiting && drag.over?.kind === 'group-add' && drag.over.groupId === group.id && drag.over.beforeTabId === t.id;
+                            const dropAfterTab = isLastLive && dropAtGroupEnd;
+                            return (
+                              <AnimatedTab key={t.id} tabId={t.id} exiting={exiting} gap={GAP}>
+                                <Tab
+                                  tab={t}
+                                  divider={idx ? 'line' : null}
+                                  active={!exiting && t.id === active}
+                                  closable={!exiting}
+                                  drag={drag}
+                                  dropBefore={dropBeforeTab ? group.color : null}
+                                  dropAfter={dropAfterTab ? group.color : null}
+                                />
+                              </AnimatedTab>
+                            );
+                          })}
+                        </GroupTabs>
+                      ) : null}
+                      {/* Chrome-style line under the group's chip and tabs. */}
+                      <View pointerEvents="none" style={[styles.groupLine, { backgroundColor: group.color }]} />
+                    </View>
+                  );
+                })}
+                {dropAtStripEnd ? <View style={[styles.insertBar, { backgroundColor: colors.text }]} /> : null}
+              </ScrollView>
+            </View>
+            <IconButton label={`New tab (${modKey}T)`} onPress={newEmptyTab} size={26}>
+              <Plus size={14} color={colors.textDim} strokeWidth={2} />
+            </IconButton>
+            <View style={{ flex: 1, alignSelf: 'stretch' }} {...dragRegion} />
+            <TabOptions />
+          </View>
         </View>
-        <IconButton label={`New tab (${modKey}T)`} onPress={newEmptyTab} size={26}>
-          <Plus size={14} color={colors.textDim} strokeWidth={2} />
-        </IconButton>
-        <View style={{ flex: 1, alignSelf: 'stretch' }} {...dragRegion} />
-        <IconButton label="Tab options" onPress={openStripMenu} size={28}>
-          <MoreHorizontal size={16} color={colors.textDim} strokeWidth={2} />
-        </IconButton>
       </View>
       {drag.pos && draggedTab ? <PickedTabGhost tab={draggedTab} x={drag.pos.x} y={drag.pos.y} /> : null}
       {drag.pos && draggedGroup ? <PickedGroupGhost group={draggedGroup} count={draggedGroupCount} x={drag.pos.x} y={drag.pos.y} /> : null}
@@ -421,11 +428,14 @@ function AnimatedTab({ tabId, exiting, gap, children }: { tabId: string; exiting
 function PickedTabGhost({ tab, x, y }: { tab: WorkspaceTab; x: number; y: number }) {
   const { icon, title } = useTabLabel(tab.path);
   return (
-    <View pointerEvents="none" style={[styles.tab, styles.tabActive, styles.pickedGhost, noSelect, { left: x, top: y }]}>
+    <View pointerEvents="none" style={[styles.tab, tab.pinned && styles.tabPinned, styles.tabActive, styles.pickedGhost, noSelect, { left: x, top: y }]}>
       {icon}
-      <Text numberOfLines={1} style={[styles.label, { color: colors.text }]}>
-        {title}
-      </Text>
+      {tab.pinned ? <Pin size={11} color={colors.textDim} strokeWidth={2.2} /> : null}
+      {tab.pinned ? null : (
+        <Text numberOfLines={1} style={[styles.label, { color: colors.text }]}>
+          {title}
+        </Text>
+      )}
     </View>
   );
 }
@@ -485,9 +495,16 @@ function TrackDragGhost() {
 
 // ---------------------------------------------------------------- menus
 
+const TabOptions = () => (
+  <IconButton label="Tab options" onPress={openStripMenu} size={28}>
+    <MoreHorizontal size={16} color={colors.textDim} strokeWidth={2} />
+  </IconButton>
+);
+
 function openStripMenu() {
   const { selected, tabs, active } = useTabs.getState();
   const many = selected.length > 1;
+  const loose = tabs.filter((t) => !t.pinned).length;
   ui.actions({
     actions: [
       many
@@ -506,25 +523,22 @@ function openStripMenu() {
         icon: <Plus {...ic} />,
         onPress: newEmptyTab,
       },
-      ...(tabs.length > 1
-        ? [
-            {
-              label: 'Close other tabs',
-              separatorBefore: true,
-              onPress: () => closeOtherTabs([active]),
-            },
-            {
-              label: 'Close all tabs',
-              onPress: () => closeTabs(tabs.map((t) => t.id)),
-            },
-          ]
-        : []),
+      {
+        label: `Hide tabs (${tabBarKeys})`,
+        icon: <EyeOff {...ic} />,
+        onPress: toggleTabBar,
+      },
+      ...(tabs.some((t) => t.id === active) && loose > 1 ? [{ label: 'Close other tabs', separatorBefore: true, onPress: () => closeOtherTabs([active]) }] : []),
+      // (The pinned ones stay.)
+      ...(loose ? [{ label: 'Close all tabs', separatorBefore: !tabs.some((t) => t.id === active) || loose < 2, onPress: () => closeOtherTabs() }] : []),
     ],
   });
 }
 
 /** ⌘G: group the ⌘-clicked tabs, or start an empty group to fill later. */
 export function groupShortcut() {
+  // Its name is typed in the bar.
+  useTabs.setState({ tabsHidden: false });
   const { selected } = useTabs.getState();
   createGroup(selected.length > 1 ? selected : []);
 }
@@ -534,7 +548,13 @@ function openTabMenu(tab: WorkspaceTab) {
   const ids = selected.length > 1 && selected.includes(tab.id) ? selected : [tab.id];
   const n = ids.length;
   const inGroup = tabs.some((t) => ids.includes(t.id) && t.groupId);
+  const pin = !tab.pinned;
   const actions: SheetAction[] = [
+    {
+      label: `${pin ? 'Pin' : 'Unpin'} ${n > 1 ? `${n} tabs` : 'tab'}`,
+      icon: pin ? <Pin {...ic} /> : <PinOff {...ic} />,
+      onPress: () => pinTabs(ids, pin),
+    },
     {
       label: n > 1 ? `Add ${n} tabs to new group` : 'Add to new group',
       icon: <Layers {...ic} />,
@@ -554,7 +574,7 @@ function openTabMenu(tab: WorkspaceTab) {
       separatorBefore: true,
       onPress: () => closeTabs(ids),
     },
-    ...(tabs.length > n ? [{ label: 'Close other tabs', onPress: () => closeOtherTabs(ids) }] : []),
+    ...(tabs.some((t) => !t.pinned && !ids.includes(t.id)) ? [{ label: 'Close other tabs', onPress: () => closeOtherTabs(ids) }] : []),
   ];
   ui.actions({ actions });
 }
@@ -737,7 +757,11 @@ function Tab({
 }) {
   const { icon, title } = useTabLabel(tab.path);
   const trackId = trackIdOf(tab.path);
-  const playing = usePlayer((s) => !!trackId && s.playing && s.queue[s.index]?.trackId === trackId);
+  const playing = usePlayer((s) => {
+    const now = s.playing && trackId ? s.queue[s.index]?.trackId : undefined;
+    // (One of its stems plays on its page too.)
+    return !!now && (now === trackId || trackById(now)?.parentId === trackId);
+  });
   const picked = useTabs((s) => s.selected.length > 1 && s.selected.includes(tab.id));
   const [hover, setHover] = useState(false);
   const isDragging = drag.dragging?.kind === 'tab' && drag.dragging.id === tab.id;
@@ -773,21 +797,30 @@ function Tab({
         style={[
           styles.tab,
           noSelect,
-          !closable && { paddingRight: 10 },
+          tab.pinned && styles.tabPinned,
           active ? styles.tabActive : picked ? styles.tabPicked : hover ? { backgroundColor: colors.hover } : null,
           isDragging && { opacity: 0.35 },
         ]}>
         {icon}
-        <Text numberOfLines={1} style={[styles.label, noSelect, { color: active || picked ? colors.text : colors.textDim }]}>
-          {title}
-        </Text>
-        {/* On every tab, only fainter: hidden, it would leave a gap before the line that follows. */}
-        {playing ? <View style={styles.dot} /> : null}
-        {closable ? (
-          <IconButton label={`Close ${title}`} size={18} onPress={() => closeTab(tab.id)}>
-            <X size={11} color={hover || active ? colors.textDim : colors.textFaint} strokeWidth={2.2} />
-          </IconButton>
-        ) : null}
+        {tab.pinned ? (
+          <>
+            {playing ? <View style={[styles.dot, styles.pinnedDot]} /> : null}
+            <Pin size={11} color={active ? colors.textDim : colors.textFaint} strokeWidth={2.2} />
+          </>
+        ) : (
+          <>
+            <Text numberOfLines={1} style={[styles.label, noSelect, { color: active || picked ? colors.text : colors.textDim }]}>
+              {title}
+            </Text>
+            {playing ? <View style={styles.dot} /> : null}
+            {/* On every tab, only fainter: hidden, it would leave a gap before the line that follows. */}
+            {closable ? (
+              <IconButton label={`Close ${title}`} size={18} onPress={() => closeTab(tab.id)}>
+                <X size={11} color={hover || active ? colors.textDim : colors.textFaint} strokeWidth={2.2} />
+              </IconButton>
+            ) : null}
+          </>
+        )}
       </View>
       {dropAfter ? <View style={[styles.insertBar, { backgroundColor: dropAfter, marginLeft: 2, marginRight: 0 }]} /> : null}
     </View>
@@ -962,55 +995,17 @@ function useTabDrag(): TabDrag {
 
 // ---------------------------------------------------------------- labels
 
-const tabIc = (Icon: typeof Library) => <Icon size={13} color={colors.textDim} strokeWidth={1.9} />;
-const tabDot = (color: string) => (
-  <View
-    style={{
-      width: 7,
-      height: 7,
-      borderRadius: 4,
-      backgroundColor: color,
-      marginHorizontal: 2,
-    }}
-  />
-);
-
-/** Icon and title for whatever page a tab shows. */
+/** The cover and name of a tab's song. */
 function useTabLabel(path: string): { icon: ReactNode; title: string } {
-  const trackId = trackIdOf(path);
-  const seg = path.split('/')[2] ?? '';
-  const track = useLibrary((s) => findTrack(s, trackId));
-  const tag = useLibrary((s) => (path.startsWith('/tag/') ? s.tags.find((t) => t.id === seg) : undefined));
-  const collection = useLibrary((s) => (path.startsWith('/collections/') ? s.collections.find((c) => c.id === seg) : undefined));
-  if (trackId)
-    return {
-      icon: track ? <Cover title={track.title} url={track.coverUrl} size={16} radius={4} /> : null,
-      title: track?.title ?? 'Track',
-    };
-  if (collection)
-    return {
-      icon: <CollectionCover collection={collection} size={16} />,
-      title: collection.name,
-    };
-  if (tag) return { icon: tabDot(tag.color), title: tag.name };
-  if (path.startsWith('/status/')) {
-    const s = TRACK_STATUSES.find((x) => x.id === seg);
-    return {
-      icon: tabDot(STATUS_COLORS[seg as TrackStatus] ?? colors.textFaint),
-      title: s?.label ?? 'Status',
-    };
-  }
-  if (path === '/todo') return { icon: tabIc(ListTodo), title: 'To-do' };
-  if (path === '/recent') return { icon: tabIc(History), title: 'Recently played' };
-  if (path === '/review') return { icon: tabIc(Layers), title: 'Unsorted' };
-  if (path === '/deleted') return { icon: tabIc(Trash2), title: 'Recently deleted' };
-  if (path === '/editor') return { icon: tabIc(AudioLines), title: 'Editor' };
-  if (path === '/files') return { icon: tabIc(Folder), title: 'Files' };
-  if (path === '/collections') return { icon: tabIc(Layers), title: 'Collections' };
-  return { icon: tabIc(Library), title: 'Library' };
+  const track = useLibrary((s) => findTrack(s, trackIdOf(path)));
+  return { icon: track ? <Cover title={track.title} url={track.coverUrl} size={16} radius={4} /> : null, title: track?.title ?? 'Track' };
 }
 
 const styles = StyleSheet.create({
+  // Slides shut like the sidebar.
+  shade: { height: TAB_BAR_HEIGHT, overflow: 'hidden', transitionProperty: 'height, visibility', transitionDuration: '200ms', transitionTimingFunction: 'ease-out' } as object,
+  away: { height: 0, visibility: 'hidden' } as object,
+  tabs: { flex: 1, minWidth: 0, alignSelf: 'stretch', flexDirection: 'row', alignItems: 'center', gap: 4 },
   // Hairline separating the tab strip from the workspace below (same as the sidebar divider).
   bar: {
     height: TAB_BAR_HEIGHT,
@@ -1022,8 +1017,6 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.border,
   },
-  brand: { fontFamily: fonts.medium, fontSize: 11.5, letterSpacing: 0, color: colors.text, paddingLeft: 6, paddingRight: 4, cursor: 'default' as 'auto' },
-  lead: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingRight: 4 },
   navArrows: { flexDirection: 'row', alignItems: 'center', gap: 0 },
   // Vertical room so a group's underline (below its tabs) isn't clipped by the scroller;
   // small right padding gives a drop spot after the last item while outside the strip cancels.
@@ -1044,15 +1037,15 @@ const styles = StyleSheet.create({
     paddingRight: 5,
     borderRadius: 8,
     cursor: 'default' as 'auto',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'transparent',
   },
-  tabActive: { backgroundColor: colors.surface, borderColor: '#2A2A2F' },
-  tabPicked: { backgroundColor: colors.surfaceHigh, borderColor: '#3A3A40' },
+  tabPinned: { minWidth: 0, gap: 6, paddingLeft: 9, paddingRight: 8 },
+  pinnedDot: { position: 'absolute', left: 21, top: 5, boxShadow: `0 0 0 1.5px ${colors.bg}` } as object,
+  tabActive: { backgroundColor: '#27272C' },
+  tabPicked: { backgroundColor: '#1C1C20' },
   // Takes the spare room, so the close button always sits at the tab's right edge.
   label: { flexGrow: 1, flexShrink: 1, fontFamily: fonts.medium, fontSize: 12.5 },
   dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#9FD8A4' },
-  divider: { width: 1, height: 16, marginRight: GAP },
+  divider: { width: 2, height: 14, borderRadius: 1, marginRight: GAP },
   insertBar: {
     width: 2,
     height: 22,
@@ -1123,9 +1116,7 @@ const styles = StyleSheet.create({
     height: 30,
     paddingHorizontal: 9,
     borderRadius: 8,
-    backgroundColor: '#232328',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: '#3E3E46',
+    backgroundColor: '#2E2E34',
     boxShadow: '0 8px 24px rgba(0,0,0,0.55)',
     maxWidth: 260,
   },

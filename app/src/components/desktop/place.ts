@@ -1,15 +1,15 @@
 // Each tab remembers how far down its lists you were (the library, a collection, a tag…). Not a song's page.
 import { useLayoutEffect, useState } from 'react';
 
-import { useTabs } from './tabs';
+import { hereOf, useTabs } from './tabs';
 
 /**
- * Which tab and page this is, as "tab|/path". Switching tabs first changes the tab and then the page, so a new tab
+ * Which tab and page this is, as "tab|/path" ("place|/path" for a page without one). Switching tabs first changes the tab and then the page, so a new tab
  * only counts once its page is the one that's here.
  */
 export function usePlace(path: string) {
   const active = useTabs((s) => s.active);
-  const its = useTabs((s) => s.tabs.find((t) => t.id === s.active)?.path);
+  const its = useTabs((s) => hereOf(s).path);
   const [place, setPlace] = useState({ tab: active, path });
   if (path !== place.path || (active !== place.tab && its === path)) setPlace({ tab: active, path });
   return `${place.tab}|${place.path}`;

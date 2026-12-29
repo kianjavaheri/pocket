@@ -4,7 +4,7 @@ import { Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 
-import { isTouchBrowser } from '@/lib/device';
+import { isPhoneBrowser, isTouchBrowser } from '@/lib/device';
 import { type Dialog, type MenuDialog, type SheetAction, ui, useUi } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
 import { dom } from './desktop/dom';
@@ -394,6 +394,7 @@ function MenuRow({ action: a, divider, open, onPoint, onOpen }: { action: SheetA
         destructive={a.destructive}
         selected={a.selected}
         opens={a.opens || !!a.submenu}
+        keys={a.keys}
         open={open}
         onPress={() => {
           if (a.submenu && onOpen) return onOpen(a, ref.current as unknown as HTMLElement);
@@ -405,12 +406,12 @@ function MenuRow({ action: a, divider, open, onPoint, onOpen }: { action: SheetA
   );
 }
 
-function MenuItem({ label, icon, destructive, selected, opens, open, onPress }: { label: string; icon?: React.ReactNode; destructive?: boolean; selected?: boolean; opens?: boolean; open?: boolean; onPress: () => void }) {
+function MenuItem({ label, icon, destructive, selected, opens, keys, open, onPress }: { label: string; icon?: React.ReactNode; destructive?: boolean; selected?: boolean; opens?: boolean; keys?: string; open?: boolean; onPress: () => void }) {
   return (
     <Pressable onPress={onPress} aria-expanded={opens ? !!open : undefined} style={({ hovered }: { hovered?: boolean }) => [styles.item, (hovered || open) && { backgroundColor: colors.surfaceHigh }]}>
       <View style={styles.itemIcon}>{icon}</View>
       <Text style={[styles.itemLabel, destructive && { color: colors.danger }]}>{label}</Text>
-      {selected ? <Check size={15} color={colors.text} strokeWidth={2} /> : opens ? <ChevronRight size={14} color={colors.textFaint} strokeWidth={2} /> : null}
+      {selected ? <Check size={15} color={colors.text} strokeWidth={2} /> : opens ? <ChevronRight size={14} color={colors.textFaint} strokeWidth={2} /> : keys && !isPhoneBrowser ? <Text style={styles.itemKeys}>{keys}</Text> : null}
     </Pressable>
   );
 }
@@ -558,6 +559,7 @@ const styles = StyleSheet.create({
   sep: { height: StyleSheet.hairlineWidth, backgroundColor: '#303036', marginVertical: 4, marginHorizontal: 4 },
   item: { flexDirection: 'row', alignItems: 'center', gap: 9, height: ITEM_H, paddingHorizontal: 8, borderRadius: 6, cursor: 'default' as 'auto' },
   itemIcon: { width: 16, alignItems: 'center', transform: [{ scale: 0.8 }] },
+  itemKeys: { fontSize: 12, color: colors.textFaint, marginLeft: 8 },
   itemLabel: { flex: 1, fontFamily: fonts.regular, fontSize: 13, color: colors.text },
   toastWrap: { position: 'fixed' as 'absolute', left: 0, right: 0, bottom: 96, alignItems: 'center', zIndex: 1100 },
   toast: {

@@ -56,6 +56,15 @@ const open = () => contexts.filter((c) => c.state !== 'closed').length;
 const at = async () => Math.round((await engine.status()).position);
 const press = async (n) => { engine.unlock(); engine.pause(); await engine.load({ id: n, url: n, filename: n }, 0, null); engine.play(); };
 
+// The silent element that gets Pocket the play keys, and what the computer is told.
+const elements = [];
+globalThis.Audio = class { constructor() { this.paused = true; elements.push(this); } async play() { this.paused = false; } pause() { this.paused = true; } };
+globalThis.MediaMetadata = class { constructor(m) { Object.assign(this, m); } };
+const session = { metadata: null, handlers: {}, setActionHandler(a, h) { this.handlers[a] = h; }, setPositionState(p) { this.at = p; } };
+Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { mediaSession: session } });
+const back = {};
+globalThis.window = { addEventListener: (type, fn) => void (back[type] = fn), matchMedia: () => ({ matches: false }), screen: { width: 1440, height: 900 } };
+
 const { engine } = await import(pathToFileURL(out));
 
 await press('a');
@@ -106,6 +115,36 @@ await awake(30);
 const before = decodes;
 await engine.prepare({ id: 'c', url: 'c', filename: 'c' });
 is('loading ahead leaves the speakers closed', [open(), decodes - before], [0, 1]);
+
+{
+  // Keys on the keyboard.
+  const heard = [];
+  engine.onRemote((e) => heard.push(e.command));
+  const [el] = elements;
+  await press('keys');
+  engine.setNowPlaying({ title: 'Keys', artist: '', album: '' }, true, true);
+  is('one element', elements.length, 1);
+  is('plays along', [el.paused, el.loop, session.playbackState], [false, true, 'playing']);
+  is('with the length of the song', session.at.duration, 200);
+  await awake(5, true);
+  is('goes on', el.paused, false);
+  engine.seek(60);
+  is('told about a jump', session.at.position, 60);
+  engine.pause();
+  is('rests with the song', [el.paused, session.playbackState], [true, 'paused']);
+  session.handlers.play(); session.handlers.nexttrack(); session.handlers.previoustrack();
+  is('keys come through', heard, ['play', 'next', 'previous']);
+  back.focus();
+  is('to the front: takes the keys', el.paused, false);
+  await awake(1);
+  is('without playing', [el.paused, session.playbackState], [true, 'paused']);
+  engine.unlock(); // Pressed, and then the song couldn't be loaded.
+  await awake(3);
+  is('nothing came of it', el.paused, true);
+  engine.stop();
+  back.focus();
+  is('no song: leaves the keys alone', [el.paused, session.metadata], [true, null]);
+}
 
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

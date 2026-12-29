@@ -107,7 +107,7 @@ export function Files() {
   if (!folder)
     return (
       <None title="Your export folder, right here" text="Choose the folder you export your songs to. You can put them in folders here, and new exports in it upload to Pocket by themselves.">
-        <button className="fs-main" onClick={() => void chooseWatchFolder()}>
+        <button className="fs-main" title="The folder you export your songs to" onClick={() => void chooseWatchFolder()}>
           Choose folder…
         </button>
       </None>
@@ -254,11 +254,11 @@ function Browser({ root }: { root: string }) {
           <ChevronRight size={18} color="currentColor" />
         </button>
         <h1>{nameOf(at)}</h1>
-        <button className="fs-pill" data-on={!!filter.type} data-menu-anchor="left" onClick={() => openTypeFilter(files, filter.type, (type) => choose({ type }))}>
+        <button className="fs-pill" title="Only one kind of file" data-on={!!filter.type} data-menu-anchor="left" onClick={() => openTypeFilter(files, filter.type, (type) => choose({ type }))}>
           {filter.type ? `.${filter.type}` : 'Type'}
           <ChevronDown size={12} color="currentColor" strokeWidth={2.2} />
         </button>
-        <button className="fs-pill" data-on={!!filter.pocket} data-menu-anchor="left" onClick={() => openPocketFilter(files, isIn, filter.pocket, (pocket) => choose({ pocket }))}>
+        <button className="fs-pill" title="Only files that are in Pocket, or that aren’t" data-on={!!filter.pocket} data-menu-anchor="left" onClick={() => openPocketFilter(files, isIn, filter.pocket, (pocket) => choose({ pocket }))}>
           {filter.pocket === 'in' ? 'In Pocket' : filter.pocket === 'out' ? 'Not in Pocket' : 'All files'}
           <ChevronDown size={12} color="currentColor" strokeWidth={2.2} />
         </button>
@@ -377,7 +377,7 @@ function RealFiles() {
 function PathPart({ path, last, over }: { path: string; last: boolean; over: boolean }) {
   return (
     <>
-      <button data-drop={path} data-over={over} onClick={() => goTo(path)}>
+      <button title={`Go to ${nameOf(path)}`} data-drop={path} data-over={over} onClick={() => goTo(path)}>
         <FolderIcon size={14} name={nameOf(path)} />
         {nameOf(path)}
       </button>
@@ -398,7 +398,7 @@ function Heads({ sort }: { sort: SortOf }) {
     <div className="fs-heads" role="row">
       {COLUMNS.map((c) => (
         <div key={c.by} role="columnheader" className={c.className} aria-sort={sort?.by !== c.by ? 'none' : sort.up ? 'ascending' : 'descending'}>
-          <button className={c.className?.includes('fs-num') ? 'fs-num' : undefined} style={{ width: '100%' }} onClick={() => useFiles.setState({ sort: nextFileSort(c.by, sort) })}>
+          <button title={`Sort by ${c.label.toLowerCase()}`} className={c.className?.includes('fs-num') ? 'fs-num' : undefined} style={{ width: '100%' }} onClick={() => useFiles.setState({ sort: nextFileSort(c.by, sort) })}>
             {c.label}
             {sort?.by !== c.by ? null : sort.up ? <ChevronUp size={11} color="currentColor" /> : <ChevronDown size={11} color="currentColor" />}
           </button>
@@ -432,7 +432,7 @@ function FileRow({ row: r, top, gone, open, selected, naming, over, moving, play
       }}>
       <span className="fs-n" style={{ paddingLeft: r.depth * 18 }}>
         {r.folder ? (
-          <button className="fs-tri" tabIndex={-1} aria-expanded={open} aria-label={open ? 'Fold' : 'Unfold'} onClick={() => fold(r.path)}>
+          <button className="fs-tri" tabIndex={-1} aria-expanded={open} aria-label={open ? 'Fold' : 'Unfold'} title={open ? 'Close the folder' : 'Open the folder'} onClick={() => fold(r.path)}>
             <ChevronRight size={13} color="currentColor" />
           </button>
         ) : (

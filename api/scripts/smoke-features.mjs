@@ -32,12 +32,12 @@ async function api(method, path, body, headers = {}) {
 const peaksA = Array.from({ length: 200 }, (_, i) => Math.round(Math.abs(Math.sin(i / 7)) * 100) / 100);
 const peaksB = peaksA.map((p, i) => (i === 50 ? 0.33 : p));
 
-async function upload(filename, bytes, { peaks = peaksA, analysis = { lufs: -9.5, peakDb: -0.3, bpm: 140, key: "F minor", sampleRate: 44100, channels: 2 } } = {}) {
+async function upload(filename, bytes, { durationMs = 60000, peaks = peaksA, analysis = { lufs: -9.5, peakDb: -0.3, bpm: 140, key: "F minor", sampleRate: 44100, channels: 2 } } = {}) {
 	const init = await api("POST", "/api/uploads", { filename, sizeBytes: bytes.length, mime: "audio/wav" });
 	assert(init.status === 201, `create upload ${init.status} ${init.text}`);
 	const part = await api("PUT", `/api/uploads/${init.json.versionId}/parts/1`, bytes, { "content-type": "application/octet-stream" });
 	assert(part.status === 200, `part ${part.status}`);
-	const done = await api("POST", `/api/uploads/${init.json.versionId}/complete`, { parts: [part.json], durationMs: 60000, peaks, analysis });
+	const done = await api("POST", `/api/uploads/${init.json.versionId}/complete`, { parts: [part.json], durationMs, peaks, analysis });
 	assert(done.status === 200, `complete ${done.status} ${done.text}`);
 	return { init: init.json, track: done.json };
 }
@@ -74,6 +74,15 @@ up = await upload("Night Drive v4.wav", new Uint8Array(2100).fill(9));
 assert(up.track.status === "refining", `done + new version → refining: ${up.track.status}`);
 r = await api("PATCH", `/api/tracks/${trackId}`, { status: "auto" });
 assert(r.json.statusAuto && r.json.status === "refining", `auto with 4 versions → refining: ${r.json.status}`);
+
+// one export, but as long as a song; and one whose length is only known later
+up = await upload("Long One.wav", new Uint8Array(2000).fill(21), { durationMs: 180000 });
+assert(up.track.status === "refining" && up.track.statusAuto, `long song: ${up.track.status}`);
+await api("DELETE", `/api/tracks/${up.track.id}?forever=1`);
+up = await upload("Halfway.wav", new Uint8Array(2000).fill(22), { durationMs: 90000 });
+assert(up.track.status === "wip", `half a song: ${up.track.status}`);
+await api("DELETE", `/api/tracks/${up.track.id}?forever=1`);
+up = { track: r.json };
 
 // manual bpm/key: pinned, survives analysis, carries to the next version
 const v4 = up.track.currentVersion.id;

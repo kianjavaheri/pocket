@@ -2,6 +2,7 @@
 // seeks start from memory (a few ms, with a tiny crossfade so jumps don't click) and the loop is
 // AudioBufferSourceNode's own loopStart/loopEnd: sample-accurate, no timers, no seeking.
 import { isDesktop } from './desktop';
+import { isTouchBrowser } from './device';
 import type { Engine, EngineLoop, EngineSource, RemoteCommand } from './engine.types';
 
 /** Decoded audio is ~10 MB per stereo minute; keep a few tracks (current, next, A/B partner). */
@@ -42,6 +43,16 @@ let loop: EngineLoop | null = null;
 
 /** Bumped by every load and stop: a slow decode that finishes after a newer one must not take over. */
 let loads = 0;
+
+/**
+ * For the play, pause, next and previous keys on the keyboard (F7, F8, F9 on a Mac). The computer only hands them to
+ * what plays an audio element, and Web Audio isn't one: so a silent element plays along with the music. (Not on
+ * phones and tablets.)
+ */
+let keys: HTMLAudioElement | null = null;
+let keysCheck: ReturnType<typeof setTimeout> | null = null;
+/** What the computer was last told about where the song is. */
+let told: { at: number; wall: number } | null = null;
 
 const ended: (() => void)[] = [];
 const remote: ((e: RemoteCommand) => void)[] = [];
@@ -105,6 +116,63 @@ function revive() {
   } else if (moved) {
     pulse = { ...now, revived: false };
   }
+}
+
+/** Eight bits of nothing. Browsers ignore elements of a few seconds. */
+function silentFile(seconds = 20, perSecond = 8000): string {
+  const n = seconds * perSecond;
+  const bytes = new Uint8Array(44 + n).fill(128);
+  const view = new DataView(bytes.buffer);
+  const text = (at: number, s: string) => [...s].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
+  text(0, 'RIFF');
+  view.setUint32(4, 36 + n, true);
+  text(8, 'WAVEfmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, perSecond, true);
+  view.setUint32(28, perSecond, true);
+  view.setUint16(32, 1, true);
+  view.setUint16(34, 8, true);
+  text(36, 'data');
+  view.setUint32(40, n, true);
+  return URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }));
+}
+
+function holdKeys() {
+  if (typeof Audio === 'undefined' || isTouchBrowser) return;
+  if (!keys) {
+    keys = new Audio(silentFile());
+    keys.loop = true;
+  }
+  if (keys.paused) void keys.play().catch(() => {}); // Before the first click a browser says no.
+  if (keysCheck) clearTimeout(keysCheck);
+  // Nothing came of it (cancelled, couldn't be loaded), or the music ended.
+  keysCheck = setTimeout(() => {
+    keysCheck = null;
+    if (playing || loading) holdKeys();
+    else restKeys();
+  }, 2000);
+}
+
+/** Paused: the keys stay with Pocket until something else plays. */
+function restKeys() {
+  if (keysCheck) clearTimeout(keysCheck);
+  keysCheck = null;
+  keys?.pause();
+  tell();
+}
+
+/** For the song's time in the computer's own controls: the element's is that of the silence. */
+function tell() {
+  const ms = keys && (globalThis.navigator as Navigator | undefined)?.mediaSession;
+  if (!ms) return;
+  const at = position();
+  told = { at, wall: Date.now() };
+  try {
+    ms.playbackState = playing ? 'playing' : ms.metadata ? 'paused' : 'none';
+    ms.setPositionState?.(current ? { duration: current.buffer.duration, position: Math.min(at, current.buffer.duration), playbackRate: 1 } : undefined);
+  } catch {}
 }
 
 function evict(keep: string) {
@@ -195,6 +263,7 @@ function start(at: number) {
   startedAt = t;
   playing = true;
   pulse = null;
+  tell();
 }
 
 function applyLoop(source: AudioBufferSourceNode) {
@@ -224,6 +293,7 @@ function setMediaSession(meta: { title: string; artist: string; album: string; a
 
 export const engine: Engine = {
   unlock() {
+    holdKeys();
     const state = ctx?.state as string | undefined;
     if (ctx && !playing && (Date.now() - lastUsed > REST_MS || state === 'closed' || state === 'interrupted')) drop();
     const c = context();
@@ -254,17 +324,20 @@ export const engine: Engine = {
     start(offset >= current.buffer.duration && !loop ? 0 : offset);
   },
   pause() {
-    if (!playing) return;
-    offset = position();
-    playing = false;
-    silence();
-    used();
+    if (playing) {
+      offset = position();
+      playing = false;
+      silence();
+      used();
+    }
+    restKeys();
   },
   seek(seconds) {
     if (!current) return;
     const at = entry(Math.max(0, Math.min(seconds, current.buffer.duration)));
-    if (playing) start(at);
-    else offset = at;
+    if (playing) return start(at);
+    offset = at;
+    tell();
   },
   setLoop(next) {
     const at = position();
@@ -291,9 +364,13 @@ export const engine: Engine = {
     offset = 0;
     loop = null;
     used();
+    if (globalThis.navigator?.mediaSession) navigator.mediaSession.metadata = null;
+    restKeys();
   },
   async status() {
     revive();
+    // Jumped back in a loop.
+    if (playing && told && Math.abs(position() - told.at - (Date.now() - told.wall) / 1000) > 1.5) tell();
     return { position: position(), playing };
   },
   silenced: () => playing && ctx?.state !== 'running',
@@ -303,6 +380,14 @@ export const engine: Engine = {
   onRemote: (cb) => void remote.push(cb),
   onState: () => {},
 };
+
+// Coming to the front with a song on, Pocket takes the keys from whatever had them. (A web page doesn't.)
+if (isDesktop && typeof window !== 'undefined')
+  window.addEventListener('focus', () => {
+    if (playing || loading || !(globalThis.navigator as Navigator | undefined)?.mediaSession?.metadata) return;
+    holdKeys();
+    setTimeout(() => !playing && !loading && restKeys(), 300);
+  });
 
 // Headphones in or out while nothing plays: the next song opens the speakers that are there then.
 (globalThis.navigator as Navigator | undefined)?.mediaDevices?.addEventListener?.('devicechange', () => {

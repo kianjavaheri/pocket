@@ -1,8 +1,9 @@
 /**
  * react-native-web forwards DOM events/attributes that React Native's types don't know about
- * (onContextMenu, onPointerDown, dataSet…). This keeps the casts in one place.
+ * (onContextMenu, onPointerDown, dataSet…). This keeps the casts in one place. It drops `title`, so that
+ * goes along as the tooltip's own attribute (tooltips.ts).
  */
-export const dom = (props: Record<string, unknown>) => props as object;
+export const dom = ({ title, ...props }: Record<string, unknown>) => (title ? { ...props, dataSet: { hint: title, ...(props.dataSet as object) } } : props) as object;
 
 /** For labels in controls: dragging across them mustn't select text. */
 export const noSelect = { userSelect: 'none', WebkitUserSelect: 'none' } as object;

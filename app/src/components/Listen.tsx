@@ -1,5 +1,6 @@
 // A song on the phone, just for listening: its cover and the controls on black. Everything else about it
 // is one tap away, in its details (app/(app)/track/[id].tsx).
+import { versionTitle } from '@shared/types';
 import { Pause, Play, Repeat, Repeat1, Share, SkipBack, SkipForward } from 'lucide-react-native';
 import { type ReactNode, useEffect, useState } from 'react';
 import { ActivityIndicator, Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
@@ -55,7 +56,7 @@ export function Listen({ id, active, sheet, flight, onClose }: { id: string; /**
 
   const p = usePlayer.getState();
   const version = item?.version ?? track.currentVersion;
-  const about = [track.artist, producerText(track), track.versionCount > 1 && version ? `Version ${version.versionNumber}` : null].filter(Boolean).join(' · ');
+  const about = [track.artist, producerText(track), track.versionCount > 1 && version ? versionTitle(version) : null].filter(Boolean).join(' · ');
   const skip = (on: boolean) => (on ? colors.text : colors.textFaint);
 
   return (

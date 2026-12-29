@@ -30,6 +30,9 @@ export interface VersionRow {
 	key_manual: number;
 	/** JSON (BarInfo). */
 	bars: string | null;
+	/** Typed in by the owner, instead of "v6" and the file's name. */
+	label: string | null;
+	name: string | null;
 	created_at: number;
 }
 
@@ -63,6 +66,8 @@ export async function toVersion(ctx: Ctx, v: VersionRow): Promise<TrackVersion> 
 		id: v.id,
 		trackId: v.track_id,
 		versionNumber: v.version_number,
+		label: v.label ?? null,
+		name: v.name ?? null,
 		filename: v.filename,
 		mime: v.mime,
 		sizeBytes: v.size_bytes,

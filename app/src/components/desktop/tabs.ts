@@ -2,13 +2,16 @@ import { router } from 'expo-router';
 import { Platform } from 'react-native';
 import { create } from 'zustand';
 
+import { isPhoneBrowser } from '@/lib/device';
 import { kv } from '@/lib/storage';
-import type { SongView } from '../ViewSwitch';
+import { trackById } from '@/stores/library';
+import { usePlayer } from '@/stores/player';
+import { openPalette } from './paletteStore';
 
 /**
- * Workspace tabs (desktop). Each tab shows one page: the library, a status/tag/collection list, or a
- * track. The URL is the source of truth for what's on screen; navigating updates the active tab
- * (or switches to the tab that already has that track). Each tab keeps its own back history.
+ * Tabs are songs (desktop). Everything on the left (the library, a status, a tag, a collection, to-do, the editor…) is
+ * a place: it's shown without a tab, in `place`, which has a history of its own. The URL says what's on screen; going to
+ * a song opens its tab or switches to it, going to a place leaves the tabs as they are.
  */
 export interface WorkspaceTab {
   id: string;
@@ -19,9 +22,14 @@ export interface WorkspaceTab {
   forward: string[];
   /** The tab group it's in (tabs of a group always sit together). */
   groupId?: string | null;
-  /** How songs look in this tab, when that isn't how they look everywhere (songView.ts). */
-  view?: SongView;
+  /** Small, at the left of the others, and not closed by accident. Never in a group. */
+  pinned?: boolean;
+  /** Where it was opened from: Back goes there once it has nothing of its own to go back to. */
+  from?: string;
 }
+
+/** `active` while a place is on screen, not a song. */
+export const PLACE = 'place';
 
 /** Like Chrome's tab groups: a named, coloured run of tabs that can fold up. */
 export interface TabGroup {
@@ -52,11 +60,26 @@ interface TabsState {
   order: StripItem[];
   /** Recently closed tabs animating out (not saved). */
   closing: ClosingTab[];
+  /** The tab that's on, or PLACE. */
   active: string;
+  /** What was last looked at on the left. */
+  place: WorkspaceTab;
+  /** Back went from this tab to `at`: Forward goes to it again (not saved). */
+  returned: { tab: string; at: string } | null;
+  /** ⌘W was pressed on this pinned tab: once more closes it (not saved). */
+  closeAsked: string | null;
   sidebarOpen: boolean;
   sidebarWidth: number;
   /** The queue, at the right of the window. */
   queueOpen: boolean;
+  queueWidth: number;
+  /** A song's versions or stems are shown as a list, not as buttons (track/[id].tsx). */
+  versionsOpen: boolean;
+  stemsOpen: boolean;
+  /** The tab bar is put away (⇧⌘B). */
+  tabsHidden: boolean;
+  /** The listening screen lies over the page (Listening.tsx; not saved). */
+  listening: boolean;
   /** True once saved tabs have been loaded (so restored tabs don't play open animations). */
   restored: boolean;
   /** ⌘-clicked tabs, for acting on several at once (not saved). */
@@ -68,32 +91,51 @@ interface TabsState {
 export const SIDEBAR_DEFAULT = 260;
 export const SIDEBAR_MIN = 220;
 export const SIDEBAR_MAX = 420;
+export const QUEUE_DEFAULT = 320;
+export const QUEUE_MIN = 260;
+export const QUEUE_MAX = 520;
 const HOME = '/';
 const BACK_LIMIT = 30;
 
 const KEY = 'pocket.desktop.tabs';
-const newTab = (path = HOME): WorkspaceTab => ({ id: Math.random().toString(36).slice(2, 10), path, back: [], forward: [] });
-const first = newTab();
+const newTab = (path: string): WorkspaceTab => ({ id: Math.random().toString(36).slice(2, 10), path, back: [], forward: [] });
+const placeAt = (path: string): WorkspaceTab => ({ id: PLACE, path, back: [], forward: [] });
 
 export const useTabs = create<TabsState>(() => ({
-  tabs: [first],
+  tabs: [],
   groups: [],
-  order: [{ kind: 'tab', id: first.id }],
+  order: [],
   closing: [],
-  active: first.id,
+  active: PLACE,
+  place: placeAt(HOME),
+  returned: null,
+  closeAsked: null,
   sidebarOpen: true,
   sidebarWidth: SIDEBAR_DEFAULT,
   queueOpen: false,
+  queueWidth: QUEUE_DEFAULT,
+  versionsOpen: false,
+  stemsOpen: false,
+  tabsHidden: false,
+  listening: false,
   restored: false,
   selected: [],
   editingGroup: null,
 }));
 
-/** Pages that live inside a workspace tab (settings doesn't). */
+/** Pages of the workspace: songs and places (settings isn't one). */
 export const isTabPath = (path: string) =>
   path === '/' || /^\/(track|status|tag|collections)(\/|$)/.test(path) || path === '/recent' || path === '/review' || path === '/todo' || path === '/deleted' || path === '/editor' || path === '/files';
 
 export const trackIdOf = (path: string) => path.match(/^\/track\/([^/]+)/)?.[1] ?? null;
+const isSong = (path: string) => trackIdOf(path) !== null;
+
+/** What's on screen: the song's tab, or the place. */
+export const hereOf = (s: Pick<TabsState, 'tabs' | 'active' | 'place'>) => s.tabs.find((t) => t.id === s.active) ?? s.place;
+const spotOf = (s: Pick<TabsState, 'tabs' | 'active' | 'place'>) => `${s.active} ${hereOf(s).path}`;
+export const canGoBack = (s: TabsState) => s.active !== PLACE || s.place.back.length > 0;
+const returnedTo = (s: TabsState) => (s.returned?.at === spotOf(s) ? s.tabs.find((t) => t.id === s.returned!.tab) : undefined);
+export const canGoForward = (s: TabsState) => hereOf(s).forward.length > 0 || !!returnedTo(s);
 
 const stripKey = (item: StripItem) => `${item.kind}:${item.id}`;
 const sameStrip = (a: StripItem, b: StripItem) => a.kind === b.kind && a.id === b.id;
@@ -103,6 +145,7 @@ const sameStrip = (a: StripItem, b: StripItem) => a.kind === b.kind && a.id === 
  * - Every loose tab and every group (even empty) has exactly one slot in `order`.
  * - `tabs` is ordered left-to-right following `order`, with each group's tabs contiguous in their
  *   relative order.
+ * - Pinned tabs come first, wherever they (or others) were put.
  */
 function normalize(
   rawTabs: WorkspaceTab[],
@@ -110,16 +153,16 @@ function normalize(
   rawOrder: StripItem[],
 ): { tabs: WorkspaceTab[]; order: StripItem[] } {
   const groupIds = new Set(groups.map((g) => g.id));
-  const cleanTabs = rawTabs.map((t) => (t.groupId && !groupIds.has(t.groupId) ? { ...t, groupId: null } : t));
+  const cleanTabs = rawTabs.map((t) => (t.groupId && (t.pinned || !groupIds.has(t.groupId)) ? { ...t, groupId: null } : t));
   const tabById = new Map(cleanTabs.map((t) => [t.id, t]));
 
-  const order: StripItem[] = [];
+  const slots: StripItem[] = [];
   const seen = new Set<string>();
   const push = (item: StripItem) => {
     const k = stripKey(item);
     if (seen.has(k)) return;
     seen.add(k);
-    order.push(item);
+    slots.push(item);
   };
 
   for (const item of rawOrder) {
@@ -136,6 +179,8 @@ function normalize(
     else push({ kind: 'group', id: t.groupId });
   }
   for (const g of groups) push({ kind: 'group', id: g.id });
+  const isPinned = (o: StripItem) => o.kind === 'tab' && !!tabById.get(o.id)?.pinned;
+  const order = [...slots.filter(isPinned), ...slots.filter((o) => !isPinned(o))];
 
   const tabs: WorkspaceTab[] = [];
   for (const item of order) {
@@ -152,8 +197,8 @@ function normalize(
 let restored = false;
 const save = () => {
   if (!restored) return; // don't clobber the saved session before it's been read
-  const { tabs, groups, order, active, sidebarOpen, sidebarWidth, queueOpen } = useTabs.getState();
-  void kv.set(KEY, { tabs, groups, order, active, sidebarOpen, sidebarWidth, queueOpen });
+  const { tabs, groups, order, active, place, sidebarOpen, sidebarWidth, queueOpen, queueWidth, versionsOpen, stemsOpen, tabsHidden } = useTabs.getState();
+  void kv.set(KEY, { tabs, groups, order, active, place, sidebarOpen, sidebarWidth, queueOpen, queueWidth, versionsOpen, stemsOpen, tabsHidden });
 };
 useTabs.subscribe(save);
 
@@ -163,39 +208,51 @@ type SavedTab = Partial<WorkspaceTab> & { id: string; trackId?: string | null };
 export async function restoreTabs(): Promise<string | null> {
   const saved = await kv.get<Partial<Omit<TabsState, 'tabs'>> & { tabs: SavedTab[] }>(KEY);
   restored = true;
-  if (!saved?.tabs?.length) {
+  if (!saved?.tabs) {
     useTabs.setState({ restored: true });
     return null;
   }
   // Older sessions stored { trackId } per tab.
-  const rawTabs = saved.tabs.map<WorkspaceTab>((t) => ({
+  const all = saved.tabs.map<WorkspaceTab>((t) => ({
     id: t.id,
     path: t.path && isTabPath(t.path) ? t.path : t.trackId ? `/track/${t.trackId}` : HOME,
-    back: (t.back ?? []).filter(isTabPath),
-    forward: (t.forward ?? []).filter(isTabPath),
+    back: (t.back ?? []).filter(isSong),
+    forward: (t.forward ?? []).filter(isSong),
     groupId: t.groupId ?? null,
-    view: t.view === 'listen' || t.view === 'details' ? t.view : undefined,
+    pinned: !!t.pinned,
+    from: t.from,
   }));
-  const groups = saved.groups ?? [];
-  const { tabs, order } = normalize(rawTabs, groups, saved.order ?? []);
-  const active = saved.active && tabs.some((t) => t.id === saved.active) ? saved.active : tabs[0]!.id;
+  // Until December 2026 places had tabs too. The one that was on is where you are now.
+  const songs = all.filter((t) => isSong(t.path));
+  const emptied = new Set(all.filter((t) => !isSong(t.path) && !songs.some((x) => x.groupId === t.groupId)).map((t) => t.groupId));
+  const groups = (saved.groups ?? []).filter((g) => !emptied.has(g.id));
+  const last = all.find((t) => t.id === saved.active);
+  const active = last && isSong(last.path) ? last.id : PLACE;
+  const placed = (p: string) => isTabPath(p) && !isSong(p);
+  const place = saved.place && placed(saved.place.path)
+    ? { ...placeAt(saved.place.path), back: (saved.place.back ?? []).filter(placed), forward: (saved.place.forward ?? []).filter(placed) }
+    : placeAt(last && placed(last.path) ? last.path : HOME);
   useTabs.setState({
-    tabs,
+    ...normalize(songs, groups, saved.order ?? []),
     groups,
-    order,
     active,
+    place,
     restored: true,
     sidebarOpen: saved.sidebarOpen ?? true,
     sidebarWidth: clampSidebar(saved.sidebarWidth ?? SIDEBAR_DEFAULT),
     queueOpen: saved.queueOpen ?? false,
+    queueWidth: clampQueue(saved.queueWidth ?? QUEUE_DEFAULT),
+    versionsOpen: saved.versionsOpen ?? false,
+    stemsOpen: saved.stemsOpen ?? false,
+    tabsHidden: saved.tabsHidden ?? false,
   });
-  const t = tabs.find((x) => x.id === active);
-  return t && t.path !== HOME ? t.path : null;
+  const { path } = hereOf(useTabs.getState());
+  return path !== HOME ? path : null;
 }
 
 const go = (path: string) => router.push(path as '/');
 
-/** Set while we navigate to a path ourselves (tab switch, back) so it isn't recorded as history. */
+/** Set while we go to a path ourselves (tab switch, back), so it isn't recorded as history. */
 let quiet: string | null = null;
 const goQuiet = (path: string) => {
   quiet = path;
@@ -207,96 +264,123 @@ let popped = false;
 // The iPhone loads this file too, and has a `window` without addEventListener.
 if (Platform.OS === 'web' && typeof window !== 'undefined') window.addEventListener('popstate', () => (popped = true));
 
-/** Move the active tab one step through its own history (the page itself is up to the caller). */
+const patchHere = (s: TabsState, next: WorkspaceTab): Partial<TabsState> => (s.active === PLACE ? { place: next } : { tabs: s.tabs.map((t) => (t.id === s.active ? next : t)) });
+
+/** Move what's on screen one step through its own history (the page itself is up to the caller). */
 function step(dir: 'back' | 'forward'): string | null {
-  const { tabs, active } = useTabs.getState();
-  const tab = tabs.find((t) => t.id === active);
-  const to = tab?.[dir].at(-1);
-  if (!tab || !to) return null;
+  const s = useTabs.getState();
+  const here = hereOf(s);
+  const to = here[dir].at(-1);
+  if (!to) return null;
   const other = dir === 'back' ? 'forward' : 'back';
-  const moved = { ...tab, path: to, [dir]: tab[dir].slice(0, -1), [other]: [...tab[other], tab.path].slice(-BACK_LIMIT) };
-  useTabs.setState({ tabs: tabs.map((t) => (t.id === active ? moved : t)) });
+  useTabs.setState(patchHere(s, { ...here, path: to, [dir]: here[dir].slice(0, -1), [other]: [...here[other], here.path].slice(-BACK_LIMIT) }));
   return to;
 }
 
-/** Called whenever the route changes, so the active tab mirrors what's on screen. */
+/** A phone has no tabs to see: the songs behind you are only there to go back to. */
+const tidied = () => (isPhoneBrowser ? { tabs: [], order: [], groups: [] } : null);
+
+/** Called whenever the route changes, so the tabs and the place mirror what's on screen. */
 export function syncTabsToPath(path: string) {
   const wasPopped = popped;
   popped = false;
   if (!isTabPath(path)) return; // settings etc. leave tabs alone
-  const { tabs, active } = useTabs.getState();
+  const s = useTabs.getState();
+  const here = hereOf(s);
   const wasQuiet = quiet === path;
   quiet = null;
+  if (here.path === path) return;
   if (wasPopped && !wasQuiet) {
-    // Browser Back lands on this tab's last page, or on the tab you were in before it.
-    const tab = tabs.find((t) => t.id === active);
-    if (tab?.path === path) return;
-    if (tab?.back.at(-1) === path) return void step('back');
-    if (tab?.forward.at(-1) === path) return void step('forward');
-    const other = tabs.find((t) => t.path === path);
-    if (other) return useTabs.setState({ active: other.id });
+    // Browser Back lands on the last page of what's on screen, or on what was there before it.
+    if (here.back.at(-1) === path) return void step('back');
+    if (here.forward.at(-1) === path) return void step('forward');
   }
-  const trackId = trackIdOf(path);
-  if (trackId && !wasQuiet) {
-    const existing = tabs.find((t) => t.path === path);
-    if (existing && existing.id !== active) {
-      useTabs.setState({ active: existing.id });
-      return;
-    }
+  if (!isSong(path)) {
+    const { place } = s;
+    justOpened = null;
+    useTabs.setState({ ...tidied(), active: PLACE, place: place.path === path ? place : { ...place, path, back: [...place.back, place.path].slice(-BACK_LIMIT), forward: [] } });
+    return;
   }
-  useTabs.setState({
-    tabs: tabs.map((t) => {
-      if (t.id !== active || t.path === path) return t;
-      return {
-        ...t,
-        path,
-        back: wasQuiet ? t.back : [...t.back, t.path].slice(-BACK_LIMIT),
-        forward: wasQuiet ? t.forward : [],
-      };
-    }),
-  });
+  const existing = s.tabs.find((t) => t.path === path);
+  if (existing) switchTo(existing);
+  else addTab(path, true);
+}
+
+/** The tab you're in was opened just now, from here: closing it goes back there. */
+let justOpened: { id: string; from: string } | null = null;
+
+/** A folded group opens up to show the tab you switched to. */
+function switchTo(tab: WorkspaceTab) {
+  if (justOpened?.id !== tab.id) justOpened = null;
+  useTabs.setState((s) => ({
+    active: tab.id,
+    selected: [],
+    listening: false,
+    closeAsked: null,
+    groups: s.groups.map((g) => (g.id === tab.groupId && g.collapsed ? { ...g, collapsed: false } : g)),
+  }));
+}
+
+/** A song's tab, at the right end of the strip (after any groups and tabs), or of a group. */
+function addTab(path: string, activate: boolean, groupId?: string) {
+  const { tabs, groups, order, active } = useTabs.getState();
+  const tab: WorkspaceTab = { ...newTab(path), groupId, from: active };
+  openingTabs.add(tab.id);
+  useTabs.setState({ ...normalize([...tabs, tab], groups, groupId ? order : [...order, { kind: 'tab', id: tab.id }]), ...(activate ? { active: tab.id, selected: [], closeAsked: null } : null) });
+  if (activate) justOpened = { id: tab.id, from: active };
+  if (groupId) updateGroup(groupId, { collapsed: false });
 }
 
 export function activateTab(id: string) {
   const tab = useTabs.getState().tabs.find((t) => t.id === id);
   if (!tab) return;
-  // A folded group opens up to show the tab you switched to.
-  useTabs.setState((s) => ({
-    active: id,
-    selected: [],
-    groups: s.groups.map((g) => (g.id === tab.groupId && g.collapsed ? { ...g, collapsed: false } : g)),
-  }));
+  switchTo(tab);
   goQuiet(tab.path);
 }
 
-/** Back within the active tab. */
-export function tabBack() {
-  const prev = step('back');
-  if (prev) goQuiet(prev);
+/** To the place on the left, as it was. */
+function showPlace() {
+  justOpened = null;
+  useTabs.setState({ ...tidied(), active: PLACE, selected: [], listening: false, closeAsked: null });
+  goQuiet(useTabs.getState().place.path);
 }
 
-/** Forward within the active tab. */
+/** Back in what's on screen. A song that has nothing to go back to was opened from somewhere: there. */
+export function tabBack() {
+  const prev = step('back');
+  if (prev) return goQuiet(prev);
+  const s = useTabs.getState();
+  const tab = s.tabs.find((t) => t.id === s.active);
+  if (!tab) return;
+  const from = s.tabs.find((t) => t.id === tab.from);
+  if (from) activateTab(from.id);
+  else showPlace();
+  useTabs.setState((now) => ({ returned: { tab: tab.id, at: spotOf(now) } }));
+}
+
 export function tabForward() {
+  const s = useTabs.getState();
+  const returned = returnedTo(s);
+  if (returned) return activateTab(returned.id);
   const next = step('forward');
   if (next) goQuiet(next);
 }
 
-/** Open a path in a new tab at the right end of the strip (after any groups and tabs). */
-export function openInNewTab(path: string, activate = true) {
-  const { tabs, groups, order } = useTabs.getState();
-  const existing = tabs.find((t) => t.path === path);
+/** A song in a tab of its own, or the one it has already. */
+export function openTrackInNewTab(trackId: string, activate = true, groupId?: string) {
+  const path = `/track/${trackId}`;
+  const existing = useTabs.getState().tabs.find((t) => t.path === path);
   if (existing) {
+    if (groupId) addTabsToGroup([existing.id], groupId);
     if (activate) activateTab(existing.id);
     return;
   }
-  const tab = newTab(path);
-  openingTabs.add(tab.id);
-  const next = normalize([...tabs, tab], groups, [...order, { kind: 'tab', id: tab.id }]);
-  useTabs.setState({ ...next, ...(activate ? { active: tab.id } : {}) });
-  if (activate) goQuiet(path);
+  addTab(path, activate, groupId);
+  if (activate) {
+    useTabs.setState({ listening: false });
+    goQuiet(path);
+  }
 }
-
-export const openTrackInNewTab = (trackId: string, activate = true) => openInNewTab(`/track/${trackId}`, activate);
 
 /** Add a track from the library directly into a tab group (moving its existing tab if already open). */
 export function openTrackInGroup(trackId: string, groupId: string) {
@@ -308,7 +392,7 @@ export function openTrackInGroup(trackId: string, groupId: string) {
     addTabsToGroup([existing.id], groupId);
     return;
   }
-  const tab: WorkspaceTab = { ...newTab(path), groupId };
+  const tab: WorkspaceTab = { ...newTab(path), groupId, from: PLACE };
   const wasCollapsed = groups.find((g) => g.id === groupId)?.collapsed;
   if (!wasCollapsed) openingTabs.add(tab.id);
   const nextGroups = groups.map((g) => (g.id === groupId ? { ...g, collapsed: false } : g));
@@ -316,27 +400,13 @@ export function openTrackInGroup(trackId: string, groupId: string) {
   useTabs.setState({ ...next, groups: nextGroups, selected: [] });
 }
 
-export function newEmptyTab() {
-  const { tabs, groups, order } = useTabs.getState();
-  const tab = newTab();
-  openingTabs.add(tab.id);
-  const next = normalize([...tabs, tab], groups, [...order, { kind: 'tab', id: tab.id }]);
-  useTabs.setState({ ...next, active: tab.id });
-  goQuiet(HOME);
-}
+/** Asks which song goes in it. */
+export const newEmptyTab = () => openPalette({ tab: true });
 
 export function closeTab(id: string, animate = true) {
-  const { tabs, groups, order, active, closing } = useTabs.getState();
+  const { tabs, groups, order, active, closing, selected: picked } = useTabs.getState();
   const i = tabs.findIndex((t) => t.id === id);
   if (i < 0) return;
-  if (tabs.length === 1) {
-    // Closing the last tab sends it back to the library.
-    const reset = { ...tabs[0]!, path: HOME, back: [], forward: [], groupId: null };
-    const next = normalize([reset], groups, order.filter((o) => !(o.kind === 'tab' && o.id === id)).concat({ kind: 'tab', id: reset.id }));
-    useTabs.setState({ ...next, selected: [] });
-    goQuiet(HOME);
-    return;
-  }
   const victim = tabs[i]!;
   const group = victim.groupId ? groups.find((g) => g.id === victim.groupId) : undefined;
   let nextClosing = closing;
@@ -351,74 +421,153 @@ export function closeTab(id: string, animate = true) {
       useTabs.setState((s) => ({ closing: s.closing.filter((c) => c.tab.id !== id) }));
     }, 240);
   }
-  const rest = tabs.filter((t) => t.id !== id);
-  const next = normalize(rest, groups, order);
-  const selected = useTabs.getState().selected.filter((x) => x !== id);
-  if (id !== active) {
-    useTabs.setState({ ...next, closing: nextClosing, selected });
-    return;
-  }
-  const target = next.tabs[Math.min(i, next.tabs.length - 1)]!;
-  // Landing in a folded group opens it, so the tab you're on is always visible.
-  const nextGroups = groups.map((g) => (g.id === target.groupId && g.collapsed ? { ...g, collapsed: false } : g));
-  useTabs.setState({ ...next, groups: nextGroups, closing: nextClosing, active: target.id, selected });
-  goQuiet(target.path);
+  const next = normalize(tabs.filter((t) => t.id !== id), groups, order);
+  useTabs.setState({ ...next, closing: nextClosing, selected: picked.filter((x) => x !== id), closeAsked: null });
+  if (id !== active) return;
+  // Opened a moment ago: back to where that was. Else the tab beside it, or the page on the left when it was the last.
+  const from = justOpened?.id === id ? justOpened.from : null;
+  const target = from === PLACE ? undefined : (next.tabs.find((t) => t.id === from) ?? next.tabs[Math.min(i, next.tabs.length - 1)]);
+  if (target) activateTab(target.id);
+  else showPlace();
 }
 
-/** Back to whatever the active tab shows (e.g. closing settings). */
-export function showActiveTab() {
-  const { tabs, active } = useTabs.getState();
-  goQuiet(tabs.find((t) => t.id === active)?.path ?? HOME);
+/** The song is gone: so is its tab. */
+export function closeTrackTab(trackId: string) {
+  for (const t of useTabs.getState().tabs.filter((x) => x.path === `/track/${trackId}`)) closeTab(t.id, false);
 }
+
+let askedAt = 0;
+let unask: ReturnType<typeof setTimeout> | undefined;
+/** How long the second ⌘W counts. */
+const ASK_MS = 3000;
+
+/** ⌘W: closes the tab you're in. A pinned one only when it's pressed twice. */
+export function closeActive() {
+  const s = useTabs.getState();
+  const tab = s.tabs.find((t) => t.id === s.active);
+  if (!tab) return;
+  const now = Date.now();
+  if (tab.pinned && (s.closeAsked !== tab.id || now - askedAt < 120)) {
+    askedAt = now;
+    clearTimeout(unask);
+    unask = setTimeout(() => useTabs.setState({ closeAsked: null }), ASK_MS);
+    useTabs.setState({ closeAsked: tab.id });
+    return;
+  }
+  closeTab(tab.id);
+}
+
+/** Back to what was on screen (e.g. closing settings). */
+export function showActiveTab() {
+  goQuiet(hereOf(useTabs.getState()).path);
+}
+
+/** The ones you can see: not those in a folded group. */
+const inSight = ({ tabs, groups }: TabsState) => {
+  const folded = new Set(groups.filter((g) => g.collapsed).map((g) => g.id));
+  return tabs.filter((t) => !t.groupId || !folded.has(t.groupId));
+};
 
 export function cycleTab(dir: 1 | -1) {
   const { tabs, active } = useTabs.getState();
+  if (!tabs.length) return;
   const i = tabs.findIndex((t) => t.id === active);
-  activateTab(tabs[(i + dir + tabs.length) % tabs.length]!.id);
+  // From a place: into the tabs, from that side.
+  activateTab((i < 0 ? tabs.at(dir === 1 ? 0 : -1)! : tabs[(i + dir + tabs.length) % tabs.length]!).id);
 }
 
-/** Point tabs at pages that no longer exist (deleted track or collection) back to the library. */
+/** ⌘1 to ⌘8: that tab, counted from the left. ⌘9: the last one, however many there are. */
+export function jumpToTab(n: number): boolean {
+  const tabs = inSight(useTabs.getState());
+  const tab = n === 9 ? tabs.at(-1) : tabs[n - 1];
+  if (tab) activateTab(tab.id);
+  return !!tab;
+}
+
+export function pinTabs(ids: string[], pinned: boolean) {
+  const { tabs, groups, order } = useTabs.getState();
+  const next = tabs.map((t) => (ids.includes(t.id) ? { ...t, pinned, groupId: pinned ? null : t.groupId } : t));
+  // Pinned it goes behind the ones that are already, and unpinned in front of the ones that aren't (normalize).
+  const items = ids.map((id): StripItem => ({ kind: 'tab', id }));
+  const rest = order.filter((o) => !(o.kind === 'tab' && ids.includes(o.id)));
+  const at = rest.filter((o) => o.kind === 'tab' && tabs.some((t) => t.id === o.id && t.pinned)).length;
+  useTabs.setState({ ...normalize(next, groups, [...rest.slice(0, at), ...items, ...rest.slice(at)]), selected: [], closeAsked: null });
+}
+
+/** Tabs of songs that no longer exist go away; a place that doesn't (a deleted collection) becomes the library. */
 export function pruneTabs(exists: (path: string) => boolean) {
-  const { tabs } = useTabs.getState();
+  const { tabs, groups, order, active, place } = useTabs.getState();
   const ok = (p: string) => !isTabPath(p) || exists(p);
-  if (tabs.every((t) => ok(t.path) && t.back.every(ok) && t.forward.every(ok))) return;
-  useTabs.setState({
-    tabs: tabs.map((t) => ({ ...t, path: ok(t.path) ? t.path : HOME, back: t.back.filter(ok), forward: t.forward.filter(ok) })),
-  });
+  const fine = (t: WorkspaceTab) => ok(t.path) && t.back.every(ok) && t.forward.every(ok);
+  if (tabs.every(fine) && fine(place)) return;
+  const clean = (t: WorkspaceTab) => (fine(t) ? t : { ...t, path: ok(t.path) ? t.path : HOME, back: t.back.filter(ok), forward: t.forward.filter(ok) });
+  const left = tabs.filter((t) => ok(t.path)).map(clean);
+  const moved = !ok(place.path);
+  useTabs.setState({ ...normalize(left, groups, order), place: clean(place) });
+  if (active === PLACE ? moved : !left.some((t) => t.id === active)) showPlace();
 }
 
 /** When a track is merged as a version of another song, redirect open tabs pointing at the old id. */
 export function replaceTrackInTabs(oldTrackId: string, newTrackId: string) {
   const oldPath = `/track/${oldTrackId}`;
   const newPath = `/track/${newTrackId}`;
-  const { tabs } = useTabs.getState();
+  const { tabs, groups, order, active } = useTabs.getState();
   if (!tabs.some((t) => t.path === oldPath || t.back.includes(oldPath) || t.forward.includes(oldPath))) return;
   const swap = (p: string) => (p === oldPath ? newPath : p);
-  useTabs.setState({ tabs: tabs.map((t) => ({ ...t, path: swap(t.path), back: t.back.map(swap), forward: t.forward.map(swap) })) });
+  // One tab is enough when the other song has its own.
+  const own = tabs.find((t) => t.path === newPath);
+  const old = own && tabs.find((t) => t.path === oldPath);
+  const left = tabs.filter((t) => t !== old).map((t) => ({ ...t, path: swap(t.path), back: t.back.map(swap), forward: t.forward.map(swap) }));
+  useTabs.setState({ ...normalize(left, groups, order), active: old?.id === active ? own!.id : active });
 }
 
-/** Follow playback: if the active tab is a track page, switch it in-place to `trackId`. */
+/** Follow playback: a song's page moves on to what plays. (Not a pinned one: that's there for its song.) */
 export function followTrackInActiveTab(trackId: string) {
-  const { tabs, active } = useTabs.getState();
+  const { tabs, active, listening } = useTabs.getState();
+  if (listening) return; // when that closes
   const tab = tabs.find((t) => t.id === active);
   const nextPath = `/track/${trackId}`;
-  if (!tab || !trackIdOf(tab.path) || tab.path === nextPath) return;
-  useTabs.setState({
-    tabs: tabs.map((t) =>
-      t.id === active
-        ? { ...t, path: nextPath, back: [...t.back, t.path].slice(-BACK_LIMIT), forward: [] }
-        : t,
-    ),
-  });
+  // A song's page shows its stems in its own waveform.
+  if (!tab || tab.pinned || tab.path === nextPath || trackById(trackId)?.parentId === trackIdOf(tab.path)) return;
+  const own = tabs.find((t) => t.path === nextPath);
+  if (own) return activateTab(own.id);
+  useTabs.setState({ tabs: tabs.map((t) => (t.id === active ? { ...t, path: nextPath, back: [...t.back, t.path].slice(-BACK_LIMIT), forward: [] } : t)) });
   goQuiet(nextPath);
 }
 
 const clampSidebar = (w: number) => Math.round(Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, w)));
+const clampQueue = (w: number) => Math.round(Math.min(QUEUE_MAX, Math.max(QUEUE_MIN, w)));
+export const setQueueWidth = (w: number) => useTabs.setState({ queueWidth: clampQueue(w) });
 export const setSidebarWidth = (w: number) => useTabs.setState({ sidebarWidth: clampSidebar(w) });
 
-/** `shown`: whether it's there now. In a small window the queue takes its place; asking for it closes that. */
+/** `shown`: whether all of it is there now. In a small window the queue takes its place; asking for it closes that. */
 export const toggleSidebar = (shown?: boolean) =>
   useTabs.setState((s) => (shown === false && s.sidebarOpen ? { queueOpen: false } : { sidebarOpen: !s.sidebarOpen }));
+
+let along = false;
+const playingId = () => {
+  const p = usePlayer.getState();
+  return p.queue[p.index]?.trackId;
+};
+const pageOf = (s: TabsState) => trackIdOf(hereOf(s).path);
+
+/** Over the page, with the song that's on (or the one whose page this is). */
+export function openListening() {
+  const page = pageOf(useTabs.getState());
+  const now = playingId();
+  if (!page && !now) return;
+  along = !!page && (!now || now === page);
+  useTabs.setState({ listening: true });
+}
+
+/** Back to the page. A song's page has gone along with what played meanwhile. */
+export function closeListening() {
+  useTabs.setState({ listening: false });
+  const now = playingId();
+  if (now && (along || usePlayer.getState().followPlayback)) followTrackInActiveTab(now);
+}
+
+export const toggleTabBar = () => useTabs.setState((s) => ({ tabsHidden: !s.tabsHidden }));
 
 // ---------------------------------------------------------------- groups
 
@@ -434,7 +583,7 @@ export function createGroup(tabIds: string[] = []): string {
   const color = GROUP_COLORS.find((c) => !used.has(c)) ?? GROUP_COLORS[groups.length % GROUP_COLORS.length]!;
   const group: TabGroup = { id: gid(), name: '', color, collapsed: false };
   const ids = new Set(tabIds);
-  const nextTabs = tabs.map((t) => (ids.has(t.id) ? { ...t, groupId: group.id } : t));
+  const nextTabs = tabs.map((t) => (ids.has(t.id) ? { ...t, groupId: group.id, pinned: false } : t));
   const nextGroups = [...groups, group];
 
   // Put the group where the first chosen tab sat (or at the right end when creating an empty group).
@@ -456,7 +605,7 @@ export function addTabsToGroup(tabIds: string[], groupId: string, beforeTabId: s
   const { tabs, groups, order } = useTabs.getState();
   if (!groups.some((g) => g.id === groupId)) return;
   const ids = new Set(tabIds);
-  const moving = tabs.filter((t) => ids.has(t.id)).map((t) => ({ ...t, groupId }));
+  const moving = tabs.filter((t) => ids.has(t.id)).map((t) => ({ ...t, groupId, pinned: false }));
   if (!moving.length) return;
   if (beforeTabId && ids.has(beforeTabId)) return; // dropped back on itself: it's already there
   const rest = tabs.filter((t) => !ids.has(t.id));
@@ -503,10 +652,8 @@ export function toggleGroupCollapsed(id: string) {
   if (!g.collapsed && tabs.find((t) => t.id === active)?.groupId === id) {
     const i = tabs.findIndex((t) => t.id === active);
     const outside = [...tabs.slice(i + 1), ...tabs.slice(0, i).reverse()].find((t) => t.groupId !== id);
-    if (outside) {
-      useTabs.setState({ active: outside.id });
-      goQuiet(outside.path);
-    }
+    if (outside) activateTab(outside.id);
+    else showPlace();
   }
 }
 
@@ -532,30 +679,22 @@ export function deleteGroup(id: string) {
   useTabs.setState({ ...normalized, groups: nextGroups, closing: closing.filter((c) => c.groupId !== id) });
 }
 
-export function newTabInGroup(groupId: string) {
-  const { tabs, groups, order } = useTabs.getState();
-  const tab: WorkspaceTab = { ...newTab(), groupId };
-  const wasCollapsed = groups.find((g) => g.id === groupId)?.collapsed;
-  if (!wasCollapsed) openingTabs.add(tab.id);
-  const nextGroups = groups.map((g) => (g.id === groupId ? { ...g, collapsed: false } : g));
-  const normalized = normalize([...tabs, tab], nextGroups, order);
-  useTabs.setState({ ...normalized, groups: nextGroups, active: tab.id });
-  goQuiet(HOME);
-}
+export const newTabInGroup = (groupId: string) => openPalette({ tab: true, groupId });
 
 export function closeTabs(ids: string[]) {
   for (const id of ids) closeTab(id);
 }
 
-export function closeOtherTabs(keep: string[]) {
-  closeTabs(useTabs.getState().tabs.filter((t) => !keep.includes(t.id)).map((t) => t.id));
+/** All but these, and the pinned ones. */
+export function closeOtherTabs(keep: string[] = []) {
+  closeTabs(useTabs.getState().tabs.filter((t) => !t.pinned && !keep.includes(t.id)).map((t) => t.id));
 }
 
 /** ⌘-click: pick tabs to group or close together. */
 export function toggleTabSelected(id: string) {
   useTabs.setState((s) => {
     // The tab you're on counts as picked once you start ⌘-clicking others.
-    const base = s.selected.length ? s.selected : [s.active];
+    const base = s.selected.length ? s.selected : s.active === PLACE ? [] : [s.active];
     return { selected: base.includes(id) ? base.filter((x) => x !== id) : [...base, id] };
   });
 }

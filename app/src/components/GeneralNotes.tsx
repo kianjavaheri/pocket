@@ -34,6 +34,7 @@ const same = (a: Written, b: Written) => a.text === b.text && a.bullets === b.bu
 async function save(track: Track, patch: NotesPatch) {
   const updated = await api.updateTrack(track.id, patch);
   useLibrary.getState().upsertTrack(updated);
+  return updated;
 }
 
 /**
@@ -41,14 +42,14 @@ async function save(track: Track, patch: NotesPatch) {
  * area and a list of bullet points, kept apart: the switch only picks which one shows. Written right on the page
  * and saved as you type. (The text, on iPhone: in a bottom sheet, which rides above the keyboard.)
  */
-export function GeneralNotes({ track, title = 'Notes', reveal }: { track: Track; title?: string; /** iPhone: scrolls the page so that this can be seen. */ reveal?: Reveal }) {
+export function GeneralNotes({ track, title = 'Notes', plain, reveal }: { track: Track; title?: string; /** Right on the page, without a box around it. */ plain?: boolean; /** iPhone: scrolls the page so that this can be seen. */ reveal?: Reveal }) {
   // Keyed by track so switching tracks in the same tab starts with a fresh editor.
-  return <Notes key={track.id} track={track} title={title} reveal={reveal} />;
+  return <Notes key={track.id} track={track} title={title} plain={plain} reveal={reveal} />;
 }
 type Reveal = (row: React.ComponentRef<typeof View>) => void;
 
 /** Text ⇄ bullets switch. */
-export function NotesStyleToggle({ style, onChange }: { style: NotesStyle; onChange: (s: NotesStyle) => void }) {
+export function NotesStyleToggle({ style, onChange, plain }: { style: NotesStyle; onChange: (s: NotesStyle) => void; plain?: boolean }) {
   const size = web ? 13 : 16;
   const seg = (s: NotesStyle, label: string, Icon: typeof List) => {
     const on = style === s;
@@ -60,13 +61,13 @@ export function NotesStyleToggle({ style, onChange }: { style: NotesStyle; onCha
         accessibilityLabel={label}
         accessibilityState={{ selected: on }}
         {...(web ? ({ dataSet: { hint: label } } as object) : null)}
-        style={[styles.seg, on && { backgroundColor: colors.surfaceHigh }]}>
+        style={[styles.seg, on && !plain && { backgroundColor: colors.surfaceHigh }]}>
         <Icon size={size} color={on ? colors.text : colors.textFaint} strokeWidth={2} />
       </Touchable>
     );
   };
   return (
-    <View style={styles.segs}>
+    <View style={[styles.segs, plain && { backgroundColor: 'transparent', padding: 0 }]}>
       {seg('text', 'Write as text', AlignLeft)}
       {seg('list', 'Write as bullet points', List)}
     </View>
@@ -78,7 +79,7 @@ const TYPING_GROUP_MS = 800;
 /** "type" (coalesced into one undo step per burst) or "action" (its own step: new/deleted point). */
 type EditKind = 'type' | 'action';
 
-function Notes({ track, title, reveal }: { track: Track; title: string; reveal?: Reveal }) {
+function Notes({ track, title, plain, reveal }: { track: Track; title: string; plain?: boolean; reveal?: Reveal }) {
   const [notes, setNotes] = useState<Written>(() => notesOf(track));
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -88,6 +89,8 @@ function Notes({ track, title, reveal }: { track: Track; title: string; reveal?:
   const current = useRef<Written>(notes);
   /** What's saved (or on its way there). Different from `current` = something here isn't saved yet. */
   const saved = useRef<Written>(notes);
+  /** Saves on their way. The answer to an older one doesn't know what was written since. */
+  const pending = useRef(0);
 
   const show = (next: Written) => {
     current.current = next;
@@ -97,12 +100,14 @@ function Notes({ track, title, reveal }: { track: Track; title: string; reveal?:
   // Take edits from other devices, unless there's something here that isn't saved yet. (Just having
   // the cursor in the box doesn't count: saving later would write the old text over the new one.)
   const { text: savedText, bullets: savedBullets, style: savedStyle } = notesOf(track);
-  useEffect(() => {
-    if (!same(saved.current, current.current)) return;
-    const next = { text: savedText, bullets: savedBullets, style: savedStyle };
+  const take = (next: Written) => {
+    if (pending.current || !same(saved.current, current.current)) return;
     saved.current = next;
     current.current = next;
     setNotes(next);
+  };
+  useEffect(() => {
+    take({ text: savedText, bullets: savedBullets, style: savedStyle });
   }, [savedText, savedBullets, savedStyle]);
 
   const flush = async () => {
@@ -113,9 +118,11 @@ function Notes({ track, title, reveal }: { track: Track; title: string; reveal?:
     if (same(before, now)) return;
     saved.current = now;
     setStatus('saving');
+    pending.current++;
     try {
-      await save(track, diff(before, now));
+      const updated = await save(track, diff(before, now)).finally(() => pending.current--);
       setStatus('saved');
+      take(notesOf(updated));
     } catch (e) {
       // Counts as unsaved again, so the next try sends it.
       saved.current = before;
@@ -211,10 +218,10 @@ function Notes({ track, title, reveal }: { track: Track; title: string; reveal?:
         <Text style={styles.title}>{title}</Text>
         <View style={{ flex: 1 }} />
         <Text style={styles.status}>{status === 'saving' ? 'Saving…' : status === 'saved' ? 'Saved' : ''}</Text>
-        <NotesStyleToggle style={notes.style} onChange={switchStyle} />
+        <NotesStyleToggle style={notes.style} onChange={switchStyle} plain={plain} />
       </View>
       {notes.style === 'list' ? (
-        <BulletEditor text={notes.bullets} onChange={(bullets, kind) => change({ bullets }, kind)} onLeave={() => void flush()} reveal={reveal} />
+        <BulletEditor text={notes.bullets} onChange={(bullets, kind) => change({ bullets }, kind)} onLeave={() => void flush()} reveal={reveal} plain={plain} />
       ) : !web ? (
         <TextCard
           text={notes.text}
@@ -224,7 +231,7 @@ function Notes({ track, title, reveal }: { track: Track; title: string; reveal?:
           }}
         />
       ) : (
-        <Field multiline value={notes.text} onChangeText={(text) => change({ text })} onBlur={() => void flush()} placeholder={PLACEHOLDER} style={styles.area} />
+        <Field multiline value={notes.text} onChangeText={(text) => change({ text })} onBlur={() => void flush()} placeholder={plain ? 'Lyrics, ideas, anything about the whole song' : PLACEHOLDER} accessibilityLabel="Notes about the whole song" style={[styles.area, plain && (styles.areaPlain as object)]} />
       )}
     </View>
   );
@@ -237,7 +244,7 @@ type InputRef = React.ComponentRef<typeof TextInput>;
  * and it becomes a real (white) point you're typing in, with a new ghost below. Enter starts a new
  * point, Backspace on an empty one removes it, and each point has an × to delete it (iPhone: the one you're in).
  */
-function BulletEditor({ text, onChange, onLeave, reveal }: { text: string; onChange: (v: string, kind: EditKind) => void; onLeave: () => void; reveal?: Reveal }) {
+function BulletEditor({ text, onChange, onLeave, reveal, plain }: { plain?: boolean; text: string; onChange: (v: string, kind: EditKind) => void; onLeave: () => void; reveal?: Reveal }) {
   const parse = (t: string) => notesToBullets(t);
   // Edited as a list (re-reading the text on every keystroke would eat trailing spaces); taken
   // from the text again only when it changes from outside (another device, undo).
@@ -302,7 +309,7 @@ function BulletEditor({ text, onChange, onLeave, reveal }: { text: string; onCha
   };
 
   return (
-    <View ref={box} style={styles.list}>
+    <View ref={box} style={[styles.list, plain && { minHeight: 0 }]}>
       {bullets.map((b, i) => (
         <BulletRow
           key={i}
@@ -452,6 +459,7 @@ function GhostRow({ first, onPress }: { first: boolean; onPress: () => void }) {
         },
         role: 'button',
         'aria-label': 'Add a point',
+        title: 'Add a point',
       })}
       style={[styles.bulletRow, styles.editRow, { cursor: 'default' as 'auto' }, hover && { backgroundColor: colors.hover }]}>
       <View style={[styles.dot, { backgroundColor: hover ? colors.textDim : colors.textFaint }]} />
@@ -482,6 +490,7 @@ const styles = StyleSheet.create({
   title: { fontFamily: fonts.semibold, fontSize: web ? 12 : 13, color: colors.textDim },
   status: { fontSize: web ? 11 : 12, color: colors.textFaint },
   area: { minHeight: 132, paddingTop: 10, paddingBottom: 10, lineHeight: 19, textAlignVertical: 'top', ...(web ? ({ overflowX: 'hidden', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } as object) : null) },
+  areaPlain: { height: 'auto', minHeight: 44, fieldSizing: 'content', resize: 'none', paddingTop: 0, paddingBottom: 0, paddingHorizontal: 0, backgroundColor: 'transparent', borderWidth: 0, borderRadius: 0, fontSize: 13.5, lineHeight: 21 } as object,
   list: web ? { minHeight: 132, gap: 1, marginHorizontal: -8 } : { padding: 6, borderRadius: 12, backgroundColor: colors.surface },
   editRow: { alignItems: 'center', minHeight: web ? 30 : 38, paddingLeft: 10, paddingRight: 4, paddingVertical: web ? 5 : 8, borderRadius: 6 },
   dotOn: { backgroundColor: colors.text, marginTop: 0, alignSelf: 'flex-start', top: web ? 7 : 8.5 },

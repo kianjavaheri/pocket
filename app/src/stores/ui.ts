@@ -19,6 +19,8 @@ export interface SheetAction {
   detail?: string;
   /** Desktop: that menu, shown beside this item while pointing at it. `onPress` opens it everywhere else. */
   submenu?: () => MenuDialog;
+  /** Desktop: the keys that do the same, on the right. */
+  keys?: string;
   onPress: () => void;
 }
 

@@ -1,5 +1,5 @@
 // Recently deleted: undoing a delete, and the list of what can still be brought back.
-import { type Track, TRASH_DAYS, type TrashItem } from '@shared/types';
+import { type Track, TRASH_DAYS, type TrashItem, versionTitle } from '@shared/types';
 import { Trash2 } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Platform, StyleSheet, View } from 'react-native';
@@ -56,12 +56,14 @@ export function toastDeleted(message: string, ids: string[]) {
   ui.toast(message, { label: 'Undo', onPress: () => void restoreDeleted(ids) });
 }
 
+/** Which version it was. */
+const which = ({ label, versionNumber }: TrashItem) => versionTitle({ label, versionNumber: versionNumber ?? 0 });
 const daysLeft = (item: TrashItem, now: number) => Math.max(0, Math.ceil((item.deletedAt + TRASH_DAYS * DAY - now) / DAY));
 
 function describe(item: TrashItem, now: number) {
   const days = daysLeft(item, now);
   return [
-    item.kind === 'version' ? `Version ${item.versionNumber}` : item.versionCount > 1 ? plural(item.versionCount, 'version') : null,
+    item.kind === 'version' ? which(item) : item.versionCount > 1 ? plural(item.versionCount, 'version') : null,
     item.stemCount ? plural(item.stemCount, 'stem') : null,
     fmtSize(item.sizeBytes),
     days ? `${plural(days, 'day')} left` : 'Last day',
@@ -95,7 +97,7 @@ export async function emptyTrash(items: TrashItem[]) {
 
 async function deleteForever(item: TrashItem) {
   const ok = await ui.confirm({
-    title: item.kind === 'version' ? `Delete version ${item.versionNumber} of “${item.title}” for good?` : `Delete “${item.title}” for good?`,
+    title: item.kind === 'version' ? `Delete ${item.label ? `“${item.label}”` : `version ${item.versionNumber}`} of “${item.title}” for good?` : `Delete “${item.title}” for good?`,
     message: "This can't be undone.",
     confirmLabel: 'Delete',
     destructive: true,
@@ -152,7 +154,7 @@ function DeletedRow({ item, now }: { item: TrashItem; now: number }) {
   const [busy, setBusy] = useState(false);
   const restore = async () => {
     setBusy(true);
-    if (await restoreDeleted([item.id])) ui.toast(item.kind === 'version' ? `Version ${item.versionNumber} of ${item.title} is back` : `${item.title} is back in your library`);
+    if (await restoreDeleted([item.id])) ui.toast(item.kind === 'version' ? `${which(item)} of ${item.title} is back` : `${item.title} is back in your library`);
     setBusy(false);
   };
   return (
@@ -166,7 +168,7 @@ function DeletedRow({ item, now }: { item: TrashItem; now: number }) {
           {describe(item, now)}
         </Text>
       </View>
-      <Button title="Restore" size="sm" variant="secondary" loading={busy} onPress={() => void restore()} />
+      <Button title="Restore" hint="Put it back in your library" size="sm" variant="secondary" loading={busy} onPress={() => void restore()} />
       <IconButton label={`Delete ${item.title} for good`} size={web ? 28 : 40} onPress={() => void deleteForever(item)}>
         <Trash2 size={web ? 15 : 18} color={colors.textDim} strokeWidth={1.7} />
       </IconButton>

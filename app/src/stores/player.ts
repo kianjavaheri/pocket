@@ -1,4 +1,4 @@
-import type { Track, TrackVersion } from '@shared/types';
+import { type Track, type TrackVersion, versionTag } from '@shared/types';
 import { useEffect, useRef } from 'react';
 import { Platform } from 'react-native';
 import { mapLoop } from '@shared/bars';
@@ -66,6 +66,7 @@ interface PlayerState {
   toggleStayOnTrack(): void;
   setRepeat(mode: RepeatMode): void;
   cycleRepeat(): void;
+  /** Also for a stem: a song, its mixes and its stems take each other's place, and the queue around them stays. */
   playVersion(trackId: string, version: TrackVersion, atSeconds?: number): Promise<void>;
   toggle(): void;
   next(): void;
@@ -123,6 +124,9 @@ const linkExpired = (url: string) => {
   const exp = /[?&]exp=(\d+)/.exec(url)?.[1];
   return !!exp && Number(exp) < Date.now() + 60_000;
 };
+
+/** A stem goes with its song. */
+const songOf = (id: string) => trackById(id)?.parentId ?? id;
 
 const sourceOf = (v: TrackVersion): EngineSource => ({ id: v.id, url: v.url, filename: v.filename });
 
@@ -265,7 +269,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       const item = current()!;
       const older = useDownloads.getState().olderCopy(item.trackId);
       if (older && !item.pinned && older.id !== item.version.id) {
-        ui.toast(`v${item.version.versionNumber} isn't on this device yet. Playing v${older.versionNumber}.`);
+        ui.toast(`${versionTag(item.version)} isn't on this device yet. Playing ${versionTag(older)}.`);
         const now = get().index;
         return void load(
           get().queue.map((q, i) => (i === now ? { ...q, version: older, pinned: true } : q)),
@@ -352,14 +356,17 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
     async playVersion(trackId, version, atSeconds) {
       const pinned = trackById(trackId)?.currentVersion?.id !== version.id;
-      const { queue, index } = get();
-      // Comparing versions of the song that's on: swap it in place, the rest of the queue stays.
-      if (queue[index]?.trackId === trackId) {
-        const loop = get().loop;
-        if (loop?.trackId === trackId) set({ loop: mapLoop(loop, queue[index].version, version) });
+      const { queue, index, loop } = get();
+      const now = queue[index];
+      // Comparing versions or stems of the song that's on: swap it in place, the rest of the queue stays.
+      if (now && songOf(now.trackId) === songOf(trackId)) {
+        if (loop?.trackId === now.trackId) set({ loop: { ...mapLoop(loop, now.version, version), trackId } });
+        // Playing all the stems, it's further along in there already.
+        const there = now.trackId === trackId ? -1 : queue.findIndex((q) => q.trackId === trackId);
+        const at = there < 0 ? index : there;
         await load(
-          queue.map((q, i) => (i === index ? { ...q, version, pinned } : q)),
-          index,
+          queue.map((q, i) => (i === at ? { ...q, trackId, version, pinned } : q)),
+          at,
           atSeconds,
         );
         return;
@@ -376,6 +383,8 @@ export const usePlayer = create<PlayerState>((set, get) => {
       // A newer mix may have come in meanwhile, and be shorter.
       set({ ...complete({ queue, index }, get().shuffle), from, position: length && position >= length ? 0 : position, duration: length, loop: loop?.trackId === item.trackId ? loop : null });
       lineUp();
+      // The keyboard's play key already works.
+      if (Platform.OS === 'web') engine.setNowPlaying(metadataFor(item), get().upNext != null, queue.length > 1);
     },
 
     async take({ queue, index, position, ...how }, play) {
@@ -391,6 +400,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       engine.stop();
       set({ ...line, position, duration, playing: false, buffering: false });
       lineUp();
+      if (Platform.OS === 'web') engine.setNowPlaying(metadataFor(line.queue[line.index]), get().upNext != null, line.queue.length > 1);
     },
 
     toggleShuffle() {

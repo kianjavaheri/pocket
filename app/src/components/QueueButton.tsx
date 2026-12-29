@@ -5,7 +5,7 @@ import { waiting } from '@/stores/queue';
 import { colors } from '@/theme';
 import { useTabs } from './desktop/tabs';
 import { haptic, IconButton } from './primitives';
-import { toggleQueue } from './queue';
+import { queueKeys, toggleQueue } from './queue';
 import { QueueIcon } from './QueueIcon';
 
 const web = Platform.OS === 'web';
@@ -18,6 +18,7 @@ export function QueueButton({ size = 40, iconSize = 20, color = colors.text, pho
   return (
     <IconButton
       label={!phone && open ? 'Close queue' : 'Queue'}
+      hint={phone ? undefined : `${open ? 'Close queue' : 'Queue'} (${queueKeys})`}
       size={size}
       hideTitle={phone && web}
       onPress={() => {

@@ -2,7 +2,7 @@
 // loud they are over time is in memory. sources.ts does it everywhere else.
 import { readWavBars } from '@shared/bars';
 import type { EditSource } from '@shared/edit';
-import { stripAudioExt, type Track, type TrackVersion } from '@shared/types';
+import { stripAudioExt, type Track, type TrackVersion, versionTag } from '@shared/types';
 
 import { api } from '@/lib/api';
 import { extOf, fromUri } from '@/lib/source';
@@ -102,7 +102,7 @@ export async function openFromLibrary(track: Track, version: TrackVersion): Prom
   await useLibrary.getState().ensureFresh();
   // The link to the audio may have run out since the list was loaded.
   const now = (await api.versions(track.id).catch(() => [])).find((v) => v.id === version.id) ?? version;
-  const name = track.versionCount > 1 && now.id !== track.currentVersion?.id ? `${track.title} v${now.versionNumber}` : track.title;
+  const name = track.versionCount > 1 && now.id !== track.currentVersion?.id ? `${track.title} ${versionTag(now)}` : track.title;
   const { uri, dispose } = await songFile(now);
   const original = { uri, dispose, name: now.filename, type: 'audio/*', size: fromUri(uri, now.filename, undefined).size };
   return finish(name, await openLocal(uri), { original, timed: now, song: { id: track.id, version: now } });

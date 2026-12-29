@@ -189,7 +189,7 @@ function useSections(): Section[] {
             description: watcher.folder ?? 'Pick the folder FL Studio renders to. New exports in it, and in the folders inside it, upload by themselves.',
             words: 'watch fl studio render bounce export',
             error: watcher.error,
-            control: <Button title={watcher.folder ? 'Change' : 'Choose folder'} variant={watcher.folder ? 'secondary' : 'primary'} onPress={() => void chooseWatchFolder()} />,
+            control: <Button hint="Choose the folder you export to" title={watcher.folder ? 'Change' : 'Choose folder'} variant={watcher.folder ? 'secondary' : 'primary'} onPress={() => void chooseWatchFolder()} />,
           },
           ...(watcher.folder
             ? [
@@ -209,7 +209,7 @@ function useSections(): Section[] {
                   label: 'Status',
                   description: watcher.active ? 'Watching for new exports.' : watcher.error ? 'Not watching.' : 'Paused.',
                   words: 'watch stop',
-                  control: <Button title="Stop watching" variant="secondary" onPress={clearWatchFolder} />,
+                  control: <Button title="Stop watching" hint="New exports aren’t added any more" variant="secondary" onPress={clearWatchFolder} />,
                 },
               ]
             : []),
@@ -267,7 +267,7 @@ function useSections(): Section[] {
             description: user?.email ?? (user?.hasApple ? 'Signed in with Apple' : undefined),
             words: 'display name email rename',
             icon: <Avatar name={user?.displayName ?? ''} size={36} />,
-            control: <Button title="Rename" variant="secondary" onPress={() => void renameMe()} />,
+            control: <Button title="Rename" hint="Change your name" variant="secondary" onPress={() => void renameMe()} />,
           },
           {
             label: 'Password',
@@ -277,7 +277,7 @@ function useSections(): Section[] {
           },
         ],
       },
-      { items: [{ label: `Sign out of ${thisDevice}`, words: 'log out logout', control: <Button title="Sign out" variant="secondary" onPress={() => void askToSignOut()} /> }] },
+      { items: [{ label: `Sign out of ${thisDevice}`, words: 'log out logout', control: <Button title="Sign out" hint="Your songs stay in your account" variant="secondary" onPress={() => void askToSignOut()} /> }] },
     ],
   };
 
@@ -406,12 +406,22 @@ function Window({ open }: { open: SettingsSection }) {
   );
 }
 
+const SECTION_HINTS: Record<SettingsSection, string> = {
+  general: 'Sorting, new songs, startup and the app icon',
+  playback: 'What happens when a song ends, repeat and seeking',
+  export: 'The folder new songs are added from',
+  storage: 'How much space your songs take',
+  profile: 'Your name, password and signing out',
+  about: 'Version and other details',
+};
+
 function NavRow({ section, active, compact, onPress }: { section: Section; active: boolean; compact: boolean; onPress: () => void }) {
   const Icon = section.icon;
   return (
     <Pressable
       onPress={onPress}
       accessibilityState={{ selected: active }}
+      {...dom({ title: SECTION_HINTS[section.id] })}
       style={({ hovered }: { hovered?: boolean }) => [
         styles.navRow,
         compact && { height: 28, paddingRight: 11 },

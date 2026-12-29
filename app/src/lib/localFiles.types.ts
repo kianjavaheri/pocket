@@ -7,7 +7,8 @@ export interface TrashedVersion {
   version: LocalVersion;
   deletedAt: number;
   wasCurrent: boolean;
-  /** Notes that were made on it. */
+  /** Notes that were made on it. (Until December 2026 only which ones they were: they stayed with the song.) */
+  notes?: Note[];
   noteIds: string[];
 }
 

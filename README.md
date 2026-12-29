@@ -11,16 +11,37 @@ tags, timestamped notes and share links.
 built on expo-router's headless tabs + expo-glass-effect, the live bar above it; a song
 opens as a sheet with two views: **Listen** (cover and controls on black, what the live bar opens) and **Review**
 (called `details` in the code; the track page: versions, notes, stems). Phone browsers get the same two, with a small sidebar and a live bar of their own
-(`isPhoneBrowser` in `lib/device.web.ts`). Desktop/web: collapsible sidebar track list, tabbed workspace (one track per
-tab), transport + volume bar along the bottom, context menus on right-click.
-Shortcuts: Space play/pause, ⌘F search, ⌘O import, ⌘T new tab, ⌘⇧[ / ⌘⇧] or ⌃Tab switch tabs,
+(`isPhoneBrowser` in `lib/device.web.ts`). Desktop/web: collapsible sidebar, songs in tabs (only songs), transport + volume bar along the bottom, context menus on right-click.
+Shortcuts: Space play/pause, ⌘K find or do anything, ⌘F search the list, ⌘O import, ⌘L library, ⇧⌘L Listen, ⌘T new tab, ⌘W close tab,
+⌘1–8 that tab, ⌘9 the last one, ⌘⇧[ / ⌘⇧] or ⌃Tab switch tabs,
 ⌘\ toggle sidebar, ⌘, settings, ⌘+ / ⌘− / ⌘0 zoom (desktop app), ⌘←/→ previous/next.
-Double-click a track to play it, ⌘-click or middle-click for a new tab. Column headers sort up, then down, then not at all.
+Double-click a track to play it, ⌘-click or middle-click for a new tab behind this one. For the song under the pointer (else the picked
+one): Enter opens it, ⌘Enter opens it in a tab behind this one, ⇧Enter plays it (`desktop/pointed.ts`); its right-click menu shows them. Column headers sort up, then down, then not at all.
 
 **Listen and Review.** In the app both live in one sheet (`SongPages.tsx`) under a bar that never moves. Switching is one movement
 from 0 to 1: the cover travels between its two places (`SongFlight.tsx`) while the rest fades over. In a phone's browser Review
-is a page of its own. On a computer a song's page is one or the other (`desktop/ListenPage.tsx`): the switch in the live bar is for
-every tab and what's opened later, the one on the page only for its own tab (`desktop/songView.ts`).
+is a page of its own. On a computer a song's page is always Review. Listen (⇧⌘L) is a button in the live bar: it lays a black screen over
+the page (`desktop/Listening.tsx`), puts the live bar away and has all its controls itself. Escape, the X (there while the mouse
+moves), or going to another page or tab leaves it. Listen is black, Review isn't.
+
+**Finding things.** ⌘K, or the magnifier in the sidebar, opens one search bar over everything (`desktop/Palette.tsx`): songs, stems,
+collections, tags, statuses, pages and commands. Enter opens, ⌘Enter opens a song in a tab behind this one, ⇧Enter plays. ⌘T and the + in the
+tab bar open the same bar with only songs. Phone browsers have the library's own search instead. A status has its own icon (`StatusIcon.tsx`), a tag a dot.
+
+**Tabs are songs.** The library, To-do, Files, the editor, statuses, tags and collections have no tab: they share one place next to the tabs
+(`place` in `desktop/tabs.ts`, `active: PLACE`), with its own Back and Forward. A song always has one tab; opening it again goes there. Closing
+a tab that was just opened, or Back at its start, returns to where it was opened from (`from`). A pinned tab is first in the row, only its cover and a
+pin, stays after a restart, and needs ⌘W twice (`desktop/PinnedHint.tsx`). Sessions from before are converted by `restoreTabs`.
+
+**Automatic status.** `autoStatus` in `shared/types.ts`: by length (under 1:15 an idea, under 1:45 WIP, longer Refining) or by the number of versions
+(2 WIP, 4 Refining), whichever is further. A status picked by hand stays. Migration 0017 did it once for the songs there were.
+
+**Versions and stems.** A version can get a short name (instead of "v6", 12 letters at most) and a name (instead of its file's):
+`label` and `name`, migration 0016. `filename` never changes, because new exports are matched by it. On a song's page in a browser or on a computer a
+stem plays in the song's own waveform, at the same spot; the player swaps a song, its versions and its stems in place
+(`playVersion`), so the queue stays. Notes written meanwhile are the song's.
+A note at a moment belongs to one version: another version doesn't show it, deleting the version takes it along and restoring brings it back. The
+To-do page keeps the open ones of older versions, says which ("On v5") and plays that one. General notes are the song's. The iPhone's sheet moves on to the stem instead.
 
 **Live bar, devices, navigation.** The phone's live bar (`LiveBar.tsx`) is a flat black card, the same in the app and in
 phone browsers. A swipe sideways on it, or on the cover in Listen, goes to the next song or the one before (`skipping.tsx`). Its devices button (`Devices.tsx`, `stores/connect.ts`) lists the account's other open Pockets and moves the
@@ -40,7 +61,24 @@ has one.
 **Selecting songs.** Rows look up for themselves whether they're ticked (`SelectionContext` in `SelectMode.tsx`), so starting to select
 doesn't draw the whole list again. The circles are there at once; only the bar with the actions moves.
 
-**What a tab remembers.** Each tab keeps the scroll, sorting and filters of its lists and main pages (`desktop/place.ts`); song pages
+**Putting things away.** ⌘B or ⌘\ (Ctrl on Windows) folds the sidebar into a slim rail of icons (`desktop/SidebarRail.tsx`). With clips on the
+editor's track ⌘B duplicates there instead, as in FL Studio. ⇧⌘B hides the tab bar; pointing at the middle of the top edge brings out a
+handle to get it back (`desktop/TabsHandle.tsx`). The closed queue is a strip as wide as that rail but in the page's own color, with an arrow
+that opens it (`desktop/QueueSide.tsx`); pointing at it lets the queue look out a little, over the page. A small window has no strip,
+only the button in the live bar. ⌥⌘B (Ctrl+Alt+B) opens and closes the queue too, and its inner edge can be dragged like the sidebar's.
+
+**A song's page on a computer.** The top has the color of the cover (`desktop/coverColor.ts`: the letter's color, or the main one of the
+picture) and fades out behind the waveform. Under it are two columns (`SongGrid` in
+`track/[id].tsx`): the notes at a moment with the general ones below them, and beside those the versions and the stems. Both of those
+are buttons, with the file that's on below the versions, until "Details" makes them lists that scroll by themselves. A phone's browser and the app have their own layout.
+
+**Play keys on the keyboard.** Computers only hand them to something that plays an audio element, and Web Audio isn't one. So
+`engine.web.ts` lets a silent element play along. The desktop app also takes the keys when it comes to the front with a song on.
+
+**Tooltips.** Every button on the computer has one, except tags and collections. `Touchable` and `IconButton` show their label;
+`hint` says something else, and an empty `hint` shows none. The longer texts are in `desktop/hints.ts`.
+
+**What a tab remembers.** Each tab, and the place next to them, keeps the scroll, sorting and filters of its lists and main pages (`desktop/place.ts`); song pages
 and the editor start at the top. Clicking a tag in a song list shows only the songs with that tag, clicking again shows all.
 
 **The editor and the music.** Opening the editor doesn't stop what's playing: the music and its bar go away with the first real

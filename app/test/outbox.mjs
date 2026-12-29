@@ -114,6 +114,8 @@ const n2 = await m.outbox.addNote({ trackId: 's1', versionId: null, atMs: 9, bod
 is('offline: ticked off', (await m.outbox.updateNote(n2.id, { done: true })).doneAt > 0, true);
 await m.outbox.updateNote(note.id, { body: 'kick fine' });
 is('offline: bpm', (await m.outbox.updateVersion('s1', 's1-v1', { bpm: 140 })).bpm, 140);
+const named = await m.outbox.updateVersion('s1', 's1-v1', { label: 'final', name: 'Radio edit' });
+is('offline: a version renamed', [named.label, named.name, named.bpm], ['final', 'Radio edit', 140]);
 is('offline: list of notes', m.outbox.notes('s1', [structuredClone(srv.notes[note.id])]).map((x) => x.body), ['kick fine', 'love this']);
 is('offline: to-dos', m.outbox.shownTodos([note]).map((x) => x.body), ['kick fine']);
 is('offline: shown on a fresh library', m.outbox.track(structuredClone(srv.tracks.s1)).currentVersion.bpm, 140);
@@ -133,6 +135,7 @@ is('back: tags combined', srv.tracks.s1.tagIds, ['b', 'a']);
 is('back: their title stays', [srv.tracks.s1.title, srv.tracks.s1.artist, srv.tracks.s1.producer, srv.tracks.s1.status], ['Renamed elsewhere', 'Me', 'Kian, Jared', 'done']);
 is('back: notes', [srv.notes[note.id].body, srv.notes[n2.id].doneAt], ['kick fine', 1]);
 is('back: bpm', srv.tracks.s1.currentVersion.bpm, 140);
+is('back: names', [srv.tracks.s1.currentVersion.label, srv.tracks.s1.currentVersion.name], ['final', 'Radio edit']);
 is('back: all gone, told once', [m.useOutbox.getState().waiting, store.has('pocket.outbox.u'), synced], [0, false, 1]);
 
 // ---- things that went away meanwhile

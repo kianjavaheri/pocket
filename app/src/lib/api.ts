@@ -123,6 +123,9 @@ export interface VersionPatch {
   bars?: BarInfo | null;
   /** The same, read from the file; never overwrites what's there. */
   fileBars?: BarInfo;
+  /** What the owner calls it, instead of "v6" and the file's name (null clears it). */
+  label?: string | null;
+  name?: string | null;
 }
 
 // Edits go through the outbox, so they aren't lost without a connection. They give up on a stalled one sooner.
@@ -179,8 +182,9 @@ export const api = {
   patchVersion(id: string, versionId: string, patch: VersionPatch) {
     if (isLocalId(id)) return local.patchVersion(id, versionId, patch);
     // Measurements aren't worth keeping for later: any device can make them again.
-    const { bpm, key, bars, ...measured } = patch;
-    return Object.keys(measured).length ? direct.patchVersion(id, versionId, patch) : outbox.updateVersion(id, versionId, { ...(bpm !== undefined && { bpm }), ...(key !== undefined && { key }), ...(bars !== undefined && { bars }) });
+    const { durationMs, peaks, analysis, fileBars, ...typed } = patch;
+    const measured = [durationMs, peaks, analysis, fileBars].some((x) => x !== undefined);
+    return measured ? direct.patchVersion(id, versionId, patch) : outbox.updateVersion(id, versionId, typed);
   },
   uploadCover: (id: string, body: Blob | Uint8Array, contentType: string) =>
     isLocalId(id) ? local.setCover(id, body, contentType) : song(request<Track>('PUT', `/api/tracks/${id}/cover`, undefined, { body, headers: { 'content-type': contentType }, timeoutMs: 120_000 })),

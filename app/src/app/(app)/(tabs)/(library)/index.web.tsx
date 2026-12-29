@@ -31,9 +31,9 @@ export default function Library() {
         <TableEmpty
           title="Drop your first bounce"
           body="Drag WAV, MP3, AIFF or FLAC files into this window. Re-export with the same name and it’s saved as a new version.">
-          <Button title="Choose files…" onPress={() => void importFiles()} />
+          <Button title="Choose files…" hint="Add audio from your computer" onPress={() => void importFiles()} />
           {isDesktop && !watching ? (
-            <Button title="Watch export folder" variant="secondary" icon={<FolderSync size={13} color={colors.text} />} onPress={() => void chooseWatchFolder()} />
+            <Button title="Watch export folder" hint="What you export into it is added by itself" variant="secondary" icon={<FolderSync size={13} color={colors.text} />} onPress={() => void chooseWatchFolder()} />
           ) : null}
         </TableEmpty>
       }

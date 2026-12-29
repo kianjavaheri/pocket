@@ -1,4 +1,4 @@
-import { STATUS_COLORS, TRACK_STATUSES, type Collection, type Track } from '@shared/types';
+import { TRACK_STATUSES, type Collection, type Track } from '@shared/types';
 import { router } from 'expo-router';
 import { AudioLines, Folder, FolderSync, History, Layers, Library, ListTodo, PanelLeft, Plus, Search, Settings, Volume2 } from 'lucide-react-native';
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
@@ -9,9 +9,11 @@ import { CollectionCover, createCollection, openCollectionActions, playCollectio
 import { Avatar } from '@/components/Cover';
 import { addSongs } from '@/components/localSongs';
 import { IconButton, Text } from '@/components/primitives';
+import { StatusIcon } from '@/components/StatusIcon';
 import { createTag } from '@/components/TagManager';
 import { UploadTray } from '@/components/UploadTray';
 import { isDesktop, isMacDesktop, modKey } from '@/lib/desktop';
+import { isPhoneBrowser } from '@/lib/device';
 import { chooseWatchFolder, useWatcher } from '@/lib/exportWatcher';
 import { recentlyPlayed } from '@/lib/history';
 import { filterTracks, useSort } from '@/lib/libraryView';
@@ -25,7 +27,9 @@ import { ui, useUi } from '@/stores/ui';
 import { colors, fonts, playingBg } from '@/theme';
 import { dom, dragRegion } from './dom';
 import { TAB_BAR_HEIGHT } from './TabBar';
-import { activateTab, openInNewTab, toggleSidebar, useTabs } from './tabs';
+import { HINTS, STATUS_HINTS } from './hints';
+import { openPalette } from './paletteStore';
+import { toggleSidebar, useTabs } from './tabs';
 import { focusListSearch } from './TrackTable';
 
 export async function importFiles() {
@@ -38,20 +42,27 @@ const playPage = (path: string, songs: Track[]) => {
   if (list.length) void usePlayer.getState().playTracks(list.map((t) => t.id), undefined, path);
   else ui.toast('There’s nothing to play there yet.');
 };
-const playAllSongs = () => playPage('/', useLibrary.getState().tracks);
-const playStatus = (id: string) => playPage(`/status/${id}`, useLibrary.getState().tracks.filter((t) => t.status === id));
-const playTag = (id: string) => {
+export const playAllSongs = () => playPage('/', useLibrary.getState().tracks);
+export const playStatus = (id: string) => playPage(`/status/${id}`, useLibrary.getState().tracks.filter((t) => t.status === id));
+export const playTag = (id: string) => {
   const { tracks, stems } = useLibrary.getState();
   playPage(`/tag/${id}`, [...tracks, ...stems].filter((t) => t.tagIds.includes(id)));
 };
-const playRecent = () => {
+export const playRecent = () => {
   const ids = recentlyPlayed().slice(0, 100);
   if (ids.length) void usePlayer.getState().playTracks(ids, undefined, '/recent');
 };
 
 /** Whether what's on was started from this page (not just whether the song is in it). */
-const usePlayingFrom = (path: string) => usePlayer((s) => (s.from === path && s.queue.length ? (s.playing || s.buffering ? 'playing' : 'paused') : null));
+export const usePlayingFrom = (path: string) => usePlayer((s) => (s.from === path && s.queue.length ? (s.playing || s.buffering ? 'playing' : 'paused') : null));
 const Playing = ({ state }: { state: 'playing' | 'paused' | null }) => (state === 'playing' ? <Volume2 size={12} color={colors.on} strokeWidth={2.2} /> : null);
+
+export function goTo(path: string) {
+  useTabs.setState({ listening: false }); // also when this is the page under it
+  router.push(path as '/');
+}
+/** ⌘L */
+export const goToLibrary = () => goTo('/');
 
 /** ⌘F: search the list on screen, or the whole library from a track page. */
 export function searchLibrary() {
@@ -61,12 +72,8 @@ export function searchLibrary() {
   if (!onList) router.push('/');
 }
 
-/**
- * Desktop navigation. Library sits on top as the main destination; the views below it (files, to-do,
- * recently played, statuses, tags) give everyone something useful here even before they make a
- * collection, and collections follow.
- */
-export function Sidebar({ style, onNavigate, hideToggle }: { style?: object; onNavigate?: () => void; hideToggle?: boolean }) {
+/** What there is to go to, for the sidebar and the rail. */
+export function useDestinations(onNavigate?: () => void) {
   const songs = useLibrary((s) => s.tracks);
   const tags = useLibrary((s) => s.tags);
   const collections = useLibrary((s) => s.collections);
@@ -89,18 +96,28 @@ export function Sidebar({ style, onNavigate, hideToggle }: { style?: object; onN
   }, [songs]);
   const sortedCollections = useMemo(() => [...collections].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true })), [collections]);
 
-  const nav = (path: string) => (newTab?: boolean) => {
-    if (newTab) openInNewTab(path);
-    else router.push(path as '/');
+  /** Tabs are for songs: a place is shown without one, and they stay as they are. */
+  const nav = (path: string) => () => {
+    goTo(path);
     onNavigate?.();
   };
-  /** The editor has one project open at a time, and Files one folder: one tab with it is enough. */
-  const navOnce = (path: string) => () => {
-    const open = useTabs.getState().tabs.find((t) => t.path === path);
-    if (!open) return nav(path)();
-    activateTab(open.id);
+  /** A phone has no room for the bar that finds everything: there it's the library's own search. */
+  const search = () => {
     onNavigate?.();
+    if (!isPhoneBrowser) return openPalette();
+    useTabs.setState({ listening: false });
+    searchLibrary();
   };
+  return { songs, tags, collections: sortedCollections, todoCount, review, statusCounts, tagCounts, nav, search };
+}
+
+/**
+ * Desktop navigation. Library sits on top as the main destination; the views below it (files, to-do,
+ * recently played, statuses, tags) give everyone something useful here even before they make a
+ * collection, and collections follow.
+ */
+export function Sidebar({ style, onNavigate, hideToggle }: { style?: object; onNavigate?: () => void; hideToggle?: boolean }) {
+  const { songs, tags, collections, todoCount, review, statusCounts, tagCounts, nav, search } = useDestinations(onNavigate);
   const ic = (Icon: typeof Library) => <Icon size={15} color={colors.textDim} strokeWidth={1.8} />;
 
   return (
@@ -112,17 +129,14 @@ export function Sidebar({ style, onNavigate, hideToggle }: { style?: object; onN
           Pocket
         </Text>
         {hideToggle ? null : (
-          <IconButton label={`Hide sidebar (${modKey}\\)`} onPress={() => toggleSidebar()}>
+          <IconButton label={`Fold up the sidebar (${modKey}B)`} onPress={() => toggleSidebar()}>
             <PanelLeft size={15} color={colors.textDim} strokeWidth={1.8} />
           </IconButton>
         )}
         <View style={{ flex: 1, alignSelf: 'stretch' }} {...dragRegion} />
         <IconButton
-          label={`Search (${modKey}F)`}
-          onPress={() => {
-            searchLibrary();
-            onNavigate?.();
-          }}>
+          label={`Search (${modKey}K)`}
+          onPress={search}>
           <Search size={15} color={colors.textDim} strokeWidth={2} />
         </IconButton>
         <IconButton label={`Import audio (${modKey}O)`} onPress={() => void importFiles()}>
@@ -131,32 +145,27 @@ export function Sidebar({ style, onNavigate, hideToggle }: { style?: object; onN
       </View>
 
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 8, paddingBottom: 12 }}>
-        {/* Library never replaces the page you're on: it opens in its own tab, or switches to the one that has it. */}
-        <LibraryButton
-          count={songs.length}
-          onPress={() => {
-            openInNewTab('/');
-            onNavigate?.();
-          }}
-        />
-        {isDesktop ? <NavRow path="/files" icon={ic(Folder)} label="Files" onPress={navOnce('/files')} /> : null}
-        <NavRow path="/todo" icon={ic(ListTodo)} label="To-do" count={todoCount} onPress={nav('/todo')} />
-        <NavRow path="/recent" icon={ic(History)} label="Recently played" onPress={nav('/recent')} onPlay={playRecent} />
+        <LibraryButton count={songs.length} onPress={nav('/')} />
+        {isDesktop ? <NavRow path="/files" icon={ic(Folder)} label="Files" hint={HINTS.files} onPress={nav('/files')} /> : null}
+        <NavRow path="/todo" icon={ic(ListTodo)} label="To-do" hint={HINTS.todo} count={todoCount} onPress={nav('/todo')} />
+        <NavRow path="/recent" icon={ic(History)} label="Recently played" hint={HINTS.recent} onPress={nav('/recent')} onPlay={playRecent} />
         <NavRow
           path="/editor"
           icon={ic(AudioLines)}
           label="Editor"
-          onPress={navOnce('/editor')}
+          hint={HINTS.editor}
+          onPress={nav('/editor')}
         />
-        {review ? <NavRow path="/review" icon={ic(Layers)} label="Unsorted" count={review} countColor="#F2B880" onPress={nav('/review')} /> : null}
+        {review ? <NavRow path="/review" icon={ic(Layers)} label="Unsorted" hint={HINTS.review} count={review} countColor="#F2B880" onPress={nav('/review')} /> : null}
 
         <SectionHead title="Status" />
         {TRACK_STATUSES.map((s) => (
           <NavRow
             key={s.id}
             path={`/status/${s.id}`}
-            icon={<Dot color={STATUS_COLORS[s.id]} />}
+            icon={<StatusIcon status={s.id} />}
             label={s.label}
+            hint={STATUS_HINTS[s.id]}
             count={statusCounts.get(s.id) ?? 0}
             onPress={nav(`/status/${s.id}`)}
             onPlay={() => playStatus(s.id)}
@@ -179,7 +188,7 @@ export function Sidebar({ style, onNavigate, hideToggle }: { style?: object; onN
         {!tags.length ? <Hint label="New tag" onPress={createTag} /> : null}
 
         <SectionHead title="Collections" add={{ label: 'New collection', onPress: () => void createCollection() }} />
-        {sortedCollections.map((c) => (
+        {collections.map((c) => (
           <CollectionRow key={c.id} collection={c} onPress={nav(`/collections/${c.id}`)} />
         ))}
         {!collections.length ? <Hint label="New collection" sub="A pack for an artist, or a playlist" onPress={() => void createCollection()} /> : null}
@@ -193,21 +202,19 @@ export function Sidebar({ style, onNavigate, hideToggle }: { style?: object; onN
   );
 }
 
-const Dot = ({ color }: { color: string }) => <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: color }} />;
+export const Dot = ({ color }: { color: string }) => <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: color }} />;
 
-function useHover() {
+export function useHover() {
   const [hover, setHover] = useState(false);
   return [hover, { onMouseEnter: () => setHover(true), onMouseLeave: () => setHover(false) }] as const;
 }
 
-const clickProps = (onPress: (newTab?: boolean) => void, onMenu?: () => void, onPlay?: () => void) => ({
+export const clickProps = (onPress: () => void, onMenu?: () => void, onPlay?: () => void) => ({
   // The first click of a double-click already opened the page.
   onClick: (e: MouseEvent) => {
-    const newTab = e.metaKey || e.ctrlKey;
-    if (onPlay && e.detail > 1) return void (e.detail === 2 && !newTab && onPlay());
-    onPress(newTab);
+    if (onPlay && e.detail > 1) return void (e.detail === 2 && onPlay());
+    onPress();
   },
-  onAuxClick: (e: MouseEvent) => e.button === 1 && onPress(true),
   onContextMenu: onMenu
     ? (e: MouseEvent) => {
         e.preventDefault();
@@ -218,13 +225,13 @@ const clickProps = (onPress: (newTab?: boolean) => void, onMenu?: () => void, on
 });
 
 /** The main destination: bigger, with a filled background, so it reads as "home" rather than a filter. */
-function LibraryButton({ count, onPress }: { count: number; onPress: (newTab?: boolean) => void }) {
+function LibraryButton({ count, onPress }: { count: number; onPress: () => void }) {
   const active = useUi((s) => s.path === '/');
   const from = usePlayingFrom('/');
   const [hover, hoverProps] = useHover();
   return (
     <View
-      {...dom({ ...clickProps(onPress, undefined, playAllSongs), ...hoverProps, 'aria-current': active ? 'page' : undefined })}
+      {...dom({ ...clickProps(onPress, undefined, playAllSongs), ...hoverProps, dataSet: { hint: HINTS.library }, 'aria-current': active ? 'page' : undefined })}
       style={[styles.library, active ? { backgroundColor: colors.surfaceHigh, borderColor: '#2E2E33' } : hover ? { backgroundColor: colors.surfaceHigh } : from ? { backgroundColor: playingBg } : null]}>
       <View style={styles.libraryIcon}>
         <Library size={15} color={colors.accentText} strokeWidth={2} />
@@ -243,6 +250,7 @@ function NavRow({
   path,
   icon,
   label,
+  hint,
   count,
   countColor,
   onPress,
@@ -253,9 +261,10 @@ function NavRow({
   path: string;
   icon: ReactNode;
   label: string;
+  hint?: string;
   count?: number;
   countColor?: string;
-  onPress: (newTab?: boolean) => void;
+  onPress: () => void;
   onMenu?: () => void;
   /** Double-click. */
   onPlay?: () => void;
@@ -267,7 +276,7 @@ function NavRow({
   const [hover, hoverProps] = useHover();
   return (
     <View
-      {...dom({ ...clickProps(onPress, onMenu, onPlay), ...hoverProps, 'aria-current': active ? 'page' : undefined })}
+      {...dom({ ...clickProps(onPress, onMenu, onPlay), ...hoverProps, dataSet: hint ? { hint } : undefined, 'aria-current': active ? 'page' : undefined })}
       style={[styles.navRow, rowFill(active, hover, !!from)]}>
       <View style={styles.navIcon}>{icon}</View>
       <Text numberOfLines={1} style={{ flex: 1, fontSize: 13, color: from ? colors.on : colors.text }}>
@@ -279,7 +288,7 @@ function NavRow({
   );
 }
 
-function CollectionRow({ collection: c, onPress }: { collection: Collection; onPress: (newTab?: boolean) => void }) {
+function CollectionRow({ collection: c, onPress }: { collection: Collection; onPress: () => void }) {
   const active = useUi((s) => s.path === `/collections/${c.id}`);
   const from = usePlayingFrom(`/collections/${c.id}`);
   const [hover, hoverProps] = useHover();
@@ -320,7 +329,7 @@ function SectionHead({ title, add }: { title: string; add?: { label: string; onP
 function Hint({ label, sub, onPress }: { label: string; sub?: string; onPress: () => void }) {
   const [hover, hoverProps] = useHover();
   return (
-    <View {...dom({ onClick: onPress, ...hoverProps, role: 'button' })} style={[styles.navRow, sub ? { height: 44 } : null, hover && { backgroundColor: colors.hover }]}>
+    <View {...dom({ onClick: onPress, ...hoverProps, role: 'button', title: sub ?? 'Make your first tag' })} style={[styles.navRow, sub ? { height: 44 } : null, hover && { backgroundColor: colors.hover }]}>
       <View style={styles.navIcon}>
         <Plus size={13} color={colors.textDim} strokeWidth={2} />
       </View>
@@ -354,6 +363,7 @@ function SidebarFooter({ onNavigate }: { onNavigate?: () => void }) {
         <FooterRow
           icon={<FolderSync size={14} color={active ? '#9FD8A4' : colors.textFaint} strokeWidth={1.8} />}
           label={folderName ? `Watching ${folderName}` : 'Watch export folder…'}
+          hint={folderName ? HINTS.watching : HINTS.watch}
           dim={!folderName}
           onPress={go(() => (folderName ? useUi.setState({ settings: 'export' }) : void chooseWatchFolder()))}
         />
@@ -361,6 +371,7 @@ function SidebarFooter({ onNavigate }: { onNavigate?: () => void }) {
       <FooterRow
         icon={<Avatar name={user?.displayName ?? ''} size={20} />}
         label={user?.displayName ?? ''}
+        hint={`Settings (${modKey},)`}
         right={<Settings size={13} color={colors.textFaint} strokeWidth={1.8} />}
         active={inSettings}
         onPress={go(() => useUi.setState({ settings: 'general' }))}
@@ -369,10 +380,10 @@ function SidebarFooter({ onNavigate }: { onNavigate?: () => void }) {
   );
 }
 
-function FooterRow({ icon, label, right, dim, active, onPress }: { icon: ReactNode; label: string; right?: ReactNode; dim?: boolean; active?: boolean; onPress: () => void }) {
+function FooterRow({ icon, label, hint, right, dim, active, onPress }: { icon: ReactNode; label: string; hint: string; right?: ReactNode; dim?: boolean; active?: boolean; onPress: () => void }) {
   const [hover, hoverProps] = useHover();
   return (
-    <View {...dom({ onClick: onPress, ...hoverProps, role: 'button' })} style={[styles.footerRow, active ? { backgroundColor: colors.surfaceHigh } : hover ? { backgroundColor: colors.hover } : null]}>
+    <View {...dom({ onClick: onPress, ...hoverProps, role: 'button', dataSet: { hint } })} style={[styles.footerRow, active ? { backgroundColor: colors.surfaceHigh } : hover ? { backgroundColor: colors.hover } : null]}>
       <View style={{ width: 20, alignItems: 'center' }}>{icon}</View>
       <Text numberOfLines={1} style={{ flex: 1, fontSize: 12.5, color: dim ? colors.textDim : colors.text }}>
         {label}

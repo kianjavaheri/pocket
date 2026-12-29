@@ -209,14 +209,15 @@ notes.post("/", async (c) => {
 	}
 	const owns = await c.env.DB.prepare("SELECT 1 FROM tracks WHERE id = ? AND user_id = ?").bind(input.trackId, c.get("userId")).first();
 	if (!owns) fail(404, "not_found", "Track not found.");
-	// The version may have been deleted on another device meanwhile; the note is still worth keeping.
+	// The version may have been deleted on another device meanwhile; the note is still worth keeping, on the one there is now.
 	const version = input.versionId
 		? await c.env.DB.prepare("SELECT id FROM track_versions WHERE id = ? AND user_id = ?").bind(input.versionId, c.get("userId")).first<{ id: string }>()
 		: null;
+	const current = version ? null : await c.env.DB.prepare("SELECT current_version_id AS id FROM tracks WHERE id = ?").bind(input.trackId).first<{ id: string | null }>();
 	const row: NoteRow = {
 		id: input.id ?? newId(),
 		track_id: input.trackId,
-		version_id: version?.id ?? null,
+		version_id: version?.id ?? current?.id ?? null,
 		kind: input.kind ?? "comment",
 		at_ms: input.atMs,
 		end_ms: input.endMs != null && input.endMs > input.atMs ? input.endMs : null,

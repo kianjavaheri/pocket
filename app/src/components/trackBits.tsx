@@ -1,6 +1,7 @@
 // Small pieces of the track page: status, tempo/key, file info, A/B and loop controls.
+import { useContext } from 'react';
 import { barAt, barStart, barText, gridOf, loopFrom, MAX_MARKER_NAME, NO_BARS, roundBpm, tempoOf, tidyMarkers } from '@shared/bars';
-import { autoStatus, type BarInfo, parseKey, shortKey, STATUS_COLORS, TRACK_STATUSES, type Track, type TrackStatus, type TrackVersion } from '@shared/types';
+import { autoStatus, type BarInfo, parseKey, shortKey, STATUS_COLORS, TRACK_STATUSES, type Track, type TrackStatus, type TrackVersion, versionFile, versionTag } from '@shared/types';
 import { ArrowLeftRight, Info, CircleDashed } from 'lucide-react-native';
 import { Platform, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
@@ -12,7 +13,8 @@ import { keepVersion, persistVersionPatch, usePlayer } from '@/stores/player';
 import { type MenuDialog, ui } from '@/stores/ui';
 import { colors, fonts, formatDuration } from '@/theme';
 import { useBarsShown } from './barsShown';
-import { Text, Touchable } from './primitives';
+import { OnColor, SHADE, Text, Touchable } from './primitives';
+import { StatusIcon } from './StatusIcon';
 
 const web = Platform.OS === 'web';
 const report = (e: unknown) => ui.toast(e instanceof ApiError ? e.message : 'Something went wrong.');
@@ -29,11 +31,12 @@ export function statusInk(s: TrackStatus): string {
 // ---------------------------------------------------------------- status
 
 export function StatusPill({ track, compact }: { track: Track; compact?: boolean }) {
+  const onColor = useContext(OnColor);
   return (
-    <Touchable onPress={() => openStatusPicker(track)} haptics accessibilityLabel={`Status: ${statusLabel(track.status)}`} hitSlop={6}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, height: compact ? 22 : 26, paddingHorizontal: compact ? 8 : 10, borderRadius: 13, backgroundColor: colors.surface }}>
-        <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: STATUS_COLORS[track.status] }} />
-        <Text style={{ fontFamily: fonts.medium, fontSize: web ? 11.5 : 12.5, color: '#B9B7B1' }}>{statusLabel(track.status)}</Text>
+    <Touchable onPress={() => openStatusPicker(track)} haptics accessibilityLabel={`Status: ${statusLabel(track.status)}`} hint="Change the status" hitSlop={6}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, height: compact ? 22 : 26, paddingHorizontal: compact ? 8 : 10, borderRadius: 13, backgroundColor: onColor ? SHADE : colors.surface }}>
+        <StatusIcon status={track.status} size={web ? 12 : 14} strokeWidth={2.2} />
+        <Text style={{ fontFamily: fonts.medium, fontSize: web ? 11.5 : 12.5, color: onColor ? colors.text : '#B9B7B1' }}>{statusLabel(track.status)}</Text>
       </View>
     </Touchable>
   );
@@ -47,7 +50,7 @@ export function statusMenu({ id, ...rest }: Track): MenuDialog {
   const current = (): Track => trackById(id) ?? { id, ...rest };
   const set = async (status: TrackStatus | 'auto') => {
     const track = current();
-    const optimistic: Track = status === 'auto' ? { ...track, status: autoStatus(track.versionCount), statusAuto: true } : { ...track, status, statusAuto: false };
+    const optimistic: Track = status === 'auto' ? { ...track, status: autoStatus(track.versionCount, track.currentVersion?.durationMs), statusAuto: true } : { ...track, status, statusAuto: false };
     useLibrary.getState().upsertTrack(optimistic);
     try {
       useLibrary.getState().upsertTrack(await api.updateTrack(track.id, { status }));
@@ -56,21 +59,20 @@ export function statusMenu({ id, ...rest }: Track): MenuDialog {
       report(e);
     }
   };
-  const dot = (c: string) => <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: c, margin: 5 }} />;
   const track = current();
   return {
     kind: 'actions',
     title: 'Status',
     actions: [
       {
-        label: `Automatic · ${statusLabel(autoStatus(track.versionCount))}`,
+        label: `Automatic · ${statusLabel(autoStatus(track.versionCount, track.currentVersion?.durationMs))}`,
         icon: <CircleDashed size={18} color={colors.textDim} strokeWidth={1.7} />,
         selected: track.statusAuto,
         onPress: () => void set('auto'),
       },
       ...TRACK_STATUSES.map((s, i) => ({
         label: s.label,
-        icon: dot(STATUS_COLORS[s.id]),
+        icon: <StatusIcon status={s.id} size={18} strokeWidth={1.8} />,
         selected: !track.statusAuto && track.status === s.id,
         separatorBefore: i === 0,
         onPress: () => void set(s.id),
@@ -90,7 +92,7 @@ export function TempoKey({ trackId, version, onChanged, style }: { trackId: stri
   const text = tempoKeyText(version);
   if (!version || !text) return null;
   return (
-    <Touchable onPress={() => openTempoKeyMenu(trackId, version, onChanged)} accessibilityLabel={`${text}. Edit`} hitSlop={6}>
+    <Touchable onPress={() => openTempoKeyMenu(trackId, version, onChanged)} accessibilityLabel={`${text}. Edit`} hint="Change the BPM and key" hitSlop={6}>
       <Text style={[{ fontSize: web ? 12.5 : 14, color: colors.textDim, fontVariant: ['tabular-nums'] }, style]}>{text}</Text>
     </Touchable>
   );
@@ -237,6 +239,7 @@ function openInfo(v: TrackVersion) {
     .filter(Boolean)
     .join(' · ');
   const rows: [string, string][] = [
+    ...(v.name ? [['File', v.filename] as [string, string]] : []),
     ['Loudness', v.lufs != null ? `${v.lufs.toFixed(1)} LUFS` : v.analyzed ? '—' : 'Measuring…'],
     ['Peak', v.peakDb != null ? `${v.peakDb > 0 ? '+' : ''}${v.peakDb.toFixed(1)} dBFS` : '—'],
     ['Tempo', v.bpm ? `${v.bpm} BPM` : '—'],
@@ -246,7 +249,7 @@ function openInfo(v: TrackVersion) {
     ['Size', `${(v.sizeBytes / 1024 / 1024).toFixed(1)} MB`],
   ];
   ui.custom({
-    title: v.filename,
+    title: versionFile(v),
     render: () => (
       <View style={{ paddingVertical: web ? 4 : 8, paddingHorizontal: web ? 4 : 0 }}>
         {rows.map(([k, val]) => (
@@ -273,13 +276,13 @@ function openInfo(v: TrackVersion) {
  * One small pill: "⇄ v3". Tap to hear the other version at the same playhead.
  * The partner is whichever version you came from (or the previous version to start).
  */
-export function ABPill({ partner, onPress }: { partner?: TrackVersion; onPress: () => void }) {
+export function ABPill({ partner, label, onPress }: { partner?: TrackVersion; /** Instead of its number. */ label?: string; onPress: () => void }) {
   if (!partner) return null;
   return (
-    <Touchable onPress={onPress} haptics accessibilityLabel={`Switch to version ${partner.versionNumber}`} hitSlop={8}>
+    <Touchable onPress={onPress} haptics accessibilityLabel={label ? `Back to the ${label.toLowerCase()}` : `Switch to ${partner.label || `version ${partner.versionNumber}`}`} hitSlop={8}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, height: web ? 20 : 24, paddingHorizontal: web ? 7 : 9, borderRadius: 12, backgroundColor: colors.surface }}>
         <ArrowLeftRight size={web ? 11 : 13} color={colors.textDim} strokeWidth={2} />
-        <Text style={{ fontFamily: fonts.medium, fontSize: web ? 11.5 : 12.5, color: '#B9B7B1' }}>v{partner.versionNumber}</Text>
+        <Text style={{ fontFamily: fonts.medium, fontSize: web ? 11.5 : 12.5, color: '#B9B7B1' }}>{label ?? versionTag(partner)}</Text>
       </View>
     </Touchable>
   );

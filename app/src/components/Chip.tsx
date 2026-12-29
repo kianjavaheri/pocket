@@ -1,8 +1,8 @@
-import type { ReactNode } from 'react';
+import { type ReactNode, useContext } from 'react';
 import { Platform, View } from 'react-native';
 
 import { colors, fonts } from '@/theme';
-import { Text, Touchable } from './primitives';
+import { OnColor, SHADE, Text, Touchable } from './primitives';
 
 const web = Platform.OS === 'web';
 const HEIGHT = web ? 26 : 30;
@@ -25,6 +25,7 @@ export function Chip({
   onPress?: () => void;
   onLongPress?: () => void;
 }) {
+  const onColor = useContext(OnColor);
   return (
     <Touchable onPress={onPress} onLongPress={onLongPress} haptics accessibilityLabel={label}>
       <View
@@ -37,13 +38,13 @@ export function Chip({
           alignItems: 'center',
           justifyContent: 'center',
           gap: 6,
-          backgroundColor: active ? colors.surfaceHigh : colors.surface,
+          backgroundColor: active ? colors.surfaceHigh : onColor ? SHADE : colors.surface,
           borderWidth: 1,
           borderColor: active ? '#3A3A3F' : 'transparent',
         }}>
         {dot ? <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: dot }} /> : null}
         {icon}
-        {iconOnly ? null : <Text style={{ fontFamily: fonts.medium, fontSize: web ? 12 : 13, color: active ? colors.text : '#B9B7B1' }}>{label}</Text>}
+        {iconOnly ? null : <Text style={{ fontFamily: fonts.medium, fontSize: web ? 12 : 13, color: active || onColor ? colors.text : '#B9B7B1' }}>{label}</Text>}
       </View>
     </Touchable>
   );

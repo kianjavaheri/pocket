@@ -71,7 +71,7 @@ function toTrack(rec: LocalRecord): Track {
   return {
     ...rec.track,
     id: rec.id,
-    status: rec.track.statusAuto ? autoStatus(rec.versions.length) : rec.track.status,
+    status: rec.track.statusAuto ? autoStatus(rec.versions.length, current?.durationMs) : rec.track.status,
     currentVersion: current ? toVersion(current) : null,
     versionCount: rec.versions.length,
     coverUrl: rec.cover ? (urls.get(rec.cover) ?? null) : null,
@@ -329,6 +329,7 @@ export const local = {
           title: r.track.title,
           coverUrl: null,
           versionNumber: t.version.versionNumber,
+          label: t.version.label,
           filename: t.version.filename,
           versionCount: 1,
           stemCount: 0,
@@ -369,7 +370,7 @@ export const local = {
       ...rec,
       versions,
       currentVersionId: wasCurrent && newest ? version.id : rec.currentVersionId,
-      notes: rec.notes.map((n) => (n.versionId === null && gone.noteIds.includes(n.id) ? { ...n, versionId: version.id } : n)),
+      notes: [...rec.notes.map((n) => (n.versionId === null && gone.noteIds.includes(n.id) ? { ...n, versionId: version.id } : n)), ...(gone.notes ?? []).map((n) => ({ ...n, trackId: rec.id }))],
       trashed: rec.trashed!.filter((t) => t !== gone),
     };
     await commit(next);
@@ -411,10 +412,11 @@ export const local = {
       ...rec,
       versions,
       currentVersionId: rec.currentVersionId === versionId ? [...versions].sort(byNewest)[0]!.id : rec.currentVersionId,
-      notes: rec.notes.map((n) => (n.versionId === versionId ? { ...n, versionId: null } : n)),
+      // A version's notes go with it.
+      notes: rec.notes.filter((n) => n.versionId !== versionId),
       trashed: [
         ...(rec.trashed ?? []),
-        { version: gone, deletedAt: Date.now(), wasCurrent: rec.currentVersionId === versionId, noteIds: rec.notes.filter((n) => n.versionId === versionId).map((n) => n.id) },
+        { version: gone, deletedAt: Date.now(), wasCurrent: rec.currentVersionId === versionId, noteIds: [], notes: rec.notes.filter((n) => n.versionId === versionId) },
       ],
       track: { ...rec.track, updatedAt: Date.now() },
     };
@@ -441,6 +443,8 @@ export const local = {
     // Typed values stick; clearing one asks for it to be detected again.
     if (p.bpm !== undefined) Object.assign(next, p.bpm === null ? { bpm: next.bars?.bpm ?? null, bpmManual: false, analyzed: false } : { bpm: roundBpm(p.bpm), bpmManual: true });
     if (p.key !== undefined) Object.assign(next, p.key ? { key: p.key, keyManual: true } : { key: null, keyManual: false, analyzed: false });
+    if (p.label !== undefined) next.label = p.label;
+    if (p.name !== undefined) next.name = p.name;
     await commit({ ...rec, versions: rec.versions.map((x) => (x.id === versionId ? next : x)) });
     return toVersion(next);
   },

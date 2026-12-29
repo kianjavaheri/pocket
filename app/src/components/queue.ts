@@ -3,6 +3,7 @@ import { useMemo } from 'react';
 import { Platform } from 'react-native';
 
 import { isPhoneBrowser } from '@/lib/device';
+import { modKey } from '@/lib/desktop';
 import { isLocalId } from '@/lib/localLibrary';
 import { coming, waiting } from '@/stores/queue';
 import { usePlayer } from '@/stores/player';
@@ -12,6 +13,8 @@ import { useTabs } from './desktop/tabs';
 
 /** A computer has room for it beside the page (desktop/QueuePanel.tsx); on a phone it's a sheet. */
 const beside = Platform.OS === 'web' && !isPhoneBrowser;
+
+export const queueKeys = modKey === '⌘' ? '⌥⌘B' : 'Ctrl+Alt+B';
 
 export function openQueue() {
   if (beside) useTabs.setState({ queueOpen: true });

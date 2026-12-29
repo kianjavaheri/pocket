@@ -4,6 +4,7 @@ import { create } from 'zustand';
 export const isDesktop = false;
 export const isMacDesktop = false;
 export const modKey = '⌘';
+export const shiftKeys = (key: string) => `⇧⌘${key}`;
 
 /** Opening at login, and staying open with the window closed. */
 export const useBackground = create(() => ({ openAtLogin: false, keepRunning: false }));

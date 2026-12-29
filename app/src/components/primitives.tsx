@@ -1,5 +1,5 @@
 import * as Haptics from 'expo-haptics';
-import { type ReactNode, useEffect, useRef } from 'react';
+import { createContext, type ReactNode, useContext, useEffect, useRef } from 'react';
 import {
   ActivityIndicator,
   Platform,
@@ -57,15 +57,22 @@ export function Text({ variant = 'body', style, ...rest }: TextProps & { variant
   return <RNText {...rest} style={[variants[variant], style]} />;
 }
 
+/** On the color of a cover (the top of a song's page on a computer), pills and buttons are a shade of that. */
+export const OnColor = createContext(false);
+export const SHADE = 'rgba(0,0,0,0.27)';
+
 /** Pressable with a subtle opacity response and web hover. */
 export function Touchable({
   style,
   children,
   haptics,
+  hint,
   ...rest
-}: PressableProps & { ref?: React.Ref<React.ComponentRef<typeof View>>; style?: StyleProp<ViewStyle>; haptics?: boolean }) {
+}: PressableProps & { /** The tooltip on a computer, when it should say more than the label ('' for none). */ hint?: string; ref?: React.Ref<React.ComponentRef<typeof View>>; style?: StyleProp<ViewStyle>; haptics?: boolean }) {
+  const tip = hint ?? rest.accessibilityLabel;
   return (
     <Pressable
+      {...(web && tip ? ({ dataSet: { hint: tip } } as object) : null)}
       {...rest}
       onPress={(e) => {
         if (haptics) haptic();
@@ -87,6 +94,7 @@ export function IconButton({
   onLongPress,
   instant,
   label,
+  hint = label,
   size = web ? 28 : 40,
   active,
   hideTitle,
@@ -97,6 +105,8 @@ export function IconButton({
   /** Goes when the finger lands, not when it's lifted. For what can safely happen twice. */
   instant?: boolean;
   label: string;
+  /** The tooltip, when it says more. */
+  hint?: string;
   size?: number;
   active?: boolean;
   hideTitle?: boolean;
@@ -107,7 +117,7 @@ export function IconButton({
       onPress={onPress}
       onLongPress={onLongPress}
       accessibilityLabel={label}
-      {...(web && !hideTitle ? ({ dataSet: { hint: label } } as object) : null)}
+      {...(web && !hideTitle ? ({ dataSet: { hint } } as object) : null)}
       hitSlop={web ? 2 : 8}
       style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
         { width: size, height: size, alignItems: 'center', justifyContent: 'center', borderRadius: web ? 6 : size / 2 },
@@ -122,6 +132,7 @@ export function IconButton({
 
 export function Button({
   title,
+  hint,
   onPress,
   variant = 'primary',
   loading,
@@ -132,6 +143,8 @@ export function Button({
   autoFocus,
 }: {
   title: string;
+  /** The tooltip on a computer. */
+  hint?: string;
   onPress: () => void;
   variant?: 'primary' | 'secondary' | 'danger' | 'ghost';
   loading?: boolean;
@@ -142,7 +155,8 @@ export function Button({
   pill?: boolean;
   autoFocus?: boolean;
 }) {
-  const bg = { primary: colors.accent, secondary: colors.surfaceHigh, danger: '#3A1E1C', ghost: 'transparent' }[variant];
+  const onColor = useContext(OnColor);
+  const bg = { primary: colors.accent, secondary: onColor ? SHADE : colors.surfaceHigh, danger: '#3A1E1C', ghost: 'transparent' }[variant];
   const fg = { primary: colors.accentText, secondary: colors.text, danger: colors.danger, ghost: colors.textDim }[variant];
   const ref = useRef<React.ComponentRef<typeof View>>(null);
   // Only fields take autoFocus on the web; a button has to be focused by hand (so Enter presses it).
@@ -150,7 +164,7 @@ export function Button({
     if (autoFocus && web) ref.current?.focus();
   }, [autoFocus]);
   return (
-    <Touchable onPress={onPress} disabled={disabled || loading} haptics ref={ref} style={[size === 'sm' ? styles.buttonSm : styles.button, size === 'sm' && pill && styles.pill, { backgroundColor: bg }]}>
+    <Touchable onPress={onPress} hint={hint} disabled={disabled || loading} haptics ref={ref} style={[size === 'sm' ? styles.buttonSm : styles.button, size === 'sm' && pill && styles.pill, { backgroundColor: bg }]}>
       {loading ? (
         <ActivityIndicator color={fg} />
       ) : (

@@ -9,6 +9,8 @@ const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform
 export const isMacDesktop = isDesktop && isMac;
 /** Shortcut prefix for labels: "⌘" on a Mac, "Ctrl+" elsewhere. */
 export const modKey = isMac ? '⌘' : 'Ctrl+';
+/** "⇧⌘B", or "Ctrl+Shift+B". */
+export const shiftKeys = (key: string) => (isMac ? `⇧⌘${key}` : `Ctrl+Shift+${key}`);
 
 // ---------------------------------------------------------------- opening at login, running in the background
 

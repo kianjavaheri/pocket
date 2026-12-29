@@ -15,7 +15,7 @@ import { Cover } from '@/components/Cover';
 import { DownloadBadge } from '@/components/DownloadControl';
 import { Field, IconButton, Text } from '@/components/primitives';
 import { openProducerFilter, producerFilterLabel } from '@/components/producers';
-import { ProducerPill } from '@/components/ProducerPill';
+import { AddProducer, ProducerPill } from '@/components/ProducerPill';
 import { ShuffleButton } from '@/components/ShuffleButton';
 import { stemCountLabel } from '@/components/stems';
 import { SwipeToQueue } from '@/components/SwipeToQueue';
@@ -31,7 +31,9 @@ import { type SheetAction, ui, useUi } from '@/stores/ui';
 import { colors, fonts, formatDuration, playingBg } from '@/theme';
 import { dom } from './dom';
 import { scrollAt, usePlace } from './place';
-import { openTrackInNewTab } from './tabs';
+import { type Pointed, pointAt, pointAway, pointedRow, ROW_KEYS, rowKey } from './pointed';
+import { openTrackInNewTab, useTabs } from './tabs';
+import { usePalette } from './paletteStore';
 import { startTrackDrag, useTrackDrag, wasTrackDrag } from './trackDrag';
 
 const ROW_H = 48;
@@ -76,6 +78,8 @@ export interface TrackTableProps {
 
 export interface BulkAction {
   label: string;
+  /** The tooltip. */
+  hint?: string;
   icon: ReactNode;
   onPress: () => void;
   danger?: boolean;
@@ -167,6 +171,8 @@ function Table({ place, title, icon, subtitle, tracks, manual, onOrder, rowActio
     added: width >= 820 + more,
     tempo: width >= 680 + more,
     status: width >= 500,
+    /** Songs that don't say who produced them ask for it. */
+    ask: hasProducers && !isPhoneBrowser,
   };
   const small = width < 500;
   const [start] = useState(() => {
@@ -246,26 +252,32 @@ function Table({ place, title, icon, subtitle, tracks, manual, onOrder, rowActio
   const allPicked = !!visible.length && pickedIds.length === visible.length;
   const pickAll = () => setPicked(allPicked ? [] : visible.map((t) => t.id));
 
-  // Enter opens the picked song. In select mode: ⌘A ticks everything, Escape leaves.
+  // Enter (also with ⌘ or ⇧) is for the song you point at, else the picked one. In select mode: ⌘A ticks everything, Escape leaves.
   useEffect(() => {
-    if (!selected && !selecting) return;
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
-      if ((el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) || useUi.getState().dialog) return;
+      const { dialog, settings } = useUi.getState();
+      if ((el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) || dialog || settings || usePalette.getState().asked || useTabs.getState().listening) return;
       if (selecting) {
         if (e.key === 'Escape') stopSelecting();
         else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
           e.preventDefault();
           setPicked(visible.map((t) => t.id));
         }
-      } else if (e.key === 'Enter') {
+      } else if (e.key === 'Enter' && !e.altKey && !e.isComposing) {
+        // A button you went to with the Tab key comes first.
+        if (el && el !== document.body && el.matches(':focus-visible')) return;
         // Not one that was deleted or filtered away since you picked it.
-        if (visible.some((t) => t.id === selected)) router.push(`/track/${selected}`);
-      }
-      else if (e.key === 'Escape') setSelected(null);
+        const at = visible.findIndex((t) => t.id === selected);
+        const row = pointedRow() ?? (at < 0 ? null : rowOf(visible, at));
+        if (!row) return;
+        e.preventDefault();
+        e.stopPropagation(); // nor the button that was clicked last
+        if (!e.repeat) rowKey(e, row);
+      } else if (e.key === 'Escape') setSelected(null);
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   });
   const searching = searchOpen || !!query;
   /** Clicked once more it shows everything again. */
@@ -295,15 +307,16 @@ function Table({ place, title, icon, subtitle, tracks, manual, onOrder, rowActio
             onPickAll={pickAll}
             onDone={stopSelecting}
             actions={[
-              { label: 'Play', icon: <Play size={12} color={colors.text} fill={colors.text} strokeWidth={0} />, onPress: () => bulkPlay(pickedIds) },
-              { label: 'Add to collection', icon: <ListPlus size={13} color={colors.text} strokeWidth={2} />, onPress: () => openAddToCollection(pickedIds) },
-              { label: 'Tags', icon: <Tag size={12} color={colors.text} strokeWidth={2} />, onPress: () => openBulkTags(pickedIds) },
-              { label: 'Status', icon: <View style={styles.statusIcon} />, onPress: () => openBulkStatus(pickedIds) },
+              { label: 'Play', icon: <Play size={12} color={colors.text} fill={colors.text} strokeWidth={0} />, onPress: () => bulkPlay(pickedIds), hint: 'Play the picked songs' },
+              { label: 'Add to collection', icon: <ListPlus size={13} color={colors.text} strokeWidth={2} />, onPress: () => openAddToCollection(pickedIds), hint: 'Add the picked songs to a collection' },
+              { label: 'Tags', icon: <Tag size={12} color={colors.text} strokeWidth={2} />, onPress: () => openBulkTags(pickedIds), hint: 'Tag the picked songs' },
+              { label: 'Status', icon: <View style={styles.statusIcon} />, onPress: () => openBulkStatus(pickedIds), hint: 'Change the status of the picked songs' },
               ...(bulkActions?.(pickedIds, stopSelecting) ?? []),
-              { label: 'More', icon: <MoreHorizontal size={14} color={colors.text} strokeWidth={2} />, onPress: bulkMenu },
+              { label: 'More', icon: <MoreHorizontal size={14} color={colors.text} strokeWidth={2} />, onPress: bulkMenu, hint: 'More for the picked songs' },
               {
                 label: 'Delete',
                 danger: true,
+                hint: 'Delete the picked songs',
                 icon: <Trash2 size={12} color={colors.danger} strokeWidth={2} />,
                 onPress: () => void bulkDelete(pickedIds).then((gone) => gone && stopSelecting()),
               },
@@ -311,7 +324,7 @@ function Table({ place, title, icon, subtitle, tracks, manual, onOrder, rowActio
           />
         ) : (
           <View style={styles.toolbar}>
-            <Pressable onPress={playAll} disabled={!visible.length} accessibilityLabel="Play" style={[styles.play, !visible.length && { opacity: 0.4 }]}>
+            <Pressable onPress={playAll} disabled={!visible.length} accessibilityLabel="Play" {...dom({ title: 'Play these songs' })} style={[styles.play, !visible.length && { opacity: 0.4 }]}>
               <Play size={15} color={colors.accentText} fill={colors.accentText} strokeWidth={0} style={{ marginLeft: 2 }} />
             </Pressable>
             <ShuffleButton />
@@ -360,14 +373,14 @@ function Table({ place, title, icon, subtitle, tracks, manual, onOrder, rowActio
             </View>
             {hasTempoKey || bpm || musicalKey ? (
               <>
-                <ToolPill menu bare={small} label={bpm ? bpmLabel(bpm) : 'BPM'} active={!!bpm} onPress={() => openBpmFilter(bpm, setBpm)} />
-                <ToolPill menu bare={small} label={musicalKey ? keyLabel(musicalKey) : 'Key'} active={!!musicalKey} onPress={() => openKeyFilter(musicalKey, setMusicalKey)} />
+                <ToolPill menu bare={small} label={bpm ? bpmLabel(bpm) : 'BPM'} hint="Only songs in a BPM range" active={!!bpm} onPress={() => openBpmFilter(bpm, setBpm)} />
+                <ToolPill menu bare={small} label={musicalKey ? keyLabel(musicalKey) : 'Key'} hint="Only songs in a certain key" active={!!musicalKey} onPress={() => openKeyFilter(musicalKey, setMusicalKey)} />
               </>
             ) : null}
             {hasProducers || producer !== null ? (
-              <ToolPill menu bare={small} label={small && producer === null ? '' : producerFilterLabel(producer)} hint="Produced by" icon={small ? <UserRound size={13} color={producer === null ? colors.textDim : colors.accentText} strokeWidth={2} /> : undefined} active={producer !== null} onPress={() => openProducerFilter(tracks, producer, setProducer)} />
+              <ToolPill menu bare={small} label={small && producer === null ? '' : producerFilterLabel(producer)} hint="Only songs by one producer" icon={small ? <UserRound size={13} color={producer === null ? colors.textDim : colors.accentText} strokeWidth={2} /> : undefined} active={producer !== null} onPress={() => openProducerFilter(tracks, producer, setProducer)} />
             ) : null}
-            {tag ? <ToolPill clears label={tag.name} hint="Show all songs again" dot={tag.color} active onPress={() => setTag(null)} /> : null}
+            {tag ? <ToolPill clears label={tag.name} hint="Show all songs again" color={tag.color} active onPress={() => setTag(null)} /> : null}
             <View style={[{ flexGrow: searching ? 0 : 1, flexBasis: 0 }, grow]} />
             <QuietButton
               label="Select"
@@ -401,8 +414,8 @@ function Table({ place, title, icon, subtitle, tracks, manual, onOrder, rowActio
             <ColumnHead label="Title" {...head('title')} />
           </View>
           {cols.producer ? (
-            <View style={[styles.colCell, { width: cols.producer, paddingLeft: 9 }]}>
-              <ColumnHead label={cols.producer < 130 ? 'Producer' : 'Produced by'} {...head('producer')} />
+            <View style={[styles.colCell, { width: cols.producer, paddingLeft: PILL_PAD }]}>
+              <ColumnHead label={producerHead(cols.producer)} {...head('producer')} />
             </View>
           ) : null}
           {cols.status ? (
@@ -490,6 +503,20 @@ function Table({ place, title, icon, subtitle, tracks, manual, onOrder, rowActio
   );
 }
 
+/** What can be done with a row. Played, the rest of the list comes after it. */
+const rowOf = (list: Track[], index: number): Pointed => {
+  const { id } = list[index]!;
+  return {
+    open: () => router.push(`/track/${id}`),
+    behind: () => openTrackInNewTab(id, false),
+    play: () => void usePlayer.getState().playTracks(list.map((t) => t.id), index, useUi.getState().path),
+  };
+};
+
+/** The names in the producer column start under its title, inside their pills. */
+const PILL_PAD = 9;
+const producerHead = (width: number) => (width < 130 ? 'Producer' : 'Produced by');
+
 const Row = memo(function Row({
   track,
   index,
@@ -512,7 +539,7 @@ const Row = memo(function Row({
   track: Track;
   index: number;
   list: Track[];
-  cols: { /** Its width; 0 without one. */ producer: number; type: boolean; added: boolean; tempo: boolean; status: boolean };
+  cols: { /** Its width; 0 without one. */ producer: number; type: boolean; added: boolean; tempo: boolean; status: boolean; ask: boolean };
   stemCount: number;
   /** How many tags to show before the rest become a number. */
   titleRoom: number;
@@ -542,27 +569,29 @@ const Row = memo(function Row({
   const people = producersOf(track);
   // The name comes first: tags get what these leave.
   const prodMax = isPhoneBrowser || cols.producer || !people.length || titleRoom < 130 ? 0 : tight ? 84 : Math.min(190, Math.round(titleRoom * 0.4));
-  const prodWidth = prodMax && Math.min(prodMax, 24 + (tight ? 0 : 30) + people.join(', ').length * 6) + 10;
+  const askHere = cols.ask && !cols.producer && !people.length;
+  const prodWidth = askHere ? 40 : prodMax && Math.min(prodMax, 24 + (tight ? 0 : 30) + people.join(', ').length * 6) + 10;
 
-  const play = () =>
-    void usePlayer.getState().playTracks(
-      list.map((t) => t.id),
-      index,
-      useUi.getState().path,
-    );
-  const open = () => router.push(`/track/${track.id}`);
+  const it = useMemo(() => rowOf(list, index), [list, index]);
+  const { open, behind, play } = it;
+  useEffect(() => {
+    if (!hover || selecting) return;
+    pointAt(it);
+    return () => pointAway(it);
+  }, [hover, selecting, it]);
   const menu = () =>
     openTrackActions(track, {
       withPlay: true,
+      play: { onPress: play, keys: ROW_KEYS.play },
       extra: [
-        { label: 'Open', icon: <SquareArrowOutUpRight {...ic} />, onPress: open },
-        { label: 'Open in new tab', icon: <SquarePlus {...ic} />, onPress: () => openTrackInNewTab(track.id) },
+        { label: 'Open', icon: <SquareArrowOutUpRight {...ic} />, onPress: open, keys: ROW_KEYS.open },
+        ...(isPhoneBrowser ? [] : [{ label: 'Open in background tab', icon: <SquarePlus {...ic} />, onPress: behind, keys: ROW_KEYS.behind }]),
         ...(extra ?? []),
       ],
     });
 
   const events = dom({
-    // Like Spotify: click picks, double-click plays, ⌘-click opens in a new tab (Enter or the menu's Open shows the page).
+    // Like Spotify: click picks, double-click plays, ⌘-click opens it in a tab behind this page (Enter or the menu's Open goes there).
     // Dragging a row to the tab bar drops it into a group (or onto the strip as a tab).
     // In select mode every click ticks the song (shift for a range).
     onClick: (e: MouseEvent) => {
@@ -579,14 +608,14 @@ const Row = memo(function Row({
         if (e.shiftKey && onRange) {
           window.getSelection()?.removeAllRanges();
           onRange(track.id);
-        } else if (e.metaKey || e.ctrlKey) openTrackInNewTab(track.id);
+        } else if (e.metaKey || e.ctrlKey) behind();
         else onSelect(track.id, false);
       }
     },
     onPointerDown: (e: PointerEvent) => {
       if (!selecting && !isPhoneBrowser) startTrackDrag(e, track, onGap && ((gap) => onGap(track.id, gap)));
     },
-    onAuxClick: (e: MouseEvent) => e.button === 1 && openTrackInNewTab(track.id),
+    onAuxClick: (e: MouseEvent) => e.button === 1 && behind(),
     onContextMenu: (e: MouseEvent) => {
       e.preventDefault();
       if (onBulkMenu) onBulkMenu();
@@ -645,11 +674,19 @@ const Row = memo(function Row({
             </Text>
           ) : null}
         </View>
-        {prodMax ? <ProducerPill track={track} max={prodMax} short={tight} onPick={onProducer} /> : null}
+        {prodMax ? <ProducerPill track={track} max={prodMax} short={tight} onPick={onProducer} /> : askHere ? <AddProducer track={track} off={selecting} /> : null}
       </View>
       {cols.producer ? (
         <View style={{ width: cols.producer, paddingRight: 14, alignItems: 'flex-start' }}>
-          <ProducerPill track={track} max={cols.producer - 14} short onPick={onProducer} />
+          {people.length ? <ProducerPill track={track} max={cols.producer - 14} short onPick={onProducer} /> : (
+            // In the middle under the column's title, which this is as wide as.
+            <View style={{ alignItems: 'center', paddingHorizontal: PILL_PAD }}>
+              <Text aria-hidden style={[styles.colText, { height: 0, overflow: 'hidden' }]}>
+                {producerHead(cols.producer)}
+              </Text>
+              <AddProducer track={track} off={selecting} />
+            </View>
+          )}
         </View>
       ) : null}
       {cols.status ? (
@@ -745,6 +782,7 @@ function ColumnHead({ label, column, sort, right, onPress }: { label: string; /*
       onHoverIn={() => setHover(true)}
       onHoverOut={() => setHover(false)}
       accessibilityLabel={active ? `${label}, sorted: ${SORT_LABEL[sort]}` : `Sort by ${label}`}
+      {...dom({ title: active ? `Sorted: ${SORT_LABEL[sort]}` : `Sort by ${label === 'BPM' ? label : label.toLowerCase()}` })}
       style={[styles.colBtn, right && { flexDirection: 'row-reverse' }]}>
       <Text style={[styles.colText, (active || hover) && { color: colors.text }]}>{label}</Text>
       {active ? <Caret size={12} color={colors.text} strokeWidth={2.4} /> : null}
@@ -818,7 +856,7 @@ function BulkButton({ action, compact, disabled }: { action: BulkAction; compact
         role: 'button',
         'aria-label': action.label,
         'aria-disabled': disabled,
-        dataSet: compact ? { hint: action.label } : undefined,
+        title: action.hint ?? action.label,
       })}
       style={[
         styles.bulkBtn,
@@ -833,17 +871,18 @@ function BulkButton({ action, compact, disabled }: { action: BulkAction; compact
 }
 
 /** `menu`: opens a panel under itself (chevron). */
-function ToolPill({ label, hint, icon, active, menu, dot, clears, bare, onPress }: { label: string; /** What it's called when only its icon shows. */ hint?: string; icon?: ReactNode; active?: boolean; menu?: boolean; dot?: string; /** Pressing it takes the filter off. */ clears?: boolean; /** No room for the chevron. */ bare?: boolean; onPress: () => void }) {
+function ToolPill({ label, hint, icon, active, menu, color, clears, bare, onPress }: { label: string; /** The tooltip, and what it's called when only its icon shows. */ hint?: string; icon?: ReactNode; active?: boolean; menu?: boolean; /** A tag's: it looks like that tag does when it's pointed at. */ color?: string; /** Pressing it takes the filter off. */ clears?: boolean; /** No room for the chevron. */ bare?: boolean; onPress: () => void }) {
   const [hover, setHover] = useState(false);
+  const ink = color ? inkOn(color) : colors.accentText;
   return (
     <View
-      {...dom({ onClick: onPress, onMouseEnter: () => setHover(true), onMouseLeave: () => setHover(false), role: 'button', 'aria-label': label || hint, dataSet: { ...(menu ? { menuAnchor: 'left' } : null), ...(label && !clears ? null : { hint }) } })}
-      style={[styles.pill, active ? { backgroundColor: colors.text } : hover ? { backgroundColor: colors.surfaceHigh } : null]}>
+      {...dom({ onClick: onPress, onMouseEnter: () => setHover(true), onMouseLeave: () => setHover(false), role: 'button', 'aria-label': label || hint, dataSet: { ...(menu ? { menuAnchor: 'left' } : null), hint } })}
+      style={[styles.pill, active ? { backgroundColor: color ?? colors.text } : hover ? { backgroundColor: colors.surfaceHigh } : null]}>
       {icon}
-      {dot ? <View style={{ width: 8, height: 8, borderRadius: 4, flexShrink: 0, backgroundColor: dot }} /> : null}
-      {label ? <Text numberOfLines={1} style={{ flexShrink: 1, fontFamily: fonts.medium, fontSize: 12, color: active ? colors.accentText : colors.textDim }}>{label}</Text> : null}
+      {color ? <View style={{ width: 7, height: 7, borderRadius: 4, flexShrink: 0, backgroundColor: ink }} /> : null}
+      {label ? <Text numberOfLines={1} style={{ flexShrink: 1, fontFamily: fonts.medium, fontSize: 12, color: active ? ink : colors.textDim }}>{label}</Text> : null}
       {menu && !bare ? <ChevronDown size={12} color={active ? colors.accentText : colors.textFaint} strokeWidth={2.2} style={{ marginRight: -3 }} /> : null}
-      {clears ? <X size={12} color={colors.accentText} strokeWidth={2.4} style={{ marginRight: -3 }} /> : null}
+      {clears ? <X size={12} color={ink} strokeWidth={2.4} style={{ marginRight: -3 }} /> : null}
     </View>
   );
 }
@@ -924,7 +963,7 @@ const styles = StyleSheet.create({
   } as object,
   colCell: { flexDirection: 'row', alignItems: 'center' },
   colBtn: { flexDirection: 'row', alignItems: 'center', gap: 2, height: 28, cursor: 'default' as 'auto' },
-  colText: { fontFamily: fonts.medium, fontSize: 11, color: colors.textFaint },
+  colText: { fontFamily: fonts.medium, fontSize: 11, color: colors.textDim },
   row: { flexDirection: 'row', alignItems: 'center', height: ROW_H, paddingHorizontal: 8, marginHorizontal: -8, borderRadius: 7, cursor: 'default' as 'auto', userSelect: 'none', WebkitUserSelect: 'none' } as object,
   dropLine: { position: 'absolute', left: 8, right: 8, height: 2, borderRadius: 1, backgroundColor: colors.on },
   num: { fontSize: 12, color: colors.textFaint, fontVariant: ['tabular-nums'], marginRight: 4 },

@@ -76,6 +76,7 @@ await l.add(src('hold.wav'), null);
 const vs = await l.versions(v2.id);
 const note = await l.addNote({ trackId: v2.id, versionId: vs[0].id, atMs: 1, body: 'x' });
 await l.deleteVersion(v2.id, vs[0].id);
+is('its note went along', (await l.notes(v2.id)).length, 0);
 is('version gone', [(await l.track(v2.id)).versionCount, (await l.track(v2.id)).currentVersion.versionNumber], [2, 2]);
 is('version listed', l.trash().map((t) => [t.kind, t.versionNumber, t.title]), [['version', 3, 'hold']]);
 await l.restore(vs[0].id);

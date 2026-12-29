@@ -1,7 +1,7 @@
 // The files in the editor: opened once, kept in memory while a clip (or an undo step) needs them.
 import { gridOf, readWavBars } from '@shared/bars';
 import type { EditSource } from '@shared/edit';
-import { stripAudioExt, type Track, type TrackVersion } from '@shared/types';
+import { stripAudioExt, type Track, type TrackVersion, versionTag } from '@shared/types';
 import { samplesOf } from '@shared/wav';
 
 import { api } from '@/lib/api';
@@ -97,7 +97,7 @@ export async function openFromLibrary(track: Track, version: TrackVersion): Prom
   await useLibrary.getState().ensureFresh();
   // The link to the audio may have run out since the list was loaded.
   const now = (await api.versions(track.id).catch(() => [])).find((v) => v.id === version.id) ?? version;
-  const name = track.versionCount > 1 && now.id !== track.currentVersion?.id ? `${track.title} v${now.versionNumber}` : track.title;
+  const name = track.versionCount > 1 && now.id !== track.currentVersion?.id ? `${track.title} ${versionTag(now)}` : track.title;
   const blob = await fetchSong(now);
   const original = new File([blob], now.filename, { type: blob.type });
   return finish(name, await openAudio(original, now.durationMs), { original, timed: now, song: { id: track.id, version: now } });

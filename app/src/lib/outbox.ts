@@ -10,12 +10,12 @@ import { mergeText } from './mergeText';
 
 export type NotePatch = { body?: string; atMs?: number; endMs?: number | null; kind?: NoteKind; done?: boolean };
 export type NewNote = { trackId: string; versionId: string | null; atMs: number; endMs?: number | null; kind?: NoteKind; body: string };
-/** What the owner types in; null clears it back to detected. */
-export type TempoKeyPatch = { bpm?: number | null; key?: string | null; bars?: BarInfo | null };
+/** What the owner types in; null clears it back to detected (names: to its number and its file's name). */
+export type VersionEdit = { bpm?: number | null; key?: string | null; bars?: BarInfo | null; label?: string | null; name?: string | null };
 
 type Change =
   | { kind: 'track'; trackId: string; patch: TrackPatch; base: { notesText?: string; notesBullets?: string; tagIds?: string[] } }
-  | { kind: 'version'; trackId: string; versionId: string; patch: TempoKeyPatch }
+  | { kind: 'version'; trackId: string; versionId: string; patch: VersionEdit }
   | { kind: 'noteAdd'; note: Note }
   | { kind: 'noteUpdate'; noteId: string; patch: NotePatch; at: number }
   | { kind: 'noteDelete'; noteId: string };
@@ -74,11 +74,13 @@ function changed() {
 
 // ---------------------------------------------------------------- showing what's waiting
 
-const patchVersion = (v: TrackVersion, p: TempoKeyPatch): TrackVersion => ({
+const patchVersion = (v: TrackVersion, p: VersionEdit): TrackVersion => ({
   ...v,
   ...(p.bpm !== undefined ? { bpm: p.bpm, bpmManual: p.bpm !== null } : {}),
   ...(p.key !== undefined ? { key: p.key || null, keyManual: !!p.key } : {}),
   ...(p.bars !== undefined ? { bars: p.bars } : {}),
+  ...(p.label !== undefined ? { label: p.label } : {}),
+  ...(p.name !== undefined ? { name: p.name } : {}),
 });
 const withTags = (now: string[], base: string[] | undefined, mine: string[]) =>
   base ? [...now.filter((t) => !base.includes(t) || mine.includes(t)), ...mine.filter((t) => !base.includes(t) && !now.includes(t))] : mine;
@@ -93,7 +95,7 @@ function patchTrack(t: Track, op: Extract<Op, { kind: 'track' }>): Track {
   if (op.patch.notesBullets !== undefined) next.notesBullets = mergeText(op.base.notesBullets ?? had.bullets, op.patch.notesBullets, had.bullets);
   // A copy saved before the two were split: settle which one it was before the style changes.
   if (op.patch.notesStyle) Object.assign(next, { notesText: next.notesText ?? had.text, notesBullets: next.notesBullets ?? had.bullets });
-  if (status === 'auto') Object.assign(next, { statusAuto: true, status: autoStatus(t.versionCount) });
+  if (status === 'auto') Object.assign(next, { statusAuto: true, status: autoStatus(t.versionCount, t.currentVersion?.durationMs) });
   else if (status) Object.assign(next, { statusAuto: false, status });
   return next;
 }
@@ -432,7 +434,7 @@ export const outbox = {
     if (!now) throw gone();
     return showTrack(now);
   },
-  async updateVersion(trackId: string, versionId: string, patch: TempoKeyPatch): Promise<TrackVersion> {
+  async updateVersion(trackId: string, versionId: string, patch: VersionEdit): Promise<TrackVersion> {
     await save({ kind: 'version', trackId, versionId, patch });
     const current = tracks.get(trackId)?.currentVersion;
     const now = versions.get(versionId) ?? (current?.id === versionId ? current : undefined);

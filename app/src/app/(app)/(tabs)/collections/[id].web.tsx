@@ -42,13 +42,14 @@ export default function CollectionPage() {
       bulkActions={(ids, done) => [
         {
           label: 'Remove',
+          hint: 'Take the picked songs out of this collection',
           icon: <ListMinus size={13} color={colors.text} strokeWidth={2} />,
           onPress: () => void removeTracksFromCollection(c, ids).then(done),
         },
       ]}
       actions={
         <>
-          <Button variant="secondary" title="Add songs" icon={<Plus size={13} color={colors.text} strokeWidth={2} />} onPress={() => openAddSongs(c)} />
+          <Button variant="secondary" title="Add songs" hint="Pick songs from your library" icon={<Plus size={13} color={colors.text} strokeWidth={2} />} onPress={() => openAddSongs(c)} />
           <IconButton label={`Options for ${c.name}`} size={28} onPress={() => openCollectionActions(c)}>
             <MoreHorizontal size={15} color={colors.textDim} />
           </IconButton>
@@ -56,7 +57,7 @@ export default function CollectionPage() {
       }
       empty={
         <TableEmpty title="Empty collection" body="Add songs here, or right-click any song and choose Add to collection.">
-          <Button title="Add songs" onPress={() => openAddSongs(c)} />
+          <Button title="Add songs" hint="Pick songs from your library" onPress={() => openAddSongs(c)} />
         </TableEmpty>
       }
     />

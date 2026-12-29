@@ -55,13 +55,15 @@ export function installTooltips(): () => void {
     const r = on.getBoundingClientRect();
     const { offsetWidth: w, offsetHeight: h } = tip;
     const below = r.bottom + 7 + h < innerHeight - 4;
-    const x = Math.max(6, Math.min(innerWidth - w - 6, r.left + r.width / 2 - w / 2));
-    const y = below ? r.bottom + 7 : Math.max(4, r.top - h - 7);
+    // In a column of icons the next one stays in sight.
+    const beside = on.dataset.hintSide;
+    const x = beside === 'right' ? r.right + 9 : beside ? r.left - w - 9 : Math.max(6, Math.min(innerWidth - w - 6, r.left + r.width / 2 - w / 2));
+    const y = beside ? Math.max(4, Math.min(innerHeight - h - 4, r.top + r.height / 2 - h / 2)) : below ? r.bottom + 7 : Math.max(4, r.top - h - 7);
     if (!shown) {
       // Straight to its button: only the last few pixels move, never the way from the button before.
       tip.style.transition = 'none';
       tip.style.opacity = '0';
-      tip.style.transform = `translate(${x}px,${y + (below ? -4 : 4)}px)`;
+      tip.style.transform = beside ? `translate(${beside === 'right' ? x - 4 : x + 4}px,${y}px)` : `translate(${x}px,${y + (below ? -4 : 4)}px)`;
       void tip.offsetWidth;
       tip.style.transition = MOVES;
     }

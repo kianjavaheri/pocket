@@ -1,5 +1,5 @@
-import { barText, gridOf, mapTime } from '@shared/bars';
-import type { Note, Track, TrackVersion } from '@shared/types';
+import { barText, gridOf } from '@shared/bars';
+import { type Note, type Track, type TrackVersion, versionTag } from '@shared/types';
 import { router, useFocusEffect } from 'expo-router';
 import { Check, ChevronRight } from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
@@ -59,10 +59,10 @@ export default function TodoScreen() {
     }))
     .sort((a, b) => Number(a.finished) - Number(b.finished) || b.track.updatedAt - a.track.updatedAt);
 
-  // To-dos from an older version are shown at the same bar of the newest one, which takes knowing the older one too.
+  // A to-do belongs to the version it was made on: older ones have to be looked up.
   const [versions, setVersions] = useState<Record<string, TrackVersion[]>>({});
   const need = ordered
-    .filter(({ track, notes }) => gridOf(track.currentVersion) && notes.some((n) => isOlder(n, track) && !versions[track.id]?.some((v) => v.id === n.versionId)))
+    .filter(({ track, notes }) => notes.some((n) => isOlder(n, track) && !versions[track.id]?.some((v) => v.id === n.versionId)))
     .map(({ track }) => track.id)
     .join(' ');
   useEffect(() => {
@@ -115,22 +115,19 @@ export default function TodoScreen() {
 const isOlder = (n: Note, track: Track) => !!n.versionId && n.versionId !== track.currentVersion?.id;
 
 /** `from`: the version it was made on, when that's an older one. */
-function TodoRow({ note: made, track, from }: { note: Note; track: Track; from?: TrackVersion }) {
-  const now = track.currentVersion;
-  const move = (ms: number) => (from && now ? Math.round(mapTime(ms / 1000, from, now) * 1000) : ms);
-  const note = { ...made, atMs: move(made.atMs), endMs: made.endMs != null ? move(made.endMs) : null };
-  const older = isOlder(made, track);
-  // Without knowing the older version, a bar number would be a guess.
-  const grid = older && !from ? null : gridOf(now);
+function TodoRow({ note, track, from }: { note: Note; track: Track; from?: TrackVersion }) {
+  const older = isOlder(note, track);
+  const version = older ? from : track.currentVersion;
+  const grid = gridOf(version);
   const done = note.doneAt != null;
   const size = web ? 15 : 20;
   const time = grid
     ? barText(grid, note.atMs / 1000, note.endMs != null ? note.endMs / 1000 : null)
     : note.endMs != null ? `${formatDuration(note.atMs)}–${formatDuration(note.endMs)}` : formatDuration(note.atMs);
-  const extra = [older ? 'older version' : null, note.authorName].filter(Boolean).join(' · ');
+  const extra = [older ? `On ${from ? versionTag(from) : 'an older version'}` : null, note.authorName].filter(Boolean).join(' · ');
   return (
-    <Touchable onPress={() => playAt(track, note)} onLongPress={() => openTrack(track)} style={styles.row}>
-      <Touchable onPress={() => void useTodos.getState().setDone(made, !done)} haptics hitSlop={{ top: 5, bottom: 5, left: 14, right: 10 }} accessibilityLabel={done ? 'Mark as not done' : 'Mark as done'} style={{ marginTop: web ? 1 : 0 }}>
+    <Touchable onPress={() => playAt(track, note, version ?? undefined)} onLongPress={() => openTrack(track)} hint="Play from here" style={styles.row}>
+      <Touchable onPress={() => void useTodos.getState().setDone(note, !done)} haptics hitSlop={{ top: 5, bottom: 5, left: 14, right: 10 }} accessibilityLabel={done ? 'Mark as not done' : 'Mark as done'} style={{ marginTop: web ? 1 : 0 }}>
         <View style={[styles.check, { width: size, height: size, borderRadius: size / 2 }, done && { backgroundColor: colors.textFaint, borderColor: colors.textFaint }]}>
           {done ? <Check size={size - 7} color={colors.bg} strokeWidth={3} /> : null}
         </View>
@@ -148,17 +145,16 @@ function openTrack(track: Track) {
   if (web || !openTrackSheet(track.id)) router.push(`/track/${track.id}`);
 }
 
-/** Jump to the note: play the track from that spot and open it. */
-function playAt(track: Track, note: Note) {
+/** Jump to the note: play the version it's about from that spot, and open the song. */
+function playAt(track: Track, note: Note, version = track.currentVersion) {
   const player = usePlayer.getState();
   const at = note.atMs / 1000;
   const on = player.queue[player.index];
-  if (on?.trackId === track.id) {
-    // An older version may be the one that's on.
-    player.seek(on.version.id === track.currentVersion?.id ? at : mapTime(at, track.currentVersion, on.version));
+  if (on?.trackId === track.id && on.version.id === version?.id) {
+    player.seek(at);
     if (!player.playing && !player.buffering) player.toggle();
-  } else if (track.currentVersion) {
-    void player.playVersion(track.id, track.currentVersion, at);
+  } else if (version) {
+    void player.playVersion(track.id, version, at);
   }
   openTrack(track);
 }

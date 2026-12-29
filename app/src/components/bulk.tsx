@@ -1,5 +1,5 @@
 // Actions on many songs at once (select mode in the library and collections, desktop and phone).
-import { autoStatus, STATUS_COLORS, type Track, TRACK_STATUSES, type TrackStatus } from '@shared/types';
+import { autoStatus, type Track, TRACK_STATUSES, type TrackStatus } from '@shared/types';
 import { Check, CircleDot, CloudUpload, FileDown, GitMerge, ImageIcon, Layers, ListPlus, Merge, Minus, Play, Plus, CircleDashed, Tag as TagIcon, Trash2, UserRound } from 'lucide-react-native';
 import { useMemo } from 'react';
 import { Platform, View } from 'react-native';
@@ -22,6 +22,7 @@ import { openProducers, producerMenu } from './producers';
 import { QueueAddIcon } from './QueueIcon';
 import { queueSongs } from './queue';
 import { SheetScroll } from './SheetScroll';
+import { StatusIcon } from './StatusIcon';
 import { openSongInfo, openBulkSongInfo } from './SongInfo';
 import { openCombinePicker, openManyToSong } from './stems';
 import { KEPT, KEPT_MANY, toastDeleted } from './trash';
@@ -35,17 +36,16 @@ export const openBulkStatus = (ids: string[]) => ui.menu(bulkStatusMenu(ids));
 function bulkStatusMenu(ids: string[]): MenuDialog {
   const set = (status: TrackStatus | 'auto') =>
     void patchAll(ids, (t) => ({
-      optimistic: status === 'auto' ? { ...t, status: autoStatus(t.versionCount), statusAuto: true } : { ...t, status, statusAuto: false },
+      optimistic: status === 'auto' ? { ...t, status: autoStatus(t.versionCount, t.currentVersion?.durationMs), statusAuto: true } : { ...t, status, statusAuto: false },
       body: { status },
     }));
-  const dot = (c: string) => <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: c, margin: 5 }} />;
   return {
     kind: 'actions',
     title: 'Status',
     subtitle: songs(ids.length),
     actions: [
       { label: 'Automatic', icon: <CircleDashed size={18} color={colors.textDim} strokeWidth={1.7} />, onPress: () => set('auto') },
-      ...TRACK_STATUSES.map((s, i) => ({ label: s.label, icon: dot(STATUS_COLORS[s.id]), separatorBefore: i === 0, onPress: () => set(s.id) })),
+      ...TRACK_STATUSES.map((s, i) => ({ label: s.label, icon: <StatusIcon status={s.id} size={18} strokeWidth={1.8} />, separatorBefore: i === 0, onPress: () => set(s.id) })),
     ],
   };
 }

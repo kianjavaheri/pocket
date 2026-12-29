@@ -27,7 +27,6 @@ import {
 import { Platform, StyleSheet, View } from 'react-native';
 
 import { api, ApiError } from '@/lib/api';
-import { isPhoneBrowser } from '@/lib/device';
 import { isLocalId } from '@/lib/localLibrary';
 import { pickAudio } from '@/lib/pick';
 import { saveSongFiles } from '@/lib/saveFile';
@@ -47,7 +46,7 @@ import { SheetScroll } from './SheetScroll';
 import { openShareSheet } from './ShareSheet';
 import { openSongInfo } from './SongInfo';
 import { openAddToCollection } from './collections';
-import { openInNewTab } from './desktop/tabs';
+import { closeTrackTab, useTabs } from './desktop/tabs';
 import { moveToCloud, offerMoveToCloud } from './localSongs';
 import { makeOwnSong, mergeAsVersion, openMoveToSong, openTrack } from './stems';
 import { openStatusPicker, statusLabel, statusMenu } from './trackBits';
@@ -72,12 +71,12 @@ export function shareLink(id: string, title: string) {
  * A song's (or stem's) menu. On the phone the everyday ones are buttons across the top; what's rarely
  * needed is behind "More", so the list stays short. `extra`: the page's own, e.g. Remove from this collection.
  */
-export function openTrackActions(track: Track, opts: { withPlay?: boolean; extra?: SheetAction[] } = {}) {
+export function openTrackActions(track: Track, opts: { withPlay?: boolean; /** How it's played from a list, with the key for that. */ play?: Pick<SheetAction, 'onPress' | 'keys'>; extra?: SheetAction[] } = {}) {
   const dl = useDownloads.getState();
   const actions: SheetAction[] = [];
 
   if (opts.withPlay) {
-    actions.push({ label: 'Play', icon: <Play {...ic} />, onPress: () => void usePlayer.getState().playTracks([track.id]) });
+    actions.push({ label: 'Play', icon: <Play {...ic} />, onPress: () => void usePlayer.getState().playTracks([track.id]), ...opts.play });
   }
   if (opts.extra) actions.push(...opts.extra);
   if (track.currentVersion) {
@@ -87,7 +86,7 @@ export function openTrackActions(track: Track, opts: { withPlay?: boolean; extra
       icon: <AudioLines {...ic} />,
       onPress: () => {
         useDroppedFiles.setState({ song: track });
-        if (web && !isPhoneBrowser) return openInNewTab('/editor');
+        useTabs.setState({ listening: false });
         closeTrackSheetIfOpen();
         router.push('/editor');
       },
@@ -209,7 +208,7 @@ async function deleteTrack(track: Track) {
     if (closeTrackSheetIfOpen(track.id)) {
       // Closed interactive iOS Track sheet.
     } else if (useUi.getState().path === `/track/${track.id}`) {
-      if (Platform.OS === 'web') router.replace('/');
+      if (web) closeTrackTab(track.id);
       else if (router.canGoBack()) router.back();
     }
     toastDeleted(`Deleted “${track.title.length > 28 ? `${track.title.slice(0, 27)}…` : track.title}”`, [track.id]);

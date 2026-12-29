@@ -1,5 +1,5 @@
 // Picking a song from the library, for the editor.
-import type { Track } from '@shared/types';
+import { type Track, versionTag } from '@shared/types';
 import { useState } from 'react';
 import { ActivityIndicator, Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
 
@@ -47,7 +47,7 @@ export function SongPicker({ onPick }: { onPick: (t: Track) => void }) {
               <Text numberOfLines={1} style={{ flex: 1 }}>
                 {t.parentId ? `${titles.get(t.parentId) ?? ''} · ${t.title}` : t.title}
               </Text>
-              <Text variant="caption">{t.id === playingId ? 'In the player' : `v${t.currentVersion!.versionNumber}`}</Text>
+              <Text variant="caption">{t.id === playingId ? 'In the player' : versionTag(t.currentVersion!)}</Text>
             </Touchable>
           ))}
           {!found.length ? <Text variant="caption">{q ? 'No song by that name.' : 'Add a song to your library first.'}</Text> : null}

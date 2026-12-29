@@ -1,8 +1,8 @@
-import { STATUS_COLORS, TRACK_STATUSES, type TrackStatus } from '@shared/types';
+import { TRACK_STATUSES, type TrackStatus } from '@shared/types';
 import { useLocalSearchParams } from 'expo-router';
-import { View } from 'react-native';
 
 import { TableEmpty, TrackTable } from '@/components/desktop/TrackTable';
+import { StatusIcon } from '@/components/StatusIcon';
 import { useLibrary } from '@/stores/library';
 
 export default function StatusPage() {
@@ -14,7 +14,7 @@ export default function StatusPage() {
     <TrackTable
       key={status}
       title={label}
-      icon={<View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: STATUS_COLORS[status] ?? '#888' }} />}
+      icon={<StatusIcon status={status} size={20} />}
       tracks={list}
       empty={<TableEmpty title={`Nothing in ${label}`} body="Change a song’s status from its page or its menu." />}
     />

@@ -18,8 +18,9 @@ interface TrackData {
 interface VersionData {
 	song: { id: string; title: string };
 	version: VersionRow;
-	/** Notes that were made on it. */
-	noteIds: string[];
+	/** Notes that were made on it. (Until December 2026 only which ones they were: they stayed with the song.) */
+	notes?: Rows;
+	noteIds?: string[];
 	wasCurrent: boolean;
 }
 type TrashRow = { id: string; user_id: string; kind: "track" | "version"; title: string; data: string; size_bytes: number; deleted_at: number };
@@ -58,8 +59,8 @@ export async function trashTrack(DB: D1Database, t: TrackRow): Promise<D1Prepare
 }
 
 export async function trashVersion(DB: D1Database, t: TrackRow, v: VersionRow): Promise<D1PreparedStatement> {
-	const { results } = await DB.prepare("SELECT id FROM notes WHERE version_id = ?").bind(v.id).all<{ id: string }>();
-	const data: VersionData = { song: { id: t.id, title: t.title }, version: v, noteIds: results.map((n) => n.id), wasCurrent: t.current_version_id === v.id };
+	const { results } = await DB.prepare("SELECT * FROM notes WHERE version_id = ?").bind(v.id).all();
+	const data: VersionData = { song: { id: t.id, title: t.title }, version: v, notes: results, wasCurrent: t.current_version_id === v.id };
 	return put(DB, t.user_id, v.id, "version", t.title, data, v.size_bytes);
 }
 
@@ -155,10 +156,11 @@ export async function restore(DB: D1Database, userId: string, id: string): Promi
 	const newest = others.every((o) => o.created_at <= v.created_at);
 	if (!song?.current_version_id || (d.wasCurrent && newest)) stmts.push(DB.prepare("UPDATE tracks SET current_version_id = ? WHERE id = ?").bind(v.id, d.song.id));
 	stmts.push(
+		...insertRows(DB, "notes", (d.notes ?? []).map((n) => ({ ...n, track_id: d.song.id }))),
 		DB.prepare("UPDATE notes SET version_id = ?1 WHERE version_id IS NULL AND track_id = ?2 AND id IN (SELECT value FROM json_each(?3))").bind(
 			v.id,
 			d.song.id,
-			JSON.stringify(d.noteIds),
+			JSON.stringify(d.noteIds ?? []),
 		),
 		done,
 	);
@@ -196,6 +198,7 @@ export async function listTrash(ctx: Ctx, userId: string): Promise<TrashItem[]> 
 				title: r.title,
 				coverUrl: cover ? await signMediaUrl(ctx.origin, ctx.env.MEDIA_SECRET, cover) : null,
 				versionNumber: song ? null : d.version.version_number,
+				label: song ? null : (d.version.label ?? null),
 				filename: song ? null : d.version.filename,
 				versionCount: song ? d.versions.filter((v) => v.track_id === song.id).length : 1,
 				stemCount: song ? d.tracks.length - 1 : 0,

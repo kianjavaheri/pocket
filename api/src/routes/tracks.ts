@@ -1,5 +1,5 @@
 import type { Context } from "hono";
-import { AUDIO_EXTENSIONS, autoStatus, stripAudioExt, titleFromFilename, titleKey } from "../../../shared/types.ts";
+import { AUDIO_EXTENSIONS, autoStatus, MAX_VERSION_LABEL, MAX_VERSION_NAME, stripAudioExt, titleFromFilename, titleKey } from "../../../shared/types.ts";
 import type { BarInfo, CompleteUploadResponse, CreateUploadResponse, SplitVersionResponse, UploadCheckResponse } from "../../../shared/types.ts";
 import { carryBars, MAX_MARKER_NAME, MAX_MARKERS, measuredBpm, roundBpm, sameLength, tidyMarkers } from "../../../shared/bars.ts";
 import { type AppEnv, createRouter, fail, newId, now, originOf } from "../context.ts";
@@ -16,6 +16,15 @@ const MAX_COVER_BYTES = 10 * 1024 * 1024;
 
 /** Artist, album, genre: short free text. "" clears it, like null. */
 const details = z.string().trim().max(200).nullable().optional();
+
+/** One line of text; empty clears it. */
+const oneLine = (max: number) =>
+	z
+		.string()
+		.max(max * 4)
+		.transform((s) => s.replace(/\s+/g, " ").trim().slice(0, max) || null)
+		.nullable()
+		.optional();
 
 const ctxOf = (c: Context<AppEnv>) => ({ env: c.env, origin: originOf(c.req.raw) });
 
@@ -126,17 +135,18 @@ function legacyTitleKey(title: string): string {
 }
 
 /**
- * Keep an auto-managed status in step with the version count. A track marked Done that gets a
+ * Keep an auto-managed status in step with the song's length and versions. A track marked Done that gets a
  * new version is clearly being worked on again, so it moves to Refining.
  */
 export async function refreshStatus(DB: D1Database, trackId: string, newVersion: boolean) {
 	const row = await DB.prepare(
-		"SELECT status, status_auto, (SELECT COUNT(*) FROM track_versions WHERE track_id = ?1 AND status = 'ready') AS n FROM tracks WHERE id = ?1",
+		`SELECT status, status_auto, (SELECT COUNT(*) FROM track_versions WHERE track_id = ?1 AND status = 'ready') AS n,
+		   (SELECT duration_ms FROM track_versions WHERE id = tracks.current_version_id) AS ms FROM tracks WHERE id = ?1`,
 	)
 		.bind(trackId)
-		.first<{ status: string; status_auto: number; n: number }>();
+		.first<{ status: string; status_auto: number; n: number; ms: number | null }>();
 	if (!row) return;
-	const next = row.status_auto ? autoStatus(row.n) : newVersion && row.status === "done" ? "refining" : row.status;
+	const next = row.status_auto ? autoStatus(row.n, row.ms) : newVersion && row.status === "done" ? "refining" : row.status;
 	if (next !== row.status) await DB.prepare("UPDATE tracks SET status = ? WHERE id = ?").bind(next, trackId).run();
 }
 
@@ -511,12 +521,13 @@ tracks.get("/:id/versions", async (c) => {
  * Backfill waveform/duration/analysis (computed later by a client that could decode the file), or
  * set tempo/key by hand (`bpm`/`key`: a value pins it, null hands it back to detection).
  * `fileBars` is what a client read from the file; `bars` is set by hand (null: read the file again).
+ * `label` and `name` are what the owner calls it (null: its number and its file's name).
  */
 tracks.patch("/:id/versions/:versionId", async (c) => {
 	const t = await ownedTrack(c, c.req.param("id"));
 	const v = await ownedVersion(c, c.req.param("versionId"));
 	if (v.track_id !== t.id) fail(404, "not_found", "Version not found.");
-	const input = await body(c, z.object({ durationMs, peaks, analysis, bpm, key: musicalKey, bars, fileBars: bars }));
+	const input = await body(c, z.object({ durationMs, peaks, analysis, bpm, key: musicalKey, bars, fileBars: bars, label: oneLine(MAX_VERSION_LABEL), name: oneLine(MAX_VERSION_NAME) }));
 	const { DB } = c.env;
 	const stmts = [
 		DB.prepare("UPDATE track_versions SET duration_ms = COALESCE(?, duration_ms), peaks = COALESCE(?, peaks) WHERE id = ?").bind(
@@ -528,6 +539,8 @@ tracks.patch("/:id/versions/:versionId", async (c) => {
 	// Another device may have read or set them meanwhile.
 	if (input.fileBars && !v.bars) stmts.push(barsUpdate(DB, v.id, input.fileBars));
 	if (input.bars !== undefined) stmts.push(input.bars ? barsUpdate(DB, v.id, input.bars) : DB.prepare("UPDATE track_versions SET bars = NULL WHERE id = ?").bind(v.id));
+	if (input.label !== undefined) stmts.push(DB.prepare("UPDATE track_versions SET label = ? WHERE id = ?").bind(input.label, v.id));
+	if (input.name !== undefined) stmts.push(DB.prepare("UPDATE track_versions SET name = ? WHERE id = ?").bind(input.name, v.id));
 	if (input.analysis) stmts.push(analysisUpdate(DB, v.id, input.analysis));
 	if (input.bpm !== undefined) {
 		// Clearing a typed tempo also clears analyzed_at so a client re-detects it.
@@ -545,6 +558,8 @@ tracks.patch("/:id/versions/:versionId", async (c) => {
 		);
 	}
 	await DB.batch(stmts);
+	// Measured only now: how long it is says something about how far it is.
+	if (input.durationMs && input.durationMs !== v.duration_ms) await refreshStatus(DB, t.id, false);
 	return c.json(await toVersion(ctxOf(c), await ownedVersion(c, v.id)));
 });
 
@@ -554,6 +569,7 @@ tracks.post("/:id/current", async (c) => {
 	const v = await ownedVersion(c, versionId);
 	if (v.track_id !== t.id || v.status !== "ready") fail(400, "bad_version", "That version can't be made current.");
 	await c.env.DB.prepare("UPDATE tracks SET current_version_id = ?, updated_at = ? WHERE id = ?").bind(v.id, now(), t.id).run();
+	await refreshStatus(c.env.DB, t.id, false);
 	return c.json(await trackJson(c, t.id));
 });
 
@@ -566,6 +582,7 @@ tracks.post("/:id/versions/:versionId/split", async (c) => {
 	const id = await splitVersion(c.env, c.get("userId"), t, v, as, (p) => c.executionCtx.waitUntil(p));
 	if (!id) fail(400, "only_version", "It's the song's only version.");
 	await refreshStatus(c.env.DB, t.id, false);
+	await refreshStatus(c.env.DB, id, false);
 	const [made] = await loadTracks(ctxOf(c), c.get("userId"), id);
 	return c.json({ from: await trackJson(c, t.id), made: made ?? null } satisfies SplitVersionResponse);
 });
@@ -585,7 +602,8 @@ tracks.delete("/:id/versions/:versionId", async (c) => {
 	const keep = v.status === "ready" ? await trashVersion(DB, t, v) : null;
 	await DB.batch([
 		...(keep ? [keep] : []),
-		DB.prepare("UPDATE notes SET version_id = NULL WHERE version_id = ?").bind(v.id),
+		// Notes belong to a version: they go with it (and are kept with it, see trashVersion).
+		DB.prepare("DELETE FROM notes WHERE version_id = ?").bind(v.id),
 		DB.prepare("DELETE FROM track_versions WHERE id = ?").bind(v.id),
 		DB.prepare("UPDATE tracks SET current_version_id = CASE WHEN current_version_id = ? THEN ? ELSE current_version_id END, updated_at = ? WHERE id = ?")
 			.bind(v.id, next.id, now(), t.id),

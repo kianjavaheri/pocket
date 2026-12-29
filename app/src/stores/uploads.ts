@@ -291,7 +291,7 @@ export const useUploads = create<UploadsState>((set, get) => {
             cloudId = done.id;
             before += v.sizeBytes;
             newIds.set(v.id, done.duplicateOfVersion ? done.currentVersion!.id : versionId);
-            if (v.bpmManual || v.keyManual || v.bars) await direct.patchVersion(cloudId, newIds.get(v.id)!, { ...(v.bpmManual ? { bpm } : {}), ...(v.keyManual ? { key } : {}), ...(v.bars ? { bars: v.bars } : {}) });
+            if (v.bpmManual || v.keyManual || v.bars || v.label || v.name) await direct.patchVersion(cloudId, newIds.get(v.id)!, { ...(v.bpmManual ? { bpm } : {}), ...(v.keyManual ? { key } : {}), ...(v.bars ? { bars: v.bars } : {}), ...(v.label ? { label: v.label } : {}), ...(v.name ? { name: v.name } : {}) });
           }
           if (!cloudId) throw new Error('This song has no file.');
           stopIfCancelled(job.ctrl.signal);

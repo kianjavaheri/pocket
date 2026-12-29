@@ -99,6 +99,7 @@ assert((await trash()).length === 0, "forever skips the trash");
 const cur = (await versions(song.id))[0];
 const n2 = (await api("POST", "/api/notes", { trackId: song.id, versionId: cur.id, atMs: 1, body: "hats" })).json;
 await api("DELETE", `/api/tracks/${song.id}/versions/${cur.id}`);
+assert(!(await api("GET", `/api/notes?trackId=${song.id}`)).json.some((n) => n.id === n2.id), "its note goes with it");
 bin = await trash();
 assert(bin[0].kind === "version" && bin[0].versionNumber === 2 && bin[0].title === "chowa", "version listed");
 await upload("chowa_3.wav", { trackId: song.id });
@@ -122,6 +123,7 @@ await api("DELETE", `/api/tracks/${song.id}/versions/${vs[2].id}`);
 await api("DELETE", `/api/tracks/${song.id}?forever=1`);
 r = await api("POST", `/api/trash/${vs[2].id}/restore`);
 assert(r.status === 200 && r.json.title === "chowa" && r.json.versionCount === 1 && (await plays(r.json.currentVersion.url)) === 200, `on its own: ${r.text.slice(0, 150)}`);
+assert((await api("GET", `/api/notes?trackId=${r.json.id}`)).json.map((n) => n.body + (n.versionId === vs[2].id)).join() === "snare downtrue", "with its note");
 
 // A stem alone, back under its song; and with the song gone, as its own.
 const glow = await upload("glow.wav");
@@ -157,7 +159,7 @@ const body = { id, trackId: left.id, versionId: null, atMs: 10, body: "wider", c
 r = await api("POST", "/api/notes", body);
 const r2 = await api("POST", "/api/notes", body);
 assert(r.status === 201 && r2.status === 200 && r.json.id === id && r2.json.createdAt === body.createdAt, `note once: ${r.status} ${r2.status}`);
-assert((await api("GET", `/api/notes?trackId=${left.id}`)).json.length === 1, "one note");
+assert((await api("GET", `/api/notes?trackId=${left.id}`)).json.filter((n) => n.id === id).length === 1, "one note");
 
 for (const t of (await library()).tracks) await api("DELETE", `/api/tracks/${t.id}?forever=1`);
 console.log(`smoke-trash: ${passed} passed, ${failed} failed`);

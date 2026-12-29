@@ -2,7 +2,7 @@ import type { Track } from '@shared/types';
 import { create } from 'zustand';
 
 import { leaveField } from './dom';
-import { openTrackInGroup, openTrackInNewTab } from './tabs';
+import { openTrackInGroup, openTrackInNewTab, useTabs } from './tabs';
 
 interface TrackDragState {
   track: Track | null;
@@ -42,7 +42,8 @@ function hitTest(x: number, y: number): { overGroup: string | null; overStrip: b
   const g = el?.closest<HTMLElement>('[data-group-id], [data-group-run]');
   const groupId = g?.dataset.groupId ?? g?.dataset.groupRun ?? null;
   if (groupId) return { overGroup: groupId, overStrip: false };
-  const strip = el?.closest<HTMLElement>('[data-tab-strip]');
+  // Without any tabs there's no strip to aim for: the whole bar is.
+  const strip = el?.closest<HTMLElement>(useTabs.getState().tabs.length ? '[data-tab-strip]' : '[data-tab-bar]');
   return { overGroup: null, overStrip: !!strip };
 }
 

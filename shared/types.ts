@@ -20,6 +20,10 @@ export interface TrackVersion {
 	id: string;
 	trackId: string;
 	versionNumber: number;
+	/** What it's called instead of "v6". Null or missing: its number. */
+	label?: string | null;
+	/** What it's called instead of `filename`, which stays what the file was called. */
+	name?: string | null;
 	filename: string;
 	mime: string;
 	sizeBytes: number;
@@ -46,6 +50,17 @@ export interface TrackVersion {
 	/** Signed, expiring URL that streams/downloads this version (supports Range). */
 	url: string;
 }
+
+/** Short enough to go on a button. */
+export const MAX_VERSION_LABEL = 12;
+export const MAX_VERSION_NAME = 120;
+type Named = Pick<TrackVersion, "versionNumber" | "label">;
+/** On a button: "v6", or what the owner calls it. */
+export const versionTag = (v: Named) => v.label || `v${v.versionNumber}`;
+/** In a line of text: "Version 6", or what the owner calls it. */
+export const versionTitle = (v: Named) => v.label || `Version ${v.versionNumber}`;
+/** The file it came from, or what the owner calls that. */
+export const versionFile = (v: Pick<TrackVersion, "filename" | "name">) => v.name || v.filename;
 
 /** A named spot in the song, like FL's playlist time markers ("Chorus"). It lasts until the next one. */
 export interface SongMarker {
@@ -78,9 +93,18 @@ export const TRACK_STATUSES: { id: TrackStatus; label: string }[] = [
 	{ id: "done", label: "Done" },
 ];
 
-/** Automatic status from how many versions exist (used until the owner picks one by hand). */
-export function autoStatus(versionCount: number): TrackStatus {
-	return versionCount >= 4 ? "refining" : versionCount >= 2 ? "wip" : "idea";
+/** Shorter than this it's a loop or a sketch; from the second on it has the length of a whole song. */
+const SKETCH_MS = 75_000;
+const SONG_MS = 105_000;
+
+/**
+ * Automatic status, until the owner picks one by hand: how far it is by its length, or by how often it was exported,
+ * whichever is further. (Migration 0017 did the same once for the songs there were.)
+ */
+export function autoStatus(versionCount: number, durationMs?: number | null): TrackStatus {
+	const byLength = !durationMs || durationMs < SKETCH_MS ? 0 : durationMs < SONG_MS ? 1 : 2;
+	const byVersions = versionCount >= 4 ? 2 : versionCount >= 2 ? 1 : 0;
+	return (["idea", "wip", "refining"] as const)[Math.max(byLength, byVersions)]!;
 }
 
 /** Status colours (muted, readable on the dark UI; each hue distinct at a glance). */
@@ -255,8 +279,9 @@ export interface TrashItem {
 	/** The song's name, for a version too. */
 	title: string;
 	coverUrl: string | null;
-	/** Versions only. */
+	/** Versions only. `label`: what it was called instead of its number. */
 	versionNumber: number | null;
+	label?: string | null;
 	filename: string | null;
 	versionCount: number;
 	stemCount: number;

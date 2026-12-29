@@ -114,7 +114,7 @@ export function TagColors({ tag }: { tag: Tag }) {
   return (
     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: web ? 8 : 14 }}>
       {tints.map((c) => (
-        <Touchable key={c} onPress={() => void saveTag(tag, { color: c })} haptics accessibilityLabel={`Color ${c}`}>
+        <Touchable key={c} onPress={() => void saveTag(tag, { color: c })} haptics accessibilityLabel={`Color ${c}`} hint="">
           <View style={[styles.swatch, { backgroundColor: c, borderColor: c === tag.color ? colors.text : 'transparent' }]} />
         </Touchable>
       ))}

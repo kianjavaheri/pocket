@@ -1,5 +1,6 @@
 import * as E from '@shared/edit';
 import { formatDuration } from '@shared/design';
+import { versionFile, versionTag } from '@shared/types';
 import { useFocusEffect } from 'expo-router';
 import {
   ChevronLeft,
@@ -335,6 +336,7 @@ function Card({ p }: { p: Project }) {
     <div
       className="ed-project"
       role="button"
+      title="Open this project"
       tabIndex={0}
       onClick={() => void openProject(p)}
       onKeyDown={(e) => e.key === 'Enter' && e.target === e.currentTarget && void openProject(p)}
@@ -423,7 +425,7 @@ function Files() {
                   void api.versions(song.id).then(
                     (versions) => {
                       const track = songsOf(song.id);
-                      if (track) ui.actions({ title: s.name, actions: versions.map((v) => ({ label: `v${v.versionNumber} · ${v.filename}`, selected: v.id === song.version.id, onPress: () => void addSong(track, v) })) });
+                      if (track) ui.actions({ title: s.name, actions: versions.map((v) => ({ label: `${versionTag(v)} · ${versionFile(v)}`, selected: v.id === song.version.id, onPress: () => void addSong(track, v) })) });
                     },
                     () => ui.toast('Couldn’t load the versions. Try again.'),
                   ),

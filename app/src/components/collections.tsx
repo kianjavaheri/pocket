@@ -1,8 +1,8 @@
 // Collections: a producer's beat pack, an artist's playlist. Create, add to, rename, share, delete.
-import { type Collection, STATUS_COLORS, type Track, TRACK_STATUSES, type TrackStatus } from '@shared/types';
+import { type Collection, type Track, TRACK_STATUSES, type TrackStatus } from '@shared/types';
 import { router } from 'expo-router';
 import { ArrowDownToLine, ArrowUpToLine, Check, Circle, GripVertical, Hash, Link2, ListPlus, Pencil, Plus, Search, Trash2 } from 'lucide-react-native';
-import { useMemo, useState } from 'react';
+import { type ReactNode, useMemo, useState } from 'react';
 import { Platform, ScrollView, View } from 'react-native';
 
 import { api, ApiError } from '@/lib/api';
@@ -15,6 +15,7 @@ import { Cover } from './Cover';
 import { Field, Text, Touchable } from './primitives';
 import { SheetScroll } from './SheetScroll';
 import { openShareSheet } from './ShareSheet';
+import { StatusIcon } from './StatusIcon';
 import { statusLabel, tempoKeyText } from './trackBits';
 
 const web = Platform.OS === 'web';
@@ -235,7 +236,7 @@ function AddSongs({ collectionId }: { collectionId: string }) {
   const filters = (
     <>
       {statuses.map((s) => (
-        <FilterChip key={s.id} label={s.label} dot={STATUS_COLORS[s.id]} on={status === s.id} onPress={() => setStatus(status === s.id ? null : s.id)} />
+        <FilterChip key={s.id} label={s.label} icon={<StatusIcon status={s.id} size={web ? 12 : 14} color={status === s.id ? colors.accentText : undefined} strokeWidth={2.2} />} on={status === s.id} onPress={() => setStatus(status === s.id ? null : s.id)} />
       ))}
       {tags.length ? <View style={{ width: 1, height: 16, backgroundColor: colors.border, marginHorizontal: 2, alignSelf: 'center' }} /> : null}
       {tags.map((t) => (
@@ -352,7 +353,7 @@ function AddSongs({ collectionId }: { collectionId: string }) {
   );
 }
 
-function FilterChip({ label, dot, on, onPress }: { label: string; dot: string; on: boolean; onPress: () => void }) {
+function FilterChip({ label, dot, icon, on, onPress }: { label: string; dot?: string; icon?: ReactNode; on: boolean; onPress: () => void }) {
   return (
     <Touchable
       onPress={onPress}
@@ -367,7 +368,7 @@ function FilterChip({ label, dot, on, onPress }: { label: string; dot: string; o
         gap: 6,
         backgroundColor: on ? colors.accent : colors.surfaceHigh,
       }}>
-      <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: dot }} />
+      {icon ?? <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: dot }} />}
       <Text style={{ fontFamily: fonts.medium, fontSize: web ? 11.5 : 13, color: on ? colors.accentText : colors.text }}>{label}</Text>
     </Touchable>
   );
