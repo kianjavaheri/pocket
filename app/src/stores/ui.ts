@@ -15,6 +15,8 @@ export interface SheetAction {
   quick?: string;
   /** Leads to another menu (drawn with an arrow). */
   opens?: boolean;
+  /** iPhone: how it's set now, on the right. */
+  detail?: string;
   /** Desktop: that menu, shown beside this item while pointing at it. `onPress` opens it everywhere else. */
   submenu?: () => MenuDialog;
   onPress: () => void;
@@ -23,10 +25,13 @@ export interface SheetAction {
 export interface ToastAction {
   label: string;
   onPress: () => void;
+  /** Gone as soon as a message without a button. */
+  brief?: boolean;
 }
 
 export interface PromptToggle {
   label: string;
+  icon?: ReactNode;
   on: boolean;
   onChange: (on: boolean) => void;
 }
@@ -59,6 +64,10 @@ export type Dialog =
       panel?: boolean;
       /** Desktop: a centered dialog card (like prompt/confirm) instead of a pointer popover. */
       centered?: boolean;
+      /** In a phone's browser: a sheet from the bottom, as in the app. */
+      sheet?: boolean;
+      /** iPhone: a swipe down anywhere on it puts it away, not only at the top. A list in it says how far it's scrolled (sheetDismiss.ts). */
+      swipe?: boolean;
     };
 
 export type SettingsSection = 'general' | 'playback' | 'export' | 'storage' | 'profile' | 'about';
@@ -96,7 +105,7 @@ export const useUi = create<UiState>((set, get) => ({
     set({ toast: { id, message, action } });
     setTimeout(() => {
       if (get().toast?.id === id) set({ toast: null });
-    }, action ? 6000 : 2600);
+    }, action?.brief ? 3200 : action ? 6000 : 2600);
   },
 }));
 
@@ -107,7 +116,7 @@ export const ui = {
   actions(opts: { title?: string; subtitle?: string; actions: SheetAction[] }) {
     useUi.setState({ dialog: { kind: 'actions', ...opts } });
   },
-  custom(opts: { title?: string; render: () => ReactNode; width?: number; panel?: boolean; centered?: boolean }) {
+  custom(opts: { title?: string; render: () => ReactNode; width?: number; panel?: boolean; centered?: boolean; sheet?: boolean; swipe?: boolean }) {
     useUi.setState({ dialog: { kind: 'custom', ...opts } });
   },
   prompt(opts: { title: string; placeholder?: string; initial?: string; confirmLabel?: string; multiline?: boolean; allowEmpty?: boolean; toggle?: PromptToggle; numeric?: boolean }) {

@@ -1,5 +1,6 @@
 // An export from the editor: making the file, then sending it to Pocket or saving it here. Kept outside
 // the page, so it goes on (and still shows) when you look at something else meanwhile.
+import { Platform } from 'react-native';
 import { create } from 'zustand';
 
 import { isLocalId } from '@/lib/localLibrary';
@@ -70,7 +71,8 @@ export async function startExport(e: ExportTo) {
     const made = await makeFiles(each, (part) => set({ progress: part * share }));
     if (e.to === 'computer') {
       const n = await saveMade(made.map((m) => m.file));
-      return n ? finish(n === 1 ? 'Saved' : `Saved ${n} files`) : reset();
+      // The iPhone's share sheet says for itself how it went.
+      return n && Platform.OS === 'web' ? finish(n === 1 ? 'Saved' : `Saved ${n} files`) : reset();
     }
     const files = made.map((m, i) => ({
       ...m.file,

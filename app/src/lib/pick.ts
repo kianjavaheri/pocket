@@ -25,7 +25,8 @@ export async function pickAudio(multiple = true): Promise<UploadSource[]> {
   );
 }
 
-const dropCopy = (uri: string) => dropTemp(uri, '/DocumentPicker/');
+/** Deletes the document picker's copy of a file. */
+export const dropCopy = (uri: string) => dropTemp(uri, '/DocumentPicker/');
 
 /** Deletes a picker's copy, never anything outside the picker's own `folder`. */
 function dropTemp(uri: string, folder: string) {

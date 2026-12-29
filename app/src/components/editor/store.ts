@@ -29,6 +29,8 @@ interface EditorState {
   project: string | null;
   saved: 'yes' | 'saving' | 'failed' | null;
   playing: boolean;
+  /** Computer: something was done in it since it was opened. Until then the music goes on (common.tsx). */
+  working: boolean;
   loop: boolean;
   /** Bumped whenever the playhead is put somewhere (not while it runs). */
   moved: number;
@@ -36,12 +38,18 @@ interface EditorState {
   peek: { src: string; time: number } | null;
 }
 
-const FRESH = { edit: E.EMPTY, sel: [], past: [], future: [], name: null, opening: [], problems: [], project: null, saved: null, playing: false, peek: null } satisfies Partial<EditorState>;
+const FRESH = { edit: E.EMPTY, sel: [], past: [], future: [], name: null, opening: [], problems: [], project: null, saved: null, playing: false, working: false, peek: null } satisfies Partial<EditorState>;
 export const useEditor = create<EditorState>(() => ({ ...FRESH, tool: 'move', snap: true, loop: false, moved: 0 }));
 const get = useEditor.getState;
 const set = useEditor.setState;
 
 export const total = () => E.totalOf(get().edit, sourceOf);
+/** The clip at a moment, from its start to its end: what the loop button on the phone keeps playing. */
+export function clipAround(t: number): { start: number; end: number } | null {
+  const { clips } = get().edit;
+  const c = clips.findLast((x) => x.at <= t + 1e-4) ?? clips[0];
+  return c ? { start: c.at, end: E.endOf(c, sourceOf) } : null;
+}
 export const projectName = (s: EditorState) => s.name ?? (s.edit.sources[0] ? sourceOf(s.edit.sources[0]).name : '');
 
 // ---------------------------------------------------------------- undo
@@ -208,14 +216,17 @@ export function paste(at: number) {
 export function cutFrame(c: E.Clip, t: number, reach: number, playhead?: number): number {
   const s = sourceOf(c.src);
   const time = c.in / s.rate + (t - c.at);
+  const channels = channelsOf(s);
+  // The iPhone leaves the sound on disk: it cuts right there, and the tiny fade at a cut keeps it from clicking.
+  const quiet = (at: number) => (channels.length ? E.zeroNear(channels, at * s.rate, s.rate) : Math.round(at * s.rate));
   if (!reach) return Math.round(time * s.rate);
   if (get().snap) {
     const line = E.linesNear(s, time, reach);
     // Exactly on the bar: cuts there have to stay in time.
     if (line !== null) return Math.round(line * s.rate);
-    if (playhead !== undefined && Math.abs(playhead - t) < reach) return E.zeroNear(channelsOf(s), (time + playhead - t) * s.rate, s.rate);
+    if (playhead !== undefined && Math.abs(playhead - t) < reach) return quiet(time + playhead - t);
   }
-  return E.zeroNear(channelsOf(s), time * s.rate, s.rate);
+  return quiet(time);
 }
 
 export function sliceAt(t: number, only?: string) {

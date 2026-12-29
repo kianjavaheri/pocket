@@ -185,6 +185,8 @@ fn device_name() -> String {
 /// App icon choice. The bundle ships the dark tile; "light" swaps in the black-on-white one.
 #[tauri::command]
 fn set_app_icon(window: tauri::WebviewWindow, variant: String) {
+  #[cfg(not(target_os = "macos"))]
+  use tauri::Manager;
   let light = variant == "light";
   #[cfg(target_os = "macos")]
   {
@@ -192,15 +194,158 @@ fn set_app_icon(window: tauri::WebviewWindow, variant: String) {
   }
   #[cfg(not(target_os = "macos"))]
   {
-    // Title bar + taskbar while running (shortcuts keep the installer's icon).
     let bytes: &[u8] = if light {
       include_bytes!("../icons/variants/win-light.png")
     } else {
       include_bytes!("../icons/variants/win-dark.png")
     };
     if let Ok(image) = tauri::image::Image::from_bytes(bytes) {
+      if let Some(tray) = window.app_handle().tray_by_id("main") {
+        let _ = tray.set_icon(Some(image.clone()));
+      }
       let _ = window.set_icon(image);
     }
+    #[cfg(windows)]
+    {
+      let on = window.clone();
+      let _ = window.run_on_main_thread(move || {
+        if let Err(e) = windows_icon::apply(&on, light) {
+          log::warn!("app icon: {e}");
+        }
+      });
+    }
+  }
+}
+
+/// Tauri's `set_icon` only changes the small icon in the title bar. The taskbar shows the window's big
+/// one, and for a pinned app the icon of its shortcut; Windows also remembers a shortcut's picture by
+/// the name of its file, so an update with a new icon went on showing the old one.
+#[cfg(windows)]
+mod windows_icon {
+  use std::error::Error;
+  use std::path::{Path, PathBuf};
+  use tauri::Manager;
+  use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+  use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, IPersistFile, STGM_READWRITE,
+  };
+  use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+  use windows::Win32::UI::Shell::{
+    FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_RoamingAppData, IShellLinkW, KF_FLAG_DEFAULT, SHCNE_ASSOCCHANGED, SHCNE_UPDATEITEM,
+    SHCNF_IDLIST, SHCNF_PATHW, SHChangeNotify, SHGetKnownFolderPath, ShellLink,
+  };
+  use windows::Win32::UI::WindowsAndMessaging::{
+    ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_LOADFROMFILE, LoadImageW, SM_CXICON, SM_CXSMICON, SYSTEM_METRICS_INDEX, SendMessageW, WM_SETICON,
+  };
+  use windows::core::{GUID, HSTRING, Interface};
+
+  type Outcome<T> = Result<T, Box<dyn Error>>;
+
+  pub fn apply(window: &tauri::WebviewWindow, light: bool) -> Outcome<()> {
+    let bytes: &[u8] = if light { include_bytes!("../icons/variants/win-light.ico") } else { include_bytes!("../icons/icon.ico") };
+    let file = keep(&window.app_handle().path().app_local_data_dir()?, bytes)?;
+    let hwnd = window.hwnd()?;
+    for (which, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+      if let Err(e) = set(hwnd, which, metric, &file) {
+        log::warn!("window icon: {e}");
+      }
+    }
+    // `tauri dev` has no shortcuts, and mustn't touch the installed app's.
+    if !cfg!(debug_assertions) {
+      shortcuts(&file)?;
+    }
+    Ok(())
+  }
+
+  /// The icon as a file, named after what's in it: another picture is another file, which Windows hasn't seen.
+  fn keep(dir: &Path, bytes: &[u8]) -> Outcome<PathBuf> {
+    let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
+    let file = dir.join(format!("icon-{hash:016x}.ico"));
+    if std::fs::metadata(&file).map(|m| m.len()).ok() != Some(bytes.len() as u64) {
+      std::fs::create_dir_all(dir)?;
+      std::fs::write(&file, bytes)?;
+    }
+    Ok(file)
+  }
+
+  fn set(hwnd: HWND, which: u32, metric: SYSTEM_METRICS_INDEX, file: &Path) -> Outcome<()> {
+    unsafe {
+      let size = GetSystemMetricsForDpi(metric, GetDpiForWindow(hwnd));
+      let icon = LoadImageW(None, &HSTRING::from(file), IMAGE_ICON, size, size, LR_LOADFROMFILE)?;
+      SendMessageW(hwnd, WM_SETICON, Some(WPARAM(which as usize)), Some(LPARAM(icon.0 as isize)));
+    }
+    Ok(())
+  }
+
+  fn folder(id: &GUID) -> Outcome<PathBuf> {
+    unsafe {
+      let path = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None)?;
+      let out = path.to_string();
+      CoTaskMemFree(Some(path.0 as *const _));
+      Ok(PathBuf::from(out?))
+    }
+  }
+
+  /// Start menu, desktop and taskbar: those that open this Pocket.
+  fn shortcuts(icon: &Path) -> Outcome<()> {
+    let exe = std::env::current_exe()?;
+    // Already done for this thread, usually; asking again is harmless.
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let mut places = Vec::new();
+    if let Ok(programs) = folder(&FOLDERID_Programs) {
+      places.push(programs.join("Pocket"));
+      places.push(programs);
+    }
+    places.extend(folder(&FOLDERID_Desktop));
+    places.extend(folder(&FOLDERID_RoamingAppData).map(|p| p.join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar")));
+    let mut changed = false;
+    for link in places.iter().filter_map(|p| std::fs::read_dir(p).ok()).flatten().flatten().map(|e| e.path()) {
+      let named = link.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().starts_with("pocket"));
+      if named && link.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
+        // One that can't be changed doesn't keep the others from it.
+        match point(&link, &exe, icon) {
+          Ok(did) => changed |= did,
+          Err(e) => log::warn!("shortcut {}: {e}", link.display()),
+        }
+      }
+    }
+    if changed {
+      unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+    }
+    Ok(())
+  }
+
+  /// Whether it had to be changed. Everything else in the shortcut stays as it is.
+  fn point(link: &Path, exe: &Path, icon: &Path) -> Outcome<bool> {
+    unsafe {
+      let shell: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+      let file: IPersistFile = shell.cast()?;
+      let name = HSTRING::from(link);
+      file.Load(&name, STGM_READWRITE)?;
+      let mut buf = [0u16; 1024];
+      let mut index = 0;
+      shell.GetPath(&mut buf, std::ptr::null_mut(), 0)?;
+      if !same(&text(&buf), exe) {
+        return Ok(false);
+      }
+      buf.fill(0);
+      shell.GetIconLocation(&mut buf, &mut index)?;
+      if same(&text(&buf), icon) {
+        return Ok(false);
+      }
+      shell.SetIconLocation(&HSTRING::from(icon), 0)?;
+      file.Save(&name, true)?;
+      SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, Some(name.as_ptr() as *const _), None);
+      Ok(true)
+    }
+  }
+
+  fn text(buf: &[u16]) -> String {
+    String::from_utf16_lossy(&buf[..buf.iter().position(|c| *c == 0).unwrap_or(buf.len())])
+  }
+
+  fn same(a: &str, b: &Path) -> bool {
+    a.to_lowercase() == b.to_string_lossy().trim_start_matches(r"\\?\").to_lowercase()
   }
 }
 

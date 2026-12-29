@@ -14,10 +14,11 @@ import { kv } from '@/lib/storage';
 import { thisDevice } from '@/lib/uploadTo';
 import { trackById, useLibrary } from './library';
 import { playElsewhere, type QueueItem, SENDABLE, type Sendable, type Taken, usePlayer } from './player';
+import { move, without } from './queue';
 import { ui } from './ui';
 
-/** `version`: a mix picked by hand. The others play whatever is newest. */
-type Item = { id: string; version?: TrackVersion };
+/** `version`: a mix picked by hand. The others play whatever is newest. (`at`, `added`: see queue.ts.) */
+type Item = { id: string; version?: TrackVersion; at?: number; added?: boolean };
 interface Shared extends Omit<Taken, 'queue'> {
   /** Left out when it's still the same. */
   items?: Item[];
@@ -25,6 +26,8 @@ interface Shared extends Omit<Taken, 'queue'> {
   playing: boolean;
   buffering: boolean;
   upNext: number | null;
+  /** (Not from an older Pocket.) */
+  before?: number | null;
 }
 
 type Msg =
@@ -59,11 +62,11 @@ const watchers = new Set<string>();
 let told: { queue: QueueItem[]; at: number; position: number; playing: boolean } | null = null;
 let telling: ReturnType<typeof setTimeout> | null = null;
 
-const itemsOf = (queue: QueueItem[]): Item[] => queue.map((q) => (q.pinned ? { id: q.trackId, version: q.version } : { id: q.trackId }));
+const itemsOf = (queue: QueueItem[]): Item[] => queue.map(({ trackId: id, version, pinned, at, added }) => ({ id, at, added, ...(pinned ? { version } : null) }));
 
 function shared(withQueue: boolean): Shared {
-  const { queue, index, from, position, duration, playing, buffering, shuffle, repeat, stayOnTrack, loop, upNext } = usePlayer.getState();
-  return { ...(withQueue ? { items: itemsOf(queue) } : null), index, from, position, duration, playing, buffering, shuffle, repeat, stayOnTrack, loop, upNext };
+  const { queue, index, from, position, duration, playing, buffering, shuffle, repeat, stayOnTrack, loop, upNext, before } = usePlayer.getState();
+  return { ...(withQueue ? { items: itemsOf(queue) } : null), index, from, position, duration, playing, buffering, shuffle, repeat, stayOnTrack, loop, upNext, before };
 }
 
 function tellWatchers(everything = false) {
@@ -100,17 +103,18 @@ usePlayer.subscribe((s, prev) => {
   if (changed || Math.abs(s.position - expected) > 0.7) tellSoon();
 });
 
-/** The queue as this device knows it, and where in it the song is that's on. Null if that song isn't here. */
-function queueFrom(items: Item[], index: number): { queue: QueueItem[]; index: number } | null {
+/** The queue as this device knows it, and where in it the song is that's on. Null if that song isn't here. `place`: where one of theirs is in it. */
+function queueFrom(items: Item[], index: number): { queue: QueueItem[]; index: number; place: (i: number | null) => number | null } | null {
   const queue: QueueItem[] = [];
-  let at = -1;
-  items.forEach(({ id, version }, i) => {
+  const places = new Map<number, number>();
+  items.forEach(({ id, version, at, added }, i) => {
     const current = trackById(id)?.currentVersion;
     if (!current && !version) return;
-    if (i === index) at = queue.length;
-    queue.push(version && version.id !== current?.id ? { trackId: id, version, pinned: true } : { trackId: id, version: (current ?? version)! });
+    places.set(i, queue.length);
+    queue.push({ trackId: id, at, added, ...(version && version.id !== current?.id ? { version, pinned: true } : { version: (current ?? version)! }) });
   });
-  return at < 0 ? null : { queue, index: at };
+  const at = places.get(index);
+  return at == null ? null : { queue, index: at, place: (i) => (i == null ? null : (places.get(i) ?? null)) };
 }
 
 // ---------------------------------------------------------------- another device plays: show it here
@@ -136,14 +140,14 @@ function show(state: Shared) {
   shown = { state, at: Date.now() };
   if (ticker) clearInterval(ticker);
   ticker = state.playing ? setInterval(tick, 250) : null;
-  const { index, from, position, duration, playing, buffering, shuffle, repeat, stayOnTrack, loop, upNext } = state;
+  const { index, from, position, duration, playing, buffering, shuffle, repeat, stayOnTrack, loop, upNext, before } = state;
   const known = queueFrom(items, index);
   // A song this device hasn't heard of yet: it shows up as soon as the library is in step.
   if (!known && items.length) void useLibrary.getState().refresh();
   const same = usePlayer.getState().queue;
   const queue = known?.queue ?? [];
-  const unchanged = same.length === queue.length && same.every((q, i) => q.trackId === queue[i]!.trackId && q.version === queue[i]!.version);
-  usePlayer.setState({ queue: unchanged ? same : queue, index: known?.index ?? 0, from, position, duration, playing, buffering, shuffle, repeat, stayOnTrack, loop, upNext });
+  const unchanged = same.length === queue.length && same.every((q, i) => q.trackId === queue[i]!.trackId && q.version === queue[i]!.version && q.at === queue[i]!.at && !q.added === !queue[i]!.added);
+  usePlayer.setState({ queue: unchanged ? same : queue, index: known?.index ?? 0, from, position, duration, playing, buffering, shuffle, repeat, stayOnTrack, loop, upNext: known ? known.place(upNext) : upNext, before: known ? (before === undefined ? (!shuffle && known.index ? known.index - 1 : null) : known.place(before)) : null });
 }
 
 useLibrary.subscribe((s, prev) => {
@@ -228,9 +232,22 @@ function command(what: Sendable, args: unknown[]) {
     return ask('playTracks', [sent, first == null ? null : sent.indexOf(first), from ?? null]);
   } else if (what === 'playVersion' && isLocalId(args[0] as string)) {
     return onlyHere();
+  } else if (what === 'addToQueue') {
+    const sent = (args[0] as string[]).filter((id) => !isLocalId(id));
+    return sent.length ? ask(what, [sent]) : onlyHere();
+  } else if (what === 'moveQueued') {
+    const [from, to, id] = args as [number, number, string];
+    ask(what, [from, to, id]);
+    // Where it was dropped, right away.
+    return usePlayer.setState(move(p, p.repeat, from, to));
+  } else if (what === 'removeQueued') {
+    ask(what, args.slice(0, 2));
+    return usePlayer.setState(without(p, args[0] as number[]));
+  } else if (what === 'playQueued') {
+    return ask(what, args.slice(0, 2));
   }
   // (Buttons hand over their click with it, which means nothing over there.)
-  ask(what, what === 'playVersion' ? args.slice(0, 3) : what === 'seek' || what === 'setRepeat' ? args.slice(0, 1) : []);
+  ask(what, what === 'playVersion' ? args.slice(0, 3) : what === 'seek' || what === 'setRepeat' ? args.slice(0, 1) : what === 'previous' && args[0] === true ? [true] : []);
 }
 const onlyHere = () => ui.toast(`That song is only on ${thisDevice}. Upload it to play it somewhere else.`);
 

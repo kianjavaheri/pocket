@@ -12,7 +12,7 @@ import { haptic } from './primitives';
 import { SHEET_SPRING } from './sheetDismiss';
 import { FLIGHT } from './SongFlight';
 import { SongPages } from './SongPages';
-import { followFinger } from './verticalDrag';
+import { followFinger } from './fingerDrag';
 import type { SongView } from './ViewSwitch';
 
 const web = Platform.OS === 'web';

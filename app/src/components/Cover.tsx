@@ -23,8 +23,18 @@ export function Cover({ title, url, size = 66, radius }: { title: string; url?: 
         borderWidth: 1,
         borderColor: `${tint}1A`,
       }}>
-      <Text style={{ color: tint, fontFamily: fonts.semibold, fontSize: size * 0.4, letterSpacing: -0.5, lineHeight: size * 0.5 }}>{letter}</Text>
+      <Letter letter={letter} tint={tint} size={size} />
     </View>
+  );
+}
+
+/** On a cover of this size. One place for all of them: the cover that travels has to end up exactly like the still ones. */
+export function Letter({ letter, tint, size }: { letter: string; tint: string; size: number }) {
+  // Follows the phone's text size, as far as there's room on the tile.
+  return (
+    <Text maxFontSizeMultiplier={1.25} style={{ color: tint, fontFamily: fonts.semibold, fontSize: size * 0.4, letterSpacing: size * -0.004, lineHeight: size * 0.5 }}>
+      {letter}
+    </Text>
   );
 }
 

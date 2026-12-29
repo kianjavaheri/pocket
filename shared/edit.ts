@@ -366,21 +366,36 @@ export function formatFor(files: Wav[]): { format: Format; copy: boolean } {
 	return { format: { rate: Math.max(...files.map((f) => f.rate)), channels: n, bits: depth, float: wide, frame: (n * depth) / 8 }, copy: false };
 }
 
+/** The track's stretches in samples: where each goes at `rate`, and how much of its file (at that rate) it plays. */
+export function spotsOf(e: Edit, of: SourceOf, rate: number) {
+	return segmentsOf(e, of).map((s) => {
+		const start = Math.round(s.at * rate);
+		const from = Math.round((s.in / of(s.src).rate) * rate);
+		return { s, start, from, frames: Math.round((s.out / of(s.src).rate) * rate) - from };
+	});
+}
+
+/** The same for the iPhone's player (EditMixer.swift), fades in samples too. Never two at once: rounding can overlap them by one. */
+export function piecesOf(e: Edit, of: SourceOf, rate: number) {
+	let end = 0;
+	return spotsOf(e, of, rate).flatMap(({ s, start, from, frames }) => {
+		const skip = Math.max(0, end - start);
+		if (frames <= skip) return [];
+		end = start + frames;
+		return [{ src: s.src, from: from + skip, frames: frames - skip, at: start + skip, gain: s.gain, fadeIn: s.fadeIn * rate, fadeOut: s.fadeOut * rate }];
+	});
+}
+
 const BLOCK = 1 << 18;
 /**
  * The track as a WAV, in blocks. `samples` gives a whole file at another rate (only asked for when
  * the files differ).
  */
 export async function* render(e: Edit, of: SourceOf, file: (id: string) => WavFile, samples: (id: string, rate: number) => Promise<Float32Array[]>): AsyncGenerator<Uint8Array> {
-	const segs = segmentsOf(e, of);
-	const { format: w, copy } = formatFor([...new Set(segs.map((s) => s.src))].map((id) => file(id).wav));
+	const { format: w, copy } = formatFor([...new Set(segmentsOf(e, of).map((s) => s.src))].map((id) => file(id).wav));
 	const { get, set } = codec(w);
 	const size = w.bits / 8;
-	const spots = segs.map((s) => {
-		const start = Math.round(s.at * w.rate);
-		const from = Math.round((s.in / of(s.src).rate) * w.rate);
-		return { s, start, from, frames: Math.round((s.out / of(s.src).rate) * w.rate) - from };
-	});
+	const spots = spotsOf(e, of, w.rate);
 	const total = spots.reduce((t, x) => Math.max(t, x.start + x.frames), 0);
 	if (!total) throw new Error("There's nothing on the track.");
 	yield wavHeader(w, total);

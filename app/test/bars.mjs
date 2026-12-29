@@ -105,5 +105,34 @@ is('MP3 of another length after a WAV: unknown', B.carryBars(null, { bpm: 120, b
 is('200 is a 100 song', [200, 210, 199.5, 100, 186, null].map(B.measuredBpm), [100, 105, 199.5, 100, 186, null]);
 is('105.5 stays 211', B.measuredBpm(211), 211);
 
+// ---- the waveform's little bars, against the lines (src/lib/waveSlots.ts)
+{
+  await build({ entryPoints: [join(root, 'app/src/lib/waveSlots.ts')], bundle: true, format: 'esm', platform: 'node', outfile: out + '.slots.mjs', logLevel: 'error' });
+  const { waveSlots, SLOT } = await import(pathToFileURL(out + '.slots.mjs'));
+  // A kick on the first beat of every bar, as the summary of 200 has it.
+  const kicks = (bars, start = 0) => { const p = Array(200).fill(0); for (let b = 0; b < bars; b++) { const at = Math.floor((start + (b * (1 - start)) / bars) * 200 + 1e-9); p[at] = 1; if (at < 199) p[at + 1] = 0.5; } return p; };
+  let off = 0, wide = 0, over = 0, n = 0;
+  for (const width of [320, 353.33, 390, 640, 731.5, 1008]) for (const bars of [3, 4, 5, 7, 8, 12, 16]) for (const start of [0, 0.013, 0.2]) {
+    const step = (1 - start) / bars;
+    const { pitch, slots } = waveSlots(kicks(bars, start), width, { first: start, step });
+    n++;
+    if (pitch < 3.9 || pitch > 7) wide++;
+    if (slots[0].x < -0.51 || slots.at(-1).x + SLOT > width + 0.76 || slots[0].x > pitch || width - slots.at(-1).x > 2 * pitch + 0.1) over++;
+    for (let b = 0; b < bars; b++) {
+      const line = (start + b * step) * width;
+      // (Too close to call: the summary's next piece starts right there.)
+      if ((((start + b * step) * 200) % 1) > 0.984 && (((start + b * step) * 200) % 1) < 0.9999) continue;
+      const i = slots.findIndex((s) => Math.abs(s.x - line) < 0.01);
+      // One starts on the line, the kick is in it, and nothing of it shows before.
+      if (i < 0 || slots[i].v !== 1 || (i > 0 && width / 200 <= pitch && slots[i - 1].v === 1)) off++;
+    }
+  }
+  is(`a kick on the bar stands right behind its line (${n} waveforms)`, [off, wide, over], [0, 0, 0]);
+  const plain = waveSlots(kicks(4), 353.33);
+  near('without lines it goes from edge to edge', plain.slots.at(-1).x + SLOT, 353.33);
+  is('no summary yet: a flat line', waveSlots(null, 100).slots.every((s) => s.v === 0.08), true);
+  is('no width yet', waveSlots(kicks(4), 0).slots.length, 0);
+}
+
 console.log(`${pass} passed${fail ? `, ${fail} failed` : ''}`);
 process.exit(fail ? 1 : 0);

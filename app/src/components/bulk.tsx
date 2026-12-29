@@ -13,12 +13,14 @@ import { findTrack, useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
 import { type MenuDialog, type SheetAction, ui } from '@/stores/ui';
 import { colors, tints } from '@/theme';
-import { saveFiles, withStems } from './actions';
+import { EditTags, saveFiles, withStems } from './actions';
 import { openAddToCollection } from './collections';
 import { moveToCloud } from './localSongs';
 import { patchAll, tracksOf } from './patchAll';
 import { Text, Touchable } from './primitives';
 import { openProducers, producerMenu } from './producers';
+import { QueueAddIcon } from './QueueIcon';
+import { queueSongs } from './queue';
 import { SheetScroll } from './SheetScroll';
 import { openSongInfo, openBulkSongInfo } from './SongInfo';
 import { openCombinePicker, openManyToSong } from './stems';
@@ -79,7 +81,8 @@ function BulkTagPicker({ ids }: { ids: string[] }) {
   };
   const ic = { size: web ? 15 : 20, color: colors.text, strokeWidth: 2 };
   return (
-    <SheetScroll max={420}>
+    <>
+    <SheetScroll max={web ? 380 : 420} reserve={58}>
       <TagRow label="New tag" icon={<Plus {...ic} strokeWidth={1.6} />} onPress={create} />
       {tags.map((t) => {
         const n = tracks.filter((x) => x.tagIds.includes(t.id)).length;
@@ -94,6 +97,8 @@ function BulkTagPicker({ ids }: { ids: string[] }) {
         );
       })}
     </SheetScroll>
+    <EditTags />
+    </>
   );
 }
 
@@ -170,6 +175,7 @@ export function openBulkMenu(ids: string[], { extra = [], done }: { extra?: Shee
   const here = tracks.filter((t) => isLocalId(t.id));
   const actions: SheetAction[] = [
     { label: `Play ${songs(n)}`, icon: <Play {...ic} />, onPress: () => bulkPlay(ids) },
+    { label: 'Add to queue', icon: <QueueAddIcon {...ic} />, onPress: () => queueSongs(ids) },
     { label: 'Add to collection…', quick: 'Add to', icon: <ListPlus {...ic} />, onPress: () => openAddToCollection(ids), separatorBefore: true },
     { label: web ? 'Tags' : 'Tags…', quick: 'Tags', icon: <TagIcon {...ic} />, submenu: () => bulkTagMenu(ids), onPress: () => openBulkTags(ids) },
     { label: web ? 'Status' : 'Status…', quick: 'Status', icon: <CircleDot {...ic} />, submenu: () => bulkStatusMenu(ids), onPress: () => openBulkStatus(ids) },

@@ -17,6 +17,7 @@ import {
 
 import { create } from 'zustand';
 
+import { nativePlayer } from '../../modules/pocket-player';
 import { kv } from '@/lib/storage';
 import { colors, fonts } from '@/theme';
 
@@ -34,7 +35,8 @@ void kv.get<boolean>(HAPTICS_KEY).then((on) => {
 });
 
 export const haptic = () => {
-  if (Platform.OS === 'ios' && useHaptics.getState().on) void Haptics.selectionAsync();
+  if (Platform.OS !== 'ios' || !useHaptics.getState().on) return;
+  void (nativePlayer?.tick ? nativePlayer.tick() : Haptics.selectionAsync());
 };
 
 type Variant = 'title' | 'heading' | 'body' | 'label' | 'caption' | 'eyebrow';
@@ -83,6 +85,7 @@ export function IconButton({
   children,
   onPress,
   onLongPress,
+  instant,
   label,
   size = web ? 28 : 40,
   active,
@@ -91,6 +94,8 @@ export function IconButton({
   children: ReactNode;
   onPress: () => void;
   onLongPress?: () => void;
+  /** Goes when the finger lands, not when it's lifted. For what can safely happen twice. */
+  instant?: boolean;
   label: string;
   size?: number;
   active?: boolean;
@@ -98,6 +103,7 @@ export function IconButton({
 }) {
   return (
     <Pressable
+      onPressIn={instant ? onPress : undefined}
       onPress={onPress}
       onLongPress={onLongPress}
       accessibilityLabel={label}

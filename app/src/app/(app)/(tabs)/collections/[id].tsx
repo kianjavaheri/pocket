@@ -1,7 +1,7 @@
 import type { Collection, Track } from '@shared/types';
 import { useLocalSearchParams } from 'expo-router';
 import { ArrowUpDown, CircleCheck, ListMinus, MoreHorizontal, Play, Plus, Shuffle } from 'lucide-react-native';
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { FlatList, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -23,7 +23,7 @@ import { PageTitle } from '@/components/PageTitle';
 import { Button, IconButton, Text, Touchable } from '@/components/primitives';
 import { ReorderList } from '@/components/ReorderList';
 import { openTrack } from '@/components/stems';
-import { SELECT_BAR_H, SelectActions, SelectHeader, useSelection } from '@/components/SelectMode';
+import { SELECT_BAR_H, SelectActions, SelectHeader, SelectionContext, useSelection } from '@/components/SelectMode';
 import { TrackRow } from '@/components/TrackRow';
 import { trackById } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
@@ -42,6 +42,16 @@ export default function CollectionScreen() {
   const ids = useMemo(() => tracks.map((t) => t.id), [tracks]);
   const sel = useSelection(ids);
   const [reordering, setReordering] = useState(false);
+  const { start, toggle } = sel;
+  const onPress = useCallback(
+    (t: Track, index: number) => {
+      const p = usePlayer.getState();
+      if (p.queue[p.index]?.trackId === t.id) openTrack(t.id);
+      else void p.playTracks(ids, index, `/collections/${id}`);
+    },
+    [ids, id],
+  );
+  const onMenu = useCallback((t: Track) => c && openItemActions(c, t, ids, () => start(t.id), () => setReordering(true)), [c, ids, start]);
 
   if (!c) {
     return (
@@ -68,92 +78,89 @@ export default function CollectionScreen() {
     );
   }
 
-  const play = (index?: number) => void usePlayer.getState().playTracks(tracks.map((t) => t.id), index, `/collections/${c.id}`);
-  const onPress = (t: Track, index: number) => {
-    const p = usePlayer.getState();
-    if (p.queue[p.index]?.trackId === t.id) openTrack(t.id);
-    else play(index);
-  };
+  const play = () => void usePlayer.getState().playTracks(ids, undefined, `/collections/${c.id}`);
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
-      <FlatList
-        data={tracks}
-        keyExtractor={(t) => t.id}
-        renderItem={({ item, index }) => (
-          <TrackRow
-            track={item}
-            caption={item.parentId ? `Stem of ${trackById(item.parentId)?.title ?? 'a song'}` : undefined}
-            picked={sel.selecting ? sel.picked.includes(item.id) : undefined}
-            onPress={() => (sel.selecting ? sel.toggle(item.id) : onPress(item, index))}
-            onMenu={() => openItemActions(c, item, ids, () => sel.start(item.id), () => setReordering(true))}
-          />
-        )}
-        extraData={sel.picked}
-        ListHeaderComponent={
-          <>
-            {sel.selecting ? (
-              <View style={{ marginHorizontal: -16 }}>
-                <SelectHeader count={sel.picked.length} allPicked={sel.allPicked} onToggleAll={sel.toggleAll} onDone={sel.stop} />
+      <SelectionContext value={sel.context}>
+        <FlatList
+          data={tracks}
+          keyExtractor={(t) => t.id}
+          renderItem={({ item, index }) => (
+            <TrackRow
+              track={item}
+              index={index}
+              caption={item.parentId ? `Stem of ${trackById(item.parentId)?.title ?? 'a song'}` : undefined}
+              onPress={onPress}
+              onPick={toggle}
+              onMenu={onMenu}
+            />
+          )}
+          ListHeaderComponent={
+            <>
+              {sel.selecting ? (
+                <View style={{ marginHorizontal: -16 }}>
+                  <SelectHeader count={sel.picked.length} allPicked={sel.allPicked} onToggleAll={sel.toggleAll} onDone={sel.stop} />
+                </View>
+              ) : (
+                <PageTitle
+                  title=""
+                  back
+                  right={
+                    <View style={{ marginRight: -10, flexDirection: 'row' }}>
+                      {tracks.length > 1 ? (
+                        <IconButton label="Reorder songs" size={44} onPress={() => setReordering(true)}>
+                          <ArrowUpDown size={20} color={colors.text} strokeWidth={1.8} />
+                        </IconButton>
+                      ) : null}
+                      {tracks.length ? (
+                        <IconButton label="Select songs" size={44} instant onPress={() => start()}>
+                          <CircleCheck size={21} color={colors.text} strokeWidth={1.8} />
+                        </IconButton>
+                      ) : null}
+                      <IconButton label={`More options for ${c.name}`} size={44} onPress={() => openCollectionActions(c)}>
+                        <MoreHorizontal size={22} color={colors.text} strokeWidth={1.8} />
+                      </IconButton>
+                    </View>
+                  }
+                />
+              )}
+              <View style={styles.hero}>
+                <CollectionCover collection={c} size={168} />
+                <Text numberOfLines={2} style={styles.name}>
+                  {c.name}
+                </Text>
+                <Text variant="caption">{songCount(tracks.length)}</Text>
               </View>
-            ) : (
-              <PageTitle
-                title=""
-                back
-                right={
-                  <View style={{ marginRight: -10, flexDirection: 'row' }}>
-                    {tracks.length > 1 ? (
-                      <IconButton label="Reorder songs" size={44} onPress={() => setReordering(true)}>
-                        <ArrowUpDown size={20} color={colors.text} strokeWidth={1.8} />
-                      </IconButton>
-                    ) : null}
-                    {tracks.length ? (
-                      <IconButton label="Select songs" size={44} onPress={() => sel.start()}>
-                        <CircleCheck size={21} color={colors.text} strokeWidth={1.8} />
-                      </IconButton>
-                    ) : null}
-                    <IconButton label={`More options for ${c.name}`} size={44} onPress={() => openCollectionActions(c)}>
-                      <MoreHorizontal size={22} color={colors.text} strokeWidth={1.8} />
-                    </IconButton>
-                  </View>
-                }
-              />
-            )}
-            <View style={styles.hero}>
-              <CollectionCover collection={c} size={168} />
-              <Text numberOfLines={2} style={styles.name}>
-                {c.name}
-              </Text>
-              <Text variant="caption">{songCount(tracks.length)}</Text>
-            </View>
-            <View style={styles.buttons}>
-              <Touchable onPress={() => play()} disabled={!tracks.length} haptics style={[styles.btn, { backgroundColor: colors.accent, opacity: tracks.length ? 1 : 0.4 }]}>
-                <Play size={17} color={colors.accentText} fill={colors.accentText} strokeWidth={0} />
-                <Text style={[styles.btnText, { color: colors.accentText }]}>Play</Text>
-              </Touchable>
-              {/* A switch: lit while on, and Play/Next then pick songs at random. */}
-              <Touchable
-                onPress={() => usePlayer.getState().toggleShuffle()}
-                haptics
-                accessibilityLabel={shuffle ? 'Shuffle on' : 'Shuffle off'}
-                style={[styles.btn, { backgroundColor: colors.surface }]}>
-                <Shuffle size={17} color={shuffle ? colors.on : colors.text} strokeWidth={shuffle ? 2.2 : 1.9} />
-                <Text style={[styles.btnText, shuffle && { color: colors.on }]}>Shuffle</Text>
-              </Touchable>
-            </View>
-          </>
-        }
-        ListFooterComponent={
-          <Touchable onPress={() => openAddSongs(c)} style={styles.add} accessibilityLabel="Add songs">
-            <View style={styles.addIcon}>
-              <Plus size={20} color={colors.textDim} strokeWidth={1.8} />
-            </View>
-            <Text style={{ fontFamily: fonts.medium, fontSize: 15, color: colors.textDim }}>Add songs</Text>
-          </Touchable>
-        }
-        contentInsetAdjustmentBehavior="never"
-        contentContainerStyle={{ paddingTop: insets.top + 6, paddingHorizontal: 16, paddingBottom: bottom + (sel.selecting ? SELECT_BAR_H + 10 : 0) }}
-      />
+              <View style={styles.buttons}>
+                <Touchable onPress={() => play()} disabled={!tracks.length} haptics style={[styles.btn, { backgroundColor: colors.accent, opacity: tracks.length ? 1 : 0.4 }]}>
+                  <Play size={17} color={colors.accentText} fill={colors.accentText} strokeWidth={0} />
+                  <Text style={[styles.btnText, { color: colors.accentText }]}>Play</Text>
+                </Touchable>
+                {/* A switch: lit while on, and Play/Next then pick songs at random. */}
+                <Touchable
+                  onPress={() => usePlayer.getState().toggleShuffle()}
+                  haptics
+                  accessibilityLabel={shuffle ? 'Shuffle on' : 'Shuffle off'}
+                  style={[styles.btn, { backgroundColor: colors.surface }]}>
+                  <Shuffle size={17} color={shuffle ? colors.on : colors.text} strokeWidth={shuffle ? 2.2 : 1.9} />
+                  <Text style={[styles.btnText, shuffle && { color: colors.on }]}>Shuffle</Text>
+                </Touchable>
+              </View>
+            </>
+          }
+          ListFooterComponent={
+            <Touchable onPress={() => openAddSongs(c)} style={styles.add} accessibilityLabel="Add songs">
+              <View style={styles.addIcon}>
+                <Plus size={20} color={colors.textDim} strokeWidth={1.8} />
+              </View>
+              <Text style={{ fontFamily: fonts.medium, fontSize: 15, color: colors.textDim }}>Add songs</Text>
+            </Touchable>
+          }
+          contentInsetAdjustmentBehavior="never"
+          contentContainerStyle={{ paddingTop: insets.top + 6, paddingHorizontal: 16, paddingBottom: bottom + (sel.selecting ? SELECT_BAR_H + 10 : 0) }}
+        />
+      </SelectionContext>
       {sel.selecting ? (
         <SelectActions
           ids={sel.picked}

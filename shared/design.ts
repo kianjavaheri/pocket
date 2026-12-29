@@ -44,6 +44,12 @@ export function coverBg(tint: string, page: string = colors.bg): string {
 	return `rgb(${r}, ${g}, ${b})`;
 }
 
+/** Letters on a color: dark on a light one, light on a dark one. */
+export function inkOn(color: string): string {
+	const [r = 0, g = 0, b = 0] = [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16) || 0);
+	return (r * 299 + g * 587 + b * 114) / 1000 > 125 ? colors.accentText : "#FFFFFF";
+}
+
 export function formatDuration(ms: number | null | undefined): string {
 	if (ms == null) return "";
 	const s = Math.round(ms / 1000);

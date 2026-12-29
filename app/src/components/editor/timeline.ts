@@ -2,12 +2,17 @@
 // clips with a title bar, slice / slip / mute tools, right-click deletes, Shift-drag copies, Ctrl-wheel zooms.
 import { barStart, gridOf } from '@shared/bars';
 import * as E from '@shared/edit';
+import { ArrowLeftToLine, ArrowRightToLine, Copy, RotateCcw, Scissors, SlidersHorizontal, Trash2, Volume2, VolumeX, ZoomIn } from 'lucide-react-native';
+import { createElement } from 'react';
 
 import { ui } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
 import { channelsOf, type Source, sourceOf } from './sources';
+import { clock } from './look';
 import { before, change, cutFrame, during, duplicate, endDrag, remove, setClips, sliceAt, toggleMute, type Tool, total, useEditor } from './store';
 import { position, seek, setHead } from './transport';
+
+const menuIcon = (icon: typeof Copy, color: string = colors.text) => createElement(icon, { size: 20, color, strokeWidth: 1.6 });
 
 const RULER = 24;
 const TITLE = 20;
@@ -38,13 +43,6 @@ type Drag =
 type Shown = { at: number; alpha: number; seen: boolean };
 
 const clamp = (x: number, a: number, b: number) => Math.max(a, Math.min(b, x));
-
-export function clock(t: number, places = 0): string {
-  const f = 10 ** places;
-  const n = Math.round(Math.max(0, t) * f);
-  const s = Math.floor(n / f);
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}${places ? `.${String(n % f).padStart(places, '0')}` : ''}`;
-}
 
 const rgba = (hex: string, a: number) => `rgba(${parseInt(hex.slice(1, 3), 16)},${parseInt(hex.slice(3, 5), 16)},${parseInt(hex.slice(5, 7), 16)},${a})`;
 
@@ -619,17 +617,17 @@ export class Timeline {
       actions: [
         ...(inside && !many
           ? [
-              { label: 'Slice at the playhead', onPress: () => sliceAt(head, c.id) },
-              { label: 'Start at the playhead', onPress: () => change(E.trimClip(edit, c.id, 'in', cutFrame(c, head, 0.005), sourceOf)) },
-              { label: 'End at the playhead', onPress: () => change(E.trimClip(edit, c.id, 'out', cutFrame(c, head, 0.005), sourceOf)) },
+              { label: 'Slice at the playhead', icon: menuIcon(Scissors), onPress: () => sliceAt(head, c.id) },
+              { label: 'Start at the playhead', icon: menuIcon(ArrowRightToLine), onPress: () => change(E.trimClip(edit, c.id, 'in', cutFrame(c, head, 0.005), sourceOf)) },
+              { label: 'End at the playhead', icon: menuIcon(ArrowLeftToLine), onPress: () => change(E.trimClip(edit, c.id, 'out', cutFrame(c, head, 0.005), sourceOf)) },
             ]
           : []),
-        { label: many ? 'Duplicate them' : 'Duplicate', separatorBefore: inside && !many, onPress: () => duplicate(ids) },
-        { label: c.muted ? 'Unmute' : 'Mute', onPress: () => toggleMute(ids) },
-        ...(many || (c.in === 0 && c.out === s.frames) ? [] : [{ label: 'Back to the whole file', onPress: () => change(E.trimClip(E.trimClip(edit, c.id, 'in', 0, sourceOf), c.id, 'out', s.frames, sourceOf)) }]),
-        ...(c.fadeIn || c.fadeOut || c.gain !== 1 ? [{ label: 'Reset volume and fades', onPress: () => setClips(ids, { gain: 1, fadeIn: 0, fadeOut: 0 }) }] : []),
-        { label: 'Zoom to it', onPress: () => this.zoomToSelection() },
-        { label: 'Delete', destructive: true, separatorBefore: true, onPress: () => remove(ids) },
+        { label: many ? 'Duplicate them' : 'Duplicate', icon: menuIcon(Copy), separatorBefore: inside && !many, onPress: () => duplicate(ids) },
+        { label: c.muted ? 'Unmute' : 'Mute', icon: menuIcon(c.muted ? Volume2 : VolumeX), onPress: () => toggleMute(ids) },
+        ...(many || (c.in === 0 && c.out === s.frames) ? [] : [{ label: 'Back to the whole file', icon: menuIcon(RotateCcw), onPress: () => change(E.trimClip(E.trimClip(edit, c.id, 'in', 0, sourceOf), c.id, 'out', s.frames, sourceOf)) }]),
+        ...(c.fadeIn || c.fadeOut || c.gain !== 1 ? [{ label: 'Reset volume and fades', icon: menuIcon(SlidersHorizontal), onPress: () => setClips(ids, { gain: 1, fadeIn: 0, fadeOut: 0 }) }] : []),
+        { label: 'Zoom to it', icon: menuIcon(ZoomIn), onPress: () => this.zoomToSelection() },
+        { label: 'Delete', icon: menuIcon(Trash2, colors.danger), destructive: true, separatorBefore: true, onPress: () => remove(ids) },
       ],
     });
   }

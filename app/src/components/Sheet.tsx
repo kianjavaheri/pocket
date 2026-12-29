@@ -1,5 +1,5 @@
 import { Check, ChevronRight } from "lucide-react-native";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
   Keyboard,
   Modal,
@@ -28,10 +28,13 @@ import { scheduleOnRN } from "react-native-worklets";
 import { type Dialog, type PromptToggle, type SheetAction, setPresented, ui, useDialogHost, useUi } from "@/stores/ui";
 import { colors, fonts, MAX_WIDTH } from "@/theme";
 import { Button, Field, Text, Touchable } from "./primitives";
+import { SheetSwipe, useSheetDismiss } from "./sheetDismiss";
 import { SheetScroll } from "./SheetScroll";
 
 const OPEN = { duration: 320, easing: Easing.out(Easing.cubic) };
 const CLOSE = { duration: 220, easing: Easing.in(Easing.cubic) };
+/** Swiped away: it goes on as fast as the finger went. */
+const THROWN = { duration: 200, easing: Easing.out(Easing.quad) };
 /**
  * How the iPhone's keyboard moves, measured from a screen recording: a spring that starts fast and settles
  * without swinging. The sheet has to move the same way, or the keyboard slides over it on the way up and
@@ -147,13 +150,34 @@ function BottomSheet({
   const room = Math.max(0, spaceH - sheetH - Math.max(8, insets.top + 8 - (screenH - spaceH)));
   const padBottom = Math.max(insets.bottom, 16) + 8;
 
+  // Some are swiped away from anywhere on them.
+  const whole = dialog.kind === "custom" && !!dialog.swipe;
+  const thrown = useRef(false);
+  const far = useSharedValue(screenH);
+  useEffect(() => {
+    far.set(travel);
+  }, [far, travel]);
+  const swipe = useSheetDismiss(
+    whole && !closing
+      ? {
+          sheetY: offset,
+          screenH: far,
+          plain: true,
+          onClosed: () => {
+            thrown.current = true;
+            close();
+          },
+        }
+      : undefined,
+  );
+
   // Slide out (together with the keyboard, if it's up), then unmount.
   useEffect(() => {
     if (!closing) return;
     const typing = keyboard.get() > 0;
     if (typing) Keyboard.dismiss();
     offset.set(
-      withTiming(travel, typing ? KEYBOARD : CLOSE, (done) => {
+      withTiming(travel, typing ? KEYBOARD : thrown.current ? THROWN : CLOSE, (done) => {
         if (done) scheduleOnRN(onClosed);
       }),
     );
@@ -270,7 +294,16 @@ function BottomSheet({
           ]}
         >
           <View pointerEvents="none" style={styles.below} />
-          {scrolls ? (
+          {whole ? (
+            <SheetSwipe value={swipe}>
+              <GestureDetector gesture={swipe.pan}>
+                <View>
+                  {header}
+                  <SheetContent dialog={dialog} close={close} />
+                </View>
+              </GestureDetector>
+            </SheetSwipe>
+          ) : scrolls ? (
             <>
               <GestureDetector gesture={pan}>{header}</GestureDetector>
               {long ? (
@@ -392,6 +425,7 @@ function ActionRows({ actions }: { actions: SheetAction[] }) {
         >
           {a.label}
         </Text>
+        {a.detail ? <Text style={styles.detail}>{a.detail}</Text> : null}
         {a.selected ? (
           <Check size={20} color={colors.text} strokeWidth={2} />
         ) : a.opens ? (
@@ -460,7 +494,10 @@ function PromptSwitch({ toggle }: { toggle: PromptToggle }) {
   const [on, setOn] = useState(toggle.on);
   return (
     <View style={styles.promptSwitch}>
-      <Text variant="label">{toggle.label}</Text>
+      {toggle.icon}
+      <Text variant="label" style={{ flex: 1 }}>
+        {toggle.label}
+      </Text>
       <Switch
         value={on}
         onValueChange={(next) => {
@@ -515,7 +552,7 @@ function ToastView({ inSheet }: { inSheet?: boolean }) {
 }
 
 const styles = StyleSheet.create({
-  promptSwitch: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 2 },
+  promptSwitch: { flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 2 },
   backdrop: { ...StyleSheet.absoluteFill, backgroundColor: "rgba(0,0,0,0.6)" },
   wrap: {
     ...StyleSheet.absoluteFill,
@@ -560,6 +597,7 @@ const styles = StyleSheet.create({
     gap: 14,
     paddingVertical: 12,
   },
+  detail: { fontSize: 15, color: colors.textDim, marginRight: -6 },
   sep: {
     height: StyleSheet.hairlineWidth,
     backgroundColor: colors.border,

@@ -15,8 +15,28 @@ public class PocketPlayerModule: Module {
       self?.restSoon()
       self?.sendEvent("onEnded")
     }
+    p.onWake = { [weak self] in self?.watch?.woke() }
     return p
   }
+  private var watch: SoundWatch?
+  /// One for all the little ticks: making a new one each time means starting it up each time.
+  private lazy var ticker = UISelectionFeedbackGenerator()
+  private lazy var editor = makeEditor()
+  private func makeEditor() -> EditPlayer {
+    let e = EditPlayer()
+    e.onEnded = { [weak self] in
+      self?.restEditorSoon()
+      self?.sendEvent("onEditStop", ["position": self?.editor.position ?? 0, "ended": true])
+    }
+    editorObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: e.engine, queue: .main) { [weak e] _ in
+      e?.recover()
+    }
+    return e
+  }
+  private var editorObserver: NSObjectProtocol? {
+    didSet { if let oldValue { NotificationCenter.default.removeObserver(oldValue) } }
+  }
+  private var editorRest: DispatchWorkItem?
   private var configObserver: NSObjectProtocol?
   /// What's loaded, to open it again if iOS resets its audio system.
   private var loadedURL: URL?
@@ -32,15 +52,20 @@ public class PocketPlayerModule: Module {
 
   public func definition() -> ModuleDefinition {
     Name("PocketPlayer")
-    Events("onEnded", "onRemote", "onState", "onRoute")
+    Events("onEnded", "onRemote", "onState", "onRoute", "onEditStop")
 
     OnCreate {
       DispatchQueue.main.async { self.observe() }
+      // The system's list of speakers is a lot to load. Better now than under a song, when the devices menu opens.
+      DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+        if !self.player.isPlaying { _ = AVRoutePickerView(frame: .zero) }
+      }
     }
 
     OnDestroy {
       self.observers.forEach { NotificationCenter.default.removeObserver($0) }
       if let o = self.configObserver { NotificationCenter.default.removeObserver(o) }
+      if let o = self.editorObserver { NotificationCenter.default.removeObserver(o) }
     }
 
     /// Opens a local file (file:// URI), paused at `at`. Returns its duration in seconds.
@@ -56,8 +81,14 @@ public class PocketPlayerModule: Module {
 
     AsyncFunction("play") {
       try self.activateSession()
+      if self.watch == nil { self.watch = SoundWatch(self.player.engine) }
       try self.player.play()
       self.publishElapsed()
+    }.runOnQueue(.main)
+
+    AsyncFunction("tick") {
+      self.ticker.selectionChanged()
+      self.ticker.prepare()
     }.runOnQueue(.main)
 
     AsyncFunction("pause") {
@@ -96,8 +127,48 @@ public class PocketPlayerModule: Module {
       // The loop wrapped: tell the lock screen, which otherwise counts on past the loop end.
       if self.player.isPlaying && position + 0.05 < self.lastPosition { self.publishElapsed() }
       self.lastPosition = position
+      self.reportLost()
       return ["position": position, "duration": self.player.duration, "playing": self.player.isPlaying]
     }.runOnQueue(.main)
+
+    // The editor's track (EditMixer.swift). It comes along every time: it's only a list of what plays when.
+
+    /// With `loop` (start and end, in seconds) it goes round there. Resolves once it can be heard, with where
+    /// it is then: waking the speakers takes a moment, and the line on screen has to wait for that.
+    AsyncFunction("editPlay") { (pieces: [EditPieceRecord], rate: Double, at: Double, loop: [Double]?, promise: Promise) in
+      do {
+        self.editorRest?.cancel()
+        // Always two sides: AVAudioEngine plays a single channel quieter than it is.
+        let mixer = try EditMixer(pieces.map { try $0.piece() }, rate: rate, channels: 2)
+        try self.activateSession()
+        var around: ClosedRange<Double>?
+        if let loop, loop.count == 2, loop[0] < loop[1] { around = loop[0]...loop[1] }
+        try self.editor.play(mixer, from: at, loop: around)
+        self.whenHeard(promise, until: Date().addingTimeInterval(1.5))
+      } catch {
+        promise.reject(error)
+      }
+    }.runOnQueue(.main)
+
+    /// Resolves with where it stopped, in seconds.
+    AsyncFunction("editPause") { () -> Double in
+      self.editor.pause()
+      self.restEditorSoon()
+      return self.editor.position
+    }.runOnQueue(.main)
+
+    AsyncFunction("editStatus") { () -> [String: Any] in
+      ["position": self.editor.position, "playing": self.editor.isPlaying]
+    }.runOnQueue(.main)
+
+    /// Writes it as a WAV at `dest` (a file:// URI).
+    AsyncFunction("editWrite") { (pieces: [EditPieceRecord], rate: Double, channels: Int, bits: Int, float: Bool, dest: String) async throws in
+      guard let to = URL(string: dest), to.isFileURL else { throw EditFailure("Not a local file: \(dest)") }
+      let parts = try pieces.map { try $0.piece() }
+      try await Task.detached(priority: .userInitiated) {
+        try EditMixer(parts, rate: rate, channels: channels).write(to: to, bits: bits, float: float)
+      }.value
+    }
 
     /// Where the sound comes out: a name for headphones, a speaker or a car, empty for the phone itself.
     AsyncFunction("route") { () -> [String: String] in Self.route() }.runOnQueue(.main)
@@ -123,6 +194,13 @@ public class PocketPlayerModule: Module {
     }.runOnQueue(.main)
   }
 
+  private func reportLost() {
+    let session = AVAudioSession.sharedInstance()
+    guard let news = watch?.news(rate: session.sampleRate) else { return }
+    let out = session.currentRoute.outputs.first?.portType.rawValue ?? "none"
+    NSLog("[Pocket sound] %@, buffer: %.0f of %.0f ms, out: %@", news, session.ioBufferDuration * 1000, session.preferredIOBufferDuration * 1000, out)
+  }
+
   private static func route() -> [String: String] {
     guard let out = AVAudioSession.sharedInstance().currentRoute.outputs.first,
           out.portType != .builtInSpeaker, out.portType != .builtInReceiver else { return ["name": ""] }
@@ -143,7 +221,34 @@ public class PocketPlayerModule: Module {
     DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: work)
   }
 
+  private func restEditorSoon() {
+    editorRest?.cancel()
+    let work = DispatchWorkItem { [weak self] in self?.editor.rest() }
+    editorRest = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: work)
+  }
+
+  private func whenHeard(_ promise: Promise, until: Date) {
+    // Stopped again meanwhile, over already, or no sign of life: then too, nobody's left waiting.
+    if editor.isSounding || !editor.isPlaying || Date() > until { return promise.resolve(editor.position) }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.008) { [weak self] in
+      guard let self else { return promise.resolve(0) }
+      self.whenHeard(promise, until: until)
+    }
+  }
+
+  /// A call, or headphones pulled out.
+  private func pauseEditor() {
+    guard editor.isPlaying else { return }
+    editor.pause()
+    restEditorSoon()
+    sendEvent("onEditStop", ["position": editor.position, "ended": false])
+  }
+
   // MARK: - Session
+
+  /// Seconds of sound handed over at a time.
+  private static let piece = 0.085
 
   private func activateSession() throws {
     let session = AVAudioSession.sharedInstance()
@@ -152,7 +257,7 @@ public class PocketPlayerModule: Module {
       // Hand the hardware more sound at a time. By default it gets about 0.02 s, so when the phone is
       // busy (taking a screenshot, a heavy screen) the next piece came late and playback crackled.
       // iOS may pick a nearby size; not getting it is no reason not to play.
-      try? session.setPreferredIOBufferDuration(0.085)
+      try? session.setPreferredIOBufferDuration(Self.piece)
       sessionReady = true
     }
     try session.setActive(true)
@@ -164,6 +269,7 @@ public class PocketPlayerModule: Module {
       guard let self, let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
             let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
       if type == .began {
+        self.pauseEditor()
         self.resumeAfterInterruption = self.player.isPlaying
         self.player.pause()
         self.restSoon()
@@ -180,9 +286,14 @@ public class PocketPlayerModule: Module {
     observers.append(nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
       guard let self else { return }
       self.sendEvent("onRoute", Self.route())
+      // Another way out can come with its own, smaller size.
+      let session = AVAudioSession.sharedInstance()
+      if self.sessionReady && session.ioBufferDuration < Self.piece / 2 { try? session.setPreferredIOBufferDuration(Self.piece) }
       // Headphones unplugged / Bluetooth gone: pause rather than blast the speaker.
       guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
-            AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable, self.player.isPlaying else { return }
+            AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable else { return }
+      self.pauseEditor()
+      guard self.player.isPlaying else { return }
       self.player.pause()
       self.restSoon()
       self.stateChanged()
@@ -193,6 +304,9 @@ public class PocketPlayerModule: Module {
       guard let self else { return }
       let volume = self.player.volume
       self.sessionReady = false
+      self.pauseEditor()
+      self.editor = self.makeEditor()
+      self.watch = nil
       self.player = self.makePlayer()
       self.player.volume = volume
       self.watchConfig()
@@ -269,6 +383,22 @@ public class PocketPlayerModule: Module {
       guard let e = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
       return send("seek", ["position": e.positionTime])
     }
+  }
+}
+
+/// A piece as the app sends it. Fades in samples too.
+struct EditPieceRecord: Record {
+  @Field var uri: String = ""
+  @Field var from: Double = 0
+  @Field var frames: Double = 0
+  @Field var at: Double = 0
+  @Field var gain: Double = 1
+  @Field var fadeIn: Double = 0
+  @Field var fadeOut: Double = 0
+
+  func piece() throws -> EditPiece {
+    guard let url = URL(string: uri), url.isFileURL else { throw EditFailure("Not a local file: \(uri)") }
+    return EditPiece(url: url, from: Int64(from), frames: Int64(frames), at: Int64(at), gain: Float(gain), fadeIn: fadeIn, fadeOut: fadeOut)
   }
 }
 

@@ -14,19 +14,13 @@ import { patchFrom } from '@/lib/measure';
 import { kv } from '@/lib/storage';
 import { setInUse, useDownloads } from './downloads';
 import { findTrack, trackById, useLibrary } from './library';
+import { add, again, begin, coming, complete, jump, type Line, move, type QueueItem, type RepeatMode, reshuffled, shuffled, stepBack, unshuffled, without } from './queue';
 import { ui } from './ui';
 
-export interface QueueItem {
-  trackId: string;
-  /** Specific version to play (e.g. comparing an older mix); defaults to the current version. */
-  version: TrackVersion;
-  /** Picked by hand (an older mix): stays on it. Otherwise the song's newest version plays when its turn comes. */
-  pinned?: boolean;
-}
-
-export type RepeatMode = 'off' | 'one' | 'all';
+export type { QueueItem, RepeatMode } from './queue';
 
 interface PlayerState {
+  /** In playing order, also when shuffled (queue.ts). */
   queue: QueueItem[];
   index: number;
   /** The page the queue was started from (its path: a tag, a collection…), or null for a single song. */
@@ -40,7 +34,7 @@ interface PlayerState {
   muted: boolean;
   /** A/B loop on one track (seconds). Switching versions of that track keeps it on the same bars. */
   loop: Loop | null;
-  /** Next picks a random song from the queue that hasn't played yet (a toggle, like Spotify's). */
+  /** The list plays in a random order (a toggle, like Spotify's). */
   shuffle: boolean;
   /** Desktop: when true, an open track page switches its tab to follow the currently playing song. */
   followPlayback: boolean;
@@ -50,12 +44,24 @@ interface PlayerState {
   repeat: RepeatMode;
   /** Index Next will play, or null at the end of the queue. */
   upNext: number | null;
+  /** Index of the song Previous goes back to, or null at the beginning. */
+  before: number | null;
   /** Another device is playing: all of this is what it says, and the buttons work over there (connect.ts). */
   elsewhere: boolean;
 
   /** No `startIndex`: from the top, or a random song when shuffle is on. */
   playTracks(trackIds: string[], startIndex?: number, from?: string | null): Promise<void>;
   toggleShuffle(): void;
+  /** Another random order for what's still to come. */
+  reshuffle(): void;
+  /** Behind the song that's on, ahead of the rest of the list. */
+  addToQueue(trackIds: string[]): void;
+  /** On to a song further down. `i`: its place in `queue`. (These name the songs too: the queue may just have moved on.) */
+  playQueued(i: number, trackId: string): void;
+  /** Drag one to another spot. Places among what's `coming` (queue.ts). */
+  moveQueued(from: number, to: number, trackId: string): void;
+  /** Places in `queue`. */
+  removeQueued(gone: number[], trackIds: string[]): void;
   toggleFollowPlayback(): void;
   toggleStayOnTrack(): void;
   setRepeat(mode: RepeatMode): void;
@@ -63,7 +69,8 @@ interface PlayerState {
   playVersion(trackId: string, version: TrackVersion, atSeconds?: number): Promise<void>;
   toggle(): void;
   next(): void;
-  previous(): void;
+  /** `song`: always the song before. Otherwise it starts this one over first, unless it only just began. */
+  previous(song?: boolean): void;
   seek(seconds: number): void;
   stop(): void;
   setVolume(v: number): void;
@@ -89,7 +96,7 @@ export interface Loop {
 export type Taken = Pick<PlayerState, 'queue' | 'index' | 'from' | 'position' | 'shuffle' | 'repeat' | 'stayOnTrack' | 'loop'>;
 
 /** What another device can be asked to do. (`cycleRepeat` ends up in `setRepeat`.) */
-export const SENDABLE = ['playTracks', 'playVersion', 'toggle', 'next', 'previous', 'seek', 'setLoop', 'setRepeat', 'toggleShuffle', 'toggleStayOnTrack'] as const;
+export const SENDABLE = ['playTracks', 'playVersion', 'toggle', 'next', 'previous', 'seek', 'setLoop', 'setRepeat', 'toggleShuffle', 'toggleStayOnTrack', 'reshuffle', 'addToQueue', 'playQueued', 'moveQueued', 'removeQueued'] as const;
 export type Sendable = (typeof SENDABLE)[number];
 let send: ((what: Sendable, args: unknown[]) => void) | null = null;
 
@@ -111,11 +118,6 @@ let ended = false;
 let poll: ReturnType<typeof setInterval> | null = null;
 let loopTimer: ReturnType<typeof setTimeout> | null = null;
 const patched = new Set<string>();
-/** Shuffle bookkeeping for the current queue: what has played, in order (Previous walks back through it). */
-let played: number[] = [];
-
-const randomOf = (xs: number[]) => xs[Math.floor(Math.random() * xs.length)];
-
 /** Links to the audio say when they stop working. */
 const linkExpired = (url: string) => {
   const exp = /[?&]exp=(\d+)/.exec(url)?.[1];
@@ -157,29 +159,23 @@ export function playElsewhere(to: typeof send) {
 
 export const usePlayer = create<PlayerState>((set, get) => {
   const current = () => get().queue[get().index];
-  /** What Next plays from here: the following song, or a random unplayed one when shuffling (wrapping when repeat === 'all'). */
-  const pickNext = (allowWrap = true): number | null => {
-    const { queue, index, shuffle, repeat } = get();
-    if (!queue.length) return null;
-    if (!shuffle) {
-      if (index < queue.length - 1) return index + 1;
-      return allowWrap && repeat === 'all' ? 0 : null;
-    }
-    const seen = new Set(played);
-    const left = queue.map((_, i) => i).filter((i) => i !== index && !seen.has(i));
-    if (left.length) return randomOf(left)!;
-    if (allowWrap && repeat === 'all') {
-      const pool = queue.length > 1 ? queue.map((_, i) => i).filter((i) => i !== index) : [0];
-      return randomOf(pool)!;
-    }
-    return null;
+  /** What Next plays from here. Repeating the list, a song on its own follows itself. */
+  const pickNext = (): number | null => {
+    const { queue, index, repeat } = get();
+    return coming({ queue, index }, repeat)[0] ?? (repeat === 'all' && queue.length ? index : null);
   };
+  const lineUp = () => set({ upNext: pickNext(), before: get().index > 0 ? get().index - 1 : null });
   const armNext = () => {
-    const upNext = pickNext();
-    set({ upNext });
-    const { queue, index } = get();
+    lineUp();
+    const { queue, index, upNext } = get();
     if (loaded) engine.setNowPlaying(metadataFor(queue[index]), upNext != null, queue.length > 1);
     if (upNext != null && upNext !== index) prefetchVersion(queue[upNext]?.version);
+  };
+  /** The same song goes on, with something else around it. */
+  const rearrange = ({ queue, index }: Line) => {
+    set({ queue, index });
+    if (loaded) armNext();
+    else lineUp();
   };
   const replayCurrent = () => {
     ended = false;
@@ -211,10 +207,8 @@ export const usePlayer = create<PlayerState>((set, get) => {
     poll = null;
   };
 
-  const load = async (queue: QueueItem[], index: number, atSeconds = 0, fresh = false) => {
+  const load = async (queue: QueueItem[], index: number, atSeconds = 0) => {
     if (!queue[index]) return;
-    if (fresh) played = [];
-    if (played[played.length - 1] !== index) played.push(index);
     engine.unlock();
     const my = ++token;
     loaded = false;
@@ -225,7 +219,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     if (get().loop && !queue.some((q) => q.trackId === get().loop?.trackId)) set({ loop: null });
     set({ queue, index, position: atSeconds, duration: (queue[index].version.durationMs ?? 0) / 1000, playing: false, buffering: true });
     // Next works from here right away, even if this one is slow to load or fails.
-    set({ upNext: pickNext() });
+    lineUp();
     const seeksBefore = seeks;
 
     try {
@@ -234,19 +228,20 @@ export const usePlayer = create<PlayerState>((set, get) => {
       if (/^https?:/.test(version.url) && !engine.localFile(version.id)) await useLibrary.getState().ensureFresh();
       if (my !== token) return;
       // Re-resolve versions after a possible refresh (signed URLs rotate).
-      const fresh = queue.map((q) => {
+      // (What's around this one may have changed meanwhile; it's still the one that's on.)
+      const fresh = get().queue.map((q) => {
         const t = trackById(q.trackId);
         if (!t?.currentVersion || (q.pinned && t.currentVersion.id !== q.version.id)) return q;
         return { ...q, version: t.currentVersion };
       });
-      let item = fresh[index]!;
+      set({ queue: fresh });
+      let item = fresh[get().index]!;
       // A mix picked by hand isn't in the library, so its link isn't renewed with it.
       if (item.pinned && linkExpired(item.version.url) && !engine.localFile(item.version.id)) {
         const renewed = (await api.versions(item.trackId).catch(() => [])).find((v) => v.id === item.version.id);
         if (my !== token) return;
-        if (renewed) fresh[index] = item = { ...item, version: renewed };
+        if (renewed) set({ queue: get().queue.map((q, i) => (i === get().index ? (item = { ...item, version: renewed }) : q)) });
       }
-      set({ queue: fresh });
       setInUse(item.version.id);
       const loopAsked = loopFor(item);
       const duration = await engine.load(sourceOf(item.version), atSeconds, loopAsked);
@@ -267,13 +262,14 @@ export const usePlayer = create<PlayerState>((set, get) => {
     } catch (e) {
       if (my !== token) return;
       // Offline with the newest mix not downloaded yet: play the one before it, if it's on this device.
-      const item = get().queue[index]!;
+      const item = current()!;
       const older = useDownloads.getState().olderCopy(item.trackId);
       if (older && !item.pinned && older.id !== item.version.id) {
         ui.toast(`v${item.version.versionNumber} isn't on this device yet. Playing v${older.versionNumber}.`);
+        const now = get().index;
         return void load(
-          get().queue.map((q, i) => (i === index ? { ...q, version: older, pinned: true } : q)),
-          index,
+          get().queue.map((q, i) => (i === now ? { ...q, version: older, pinned: true } : q)),
+          now,
           atSeconds,
         );
       }
@@ -282,37 +278,23 @@ export const usePlayer = create<PlayerState>((set, get) => {
     }
   };
 
-  const goTo = (i: number) => {
-    const { queue } = get();
-    if (queue[i]) void load(queue, i);
+  const goTo = ({ queue, index }: Line) => void load(queue, index);
+  const skipTo = (i: number) => {
+    const { queue, index } = get();
+    if (i === index) void load(queue, i);
+    else if (queue[i]) goTo(jump({ queue, index }, i));
   };
+  const goBack = () => goTo(stepBack(get()));
 
   engine.onEnded(() => {
-    const { queue, index, shuffle, stayOnTrack, repeat } = get();
+    const { queue, index, stayOnTrack, repeat } = get();
     if (!queue.length) return;
     // Stay-on-track mode: never leave this song's container (and never cycle versions).
     // Both repeat 'one' and 'all' loop this track; 'off' stops at the end.
-    if (stayOnTrack) {
-      if (repeat !== 'off') return replayCurrent();
-      ended = true;
-      stopPolling();
-      set({ playing: false, position: 0 });
-      return;
-    }
-    if (repeat === 'one') return replayCurrent();
-    // Play through collection/library.
-    const nextUnseen = pickNext(false);
-    // The one already lined up (and preloaded), not a fresh random pick.
-    if (nextUnseen != null) return goTo(get().upNext ?? nextUnseen);
-    if (repeat === 'all') {
-      if (queue.length === 1) return replayCurrent();
-      if (shuffle) {
-        played = [];
-        const pool = queue.map((_, i) => i).filter((i) => i !== index);
-        return goTo(randomOf(pool)!);
-      }
-      return goTo(0);
-    }
+    if (repeat === 'one' || (stayOnTrack && repeat !== 'off')) return replayCurrent();
+    const next = stayOnTrack ? null : pickNext();
+    if (next === index) return replayCurrent();
+    if (next != null) return skipTo(next);
     ended = true;
     stopPolling();
     set({ playing: false, position: 0 });
@@ -350,6 +332,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     stayOnTrack: false,
     repeat: 'off' as RepeatMode,
     upNext: null,
+    before: null,
     elsewhere: false,
 
     async playTracks(trackIds, startIndex, from = null) {
@@ -361,9 +344,10 @@ export const usePlayer = create<PlayerState>((set, get) => {
         if (i === startIndex) start = items.length;
         items.push({ trackId: id, version: t.currentVersion });
       });
-      if (startIndex == null && get().shuffle && items.length) start = Math.floor(Math.random() * items.length);
-      if (items.length) set({ from });
-      await load(items, start, 0, true);
+      if (!items.length) return;
+      set({ from });
+      const line = begin(items, startIndex == null ? undefined : start, get().shuffle, get());
+      await load(line.queue, line.index);
     },
 
     async playVersion(trackId, version, atSeconds) {
@@ -374,47 +358,76 @@ export const usePlayer = create<PlayerState>((set, get) => {
         const loop = get().loop;
         if (loop?.trackId === trackId) set({ loop: mapLoop(loop, queue[index].version, version) });
         await load(
-          queue.map((q, i) => (i === index ? { trackId, version, pinned } : q)),
+          queue.map((q, i) => (i === index ? { ...q, version, pinned } : q)),
           index,
           atSeconds,
         );
         return;
       }
       set({ from: null });
-      await load([{ trackId, version, pinned }], 0, atSeconds, true);
+      const line = begin([{ trackId, version, pinned }], 0, false, get());
+      await load(line.queue, line.index, atSeconds);
     },
 
     restore(queue, index, position, duration, loop, from = null) {
       const item = queue[index];
       if (!item || get().queue.length) return;
       const length = item.version.durationMs ? item.version.durationMs / 1000 : duration;
-      played = [index];
       // A newer mix may have come in meanwhile, and be shorter.
-      set({ queue, index, from, position: length && position >= length ? 0 : position, duration: length, loop: loop?.trackId === item.trackId ? loop : null });
-      set({ upNext: pickNext() });
+      set({ ...complete({ queue, index }, get().shuffle), from, position: length && position >= length ? 0 : position, duration: length, loop: loop?.trackId === item.trackId ? loop : null });
+      lineUp();
     },
 
     async take({ queue, index, position, ...how }, play) {
       if (!queue[index]) return;
       set(how);
-      if (play) return load(queue, index, position, true);
+      const duration = (queue[index].version.durationMs ?? 0) / 1000;
+      const line = complete({ queue, index }, how.shuffle);
+      if (play) return load(line.queue, line.index, position);
       token++;
       loaded = false;
       ended = false;
       stopPolling();
       engine.stop();
-      played = [index];
-      set({ queue, index, position, duration: (queue[index].version.durationMs ?? 0) / 1000, playing: false, buffering: false });
-      set({ upNext: pickNext() });
+      set({ ...line, position, duration, playing: false, buffering: false });
+      lineUp();
     },
 
     toggleShuffle() {
       const shuffle = !get().shuffle;
       set({ shuffle });
-      // Starting fresh from here: everything else in the queue is up for grabs.
-      played = get().queue.length ? [get().index] : [];
-      armNext();
+      if (get().queue.length) rearrange(shuffle ? shuffled(get()) : unshuffled(get()));
       void kv.set(SHUFFLE_KEY, shuffle);
+    },
+
+    reshuffle() {
+      if (get().queue.length) rearrange(reshuffled(get()));
+    },
+
+    addToQueue(trackIds) {
+      const items = trackIds.flatMap((trackId): QueueItem[] => {
+        const version = trackById(trackId)?.currentVersion;
+        return version ? [{ trackId, version, added: true }] : [];
+      });
+      if (!items.length) return;
+      if (get().queue.length) return rearrange(add(get(), items));
+      // Nothing was on: ready to play, without starting by itself.
+      set({ queue: items, index: 0, from: null, position: 0, duration: (items[0]!.version.durationMs ?? 0) / 1000 });
+      lineUp();
+    },
+
+    playQueued(i, trackId) {
+      if (get().queue[i]?.trackId === trackId) skipTo(i);
+    },
+
+    moveQueued(from, to, trackId) {
+      const { queue, repeat } = get();
+      if (queue[coming(get(), repeat)[from] ?? -1]?.trackId === trackId) rearrange(move(get(), repeat, from, to));
+    },
+
+    removeQueued(gone, trackIds) {
+      const { queue } = get();
+      if (gone.every((i, n) => queue[i]?.trackId === trackIds[n])) rearrange(without(get(), gone));
     },
 
     toggleFollowPlayback() {
@@ -458,11 +471,13 @@ export const usePlayer = create<PlayerState>((set, get) => {
         tick();
         return;
       }
+      if (ended && !get().stayOnTrack && get().queue.length > 1) {
+        // Something was added since: on with that. Or else from the top.
+        const { queue, index, shuffle } = get();
+        return queue[index + 1] ? skipTo(index + 1) : goTo(again(queue, shuffle));
+      }
       if (ended) {
         ended = false;
-        played = [];
-        const first = get().stayOnTrack ? get().index : get().shuffle ? Math.floor(Math.random() * get().queue.length) : 0;
-        if (get().index !== first) return goTo(first);
         engine.seek(0);
       }
       engine.play();
@@ -471,16 +486,14 @@ export const usePlayer = create<PlayerState>((set, get) => {
     },
     next() {
       const upNext = get().upNext ?? pickNext();
-      if (upNext != null) goTo(upNext);
+      if (upNext != null) skipTo(upNext);
     },
-    previous() {
+    previous(song) {
+      // (A button hands over its press.)
+      if (song === true && get().index > 0) return goBack();
       // Like most players: restart the track unless we're near the start.
-      if (get().position <= 3 && get().shuffle && played.length > 1) {
-        played.pop();
-        return goTo(played[played.length - 1]!);
-      }
       if (get().position > 3 || get().index === 0) get().seek(0);
-      else goTo(get().index - 1);
+      else goBack();
     },
     seek(seconds) {
       const s = Math.max(0, Math.min(seconds, get().duration || seconds));
@@ -496,9 +509,8 @@ export const usePlayer = create<PlayerState>((set, get) => {
       ended = false;
       stopPolling();
       engine.stop();
-      played = [];
       setInUse(null);
-      set({ queue: [], index: 0, from: null, upNext: null, playing: false, buffering: false, position: 0, duration: 0 });
+      set({ queue: [], index: 0, from: null, upNext: null, before: null, playing: false, buffering: false, position: 0, duration: 0 });
     },
     setVolume(v) {
       const volume = Math.min(1, Math.max(0, v));
@@ -542,10 +554,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       const { queue, index } = get();
       const kept = queue.map((_, i) => i).filter((i) => i === index || trackById(queue[i]!.trackId));
       if (kept.length === queue.length) return;
-      const to = new Map(kept.map((old, i) => [old, i]));
-      played = played.map((i) => to.get(i)).filter((i): i is number => i !== undefined);
-      set({ queue: kept.map((i) => queue[i]!), index: to.get(index)! });
-      armNext();
+      rearrange({ queue: kept.map((i) => queue[i]!), index: kept.indexOf(index) });
     },
     replaceTrack(oldTrackId, merged) {
       const { queue, index, loop } = get();
@@ -571,10 +580,9 @@ export const usePlayer = create<PlayerState>((set, get) => {
         }
         const version = isOld && merged.currentVersion?.id === q.version.id ? merged.currentVersion : q.version;
         indexMap.set(i, nextQueue.length);
-        nextQueue.push(isOld ? { trackId: merged.id, version, pinned: merged.currentVersion?.id !== version.id } : q);
+        nextQueue.push(isOld ? { ...q, trackId: merged.id, version, pinned: merged.currentVersion?.id !== version.id } : q);
       });
       const nextIndex = indexMap.get(index) ?? 0;
-      played = played.map((i) => indexMap.get(i)).filter((i): i is number => i !== undefined);
       set({ queue: nextQueue, index: nextIndex, loop: nextLoop });
       armNext();
 

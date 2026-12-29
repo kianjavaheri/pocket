@@ -1,11 +1,13 @@
-// Saved editor projects. They save themselves, on this computer: the clips, and a copy of every file
-// in them, so a project still opens when the song or video it was made from is gone.
+// Saved editor projects. They save themselves, on this device: the clips, and a copy of every file
+// in them, so a project still opens when the song or video it was made from is gone. Where they're
+// kept is in projectFiles.ts (browser and computer) and projectFiles.native.ts (iPhone).
 import * as E from '@shared/edit';
 import { create } from 'zustand';
 
 import { useAuth } from '@/stores/auth';
 import { ui } from '@/stores/ui';
-import { reopen, type SavedSource, sourceOf, toSave } from './sources';
+import * as files from './projectFiles';
+import { holdFiles, reopen, type SavedSource, sourceOf, toSave } from './sources';
 import { closeProject, dragging, inLine, projectName, sessionNow, useEditor } from './store';
 import { pause } from './transport';
 
@@ -26,55 +28,12 @@ export interface Project {
 
 export const useProjects = create<{ list: Project[] | null }>(() => ({ list: null }));
 
-// ---------------------------------------------------------------- storage
-
-let opening: Promise<IDBDatabase> | null = null;
-function database(): Promise<IDBDatabase> {
-  opening ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const req = indexedDB.open('pocket-editor', 1);
-    req.onupgradeneeded = () => {
-      req.result.createObjectStore('projects', { keyPath: 'id' });
-      req.result.createObjectStore('files');
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error ?? new Error('Storage is unavailable.'));
-  });
-  opening.catch(() => (opening = null));
-  return opening;
-}
-
-/** Runs requests together and resolves once they're safely committed. */
-async function run<T>(mode: IDBTransactionMode, fn: (projects: IDBObjectStore, files: IDBObjectStore) => IDBRequest<T> | void): Promise<T | undefined> {
-  const db = await database();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(['projects', 'files'], mode);
-    const req = fn(tx.objectStore('projects'), tx.objectStore('files'));
-    const fail = () => {
-      const name = tx.error?.name;
-      reject(name === 'QuotaExceededError' ? new Error('There isn’t enough free space on this computer.') : (tx.error ?? new Error('Storage error.')));
-    };
-    tx.oncomplete = () => resolve(req?.result);
-    tx.onerror = fail;
-    tx.onabort = fail;
-  });
-}
-
-const keyOf = (project: string, source: string) => `${project}/${source}`;
-const ofProject = (id: string) => IDBKeyRange.bound(`${id}/`, `${id}/\uffff`);
-const filesOf = async (id: string) => ((await run('readonly', (_, files) => files.getAllKeys(ofProject(id)))) ?? []) as string[];
-
-/** Bigger than this isn't read into memory first. */
-const IN_MEMORY = 1024 ** 3;
-/** A picked file only points at the original, which can be moved or deleted: the copy is of what's in it. */
-const copyOf = async (f: File) => (f.size > IN_MEMORY ? f : new Blob([await f.arrayBuffer()], { type: f.type }));
-
 // ---------------------------------------------------------------- saving
 
 const userId = () => useAuth.getState().user?.id ?? null;
 let timer: ReturnType<typeof setTimeout> | undefined;
 /** One at a time, in order. */
 let queue: Promise<unknown> = Promise.resolve();
-let persisted = false;
 let told = false;
 
 /** Writes down what's on the track now. */
@@ -89,7 +48,7 @@ export function saveNow(savedAt = Date.now()): Promise<void> {
     later();
     return Promise.resolve();
   }
-  const id = s.project ?? crypto.randomUUID();
+  const id = s.project ?? files.newId();
   const mine = sessionNow();
   // Taken now: by the time it's written the project may be closed.
   const sources = [...new Set([...s.edit.sources, ...s.edit.clips.map((c) => c.src)])].map(sourceOf);
@@ -105,19 +64,10 @@ export function saveNow(savedAt = Date.now()): Promise<void> {
   };
   useEditor.setState({ project: id, saved: 'saving' });
   const job = queue.then(async () => {
-    if (!persisted) {
-      persisted = true;
-      void navigator.storage?.persist?.().catch(() => {});
-    }
-    const there = new Set(await filesOf(id));
-    for (const src of sources) {
-      const key = keyOf(id, src.id);
-      if (there.has(key)) continue;
-      const copy = await copyOf(src.original);
-      await run('readwrite', (_, files) => void files.put(copy, key));
-    }
+    const there = new Set(await files.sourcesIn(id));
+    for (const src of sources) if (!there.has(src.id)) await files.putFile(id, src.id, src.original);
     const whole: Project = { ...project, sources: await Promise.all(sources.map(toSave)) };
-    await run('readwrite', (projects) => void projects.put(whole));
+    await files.put(whole);
     useProjects.setState(({ list }) => ({ list: list && [whole, ...list.filter((p) => p.id !== id)].sort((a, b) => b.savedAt - a.savedAt) }));
     told = false;
     if (mine === sessionNow() && !timer) useEditor.setState({ saved: 'yes' });
@@ -128,6 +78,7 @@ export function saveNow(savedAt = Date.now()): Promise<void> {
     if (!told) ui.toast(`This project couldn’t be saved. ${e.message}`);
     told = true;
   });
+  holdFiles(queue);
   return queue as Promise<void>;
 }
 
@@ -144,11 +95,9 @@ useEditor.subscribe((s, p) => {
   const other = !p.edit.sources.length && s.project && p.future.at(-1)?.edit !== s.edit;
   if (other || s.saved !== 'saving') useEditor.setState({ saved: 'saving', ...(other ? { project: null, name: null } : null) });
 });
-const leaving = () => {
+files.onLeaving(() => {
   if (timer) void saveNow();
-};
-window.addEventListener('pagehide', leaving);
-document.addEventListener('visibilitychange', () => document.hidden && leaving());
+});
 
 // Someone else may sign in next.
 useAuth.subscribe((s, p) => {
@@ -167,7 +116,7 @@ export async function loadProjects() {
   const user = userId();
   if (!user || useProjects.getState().list) return;
   try {
-    const all = ((await run('readonly', (projects) => projects.getAll())) ?? []) as Project[];
+    const all = await files.all();
     if (user === userId()) useProjects.setState({ list: all.filter((p) => p.userId === user).sort((a, b) => b.savedAt - a.savedAt) });
   } catch {
     useProjects.setState({ list: [] });
@@ -200,11 +149,11 @@ export async function leave(): Promise<boolean> {
 /** Files that were taken out of the project. They stay while it's open: undo can bring them back. */
 const tidy = (id: string) =>
   (queue = queue.then(async () => {
-    const p = (await run('readonly', (projects) => projects.get(id))) as Project | undefined;
+    const p = await files.get(id);
     if (!p || useEditor.getState().project === id) return;
-    const used = new Set(p.sources.map((s) => keyOf(id, s.id)));
-    const gone = (await filesOf(id)).filter((k) => !used.has(k));
-    if (gone.length) await run('readwrite', (_, files) => gone.forEach((k) => files.delete(k)));
+    const used = new Set(p.sources.map((s) => s.id));
+    const gone = (await files.sourcesIn(id)).filter((k) => !used.has(k));
+    if (gone.length) await files.dropFiles(id, gone);
   }).catch(() => {}));
 
 export async function openProject(p: Project) {
@@ -219,10 +168,10 @@ async function bringBack(p: Project, mine: number) {
   try {
     await queue;
     for (const s of p.sources) {
-      const blob = (await run('readonly', (_, files) => files.get(keyOf(p.id, s.id)))) as Blob | undefined;
-      if (!blob) throw new Error(`“${s.name}” is missing from it.`);
+      const file = await files.fileOf(p.id, s);
+      if (!file) throw new Error(`“${s.name}” is missing from it.`);
       if (mine !== sessionNow()) return;
-      await reopen(s, blob);
+      await reopen(s, file);
     }
     if (mine !== sessionNow()) return;
     useEditor.setState({ edit: p.edit, name: p.named ? p.name : null, snap: p.snap, project: p.id, saved: 'yes', opening: [] });
@@ -248,26 +197,23 @@ const change = async (job: () => Promise<unknown>) => {
 export const renameProject = (p: Project, name: string) =>
   change(async () => {
     const next = { ...p, name, named: true };
-    await run('readwrite', (projects) => void projects.put(next));
+    await files.put(next);
     useProjects.setState(({ list }) => ({ list: list && list.map((x) => (x.id === p.id ? next : x)) }));
   });
 
 export const copyProject = (p: Project) =>
   change(async () => {
-    const next: Project = { ...p, id: crypto.randomUUID(), name: `${p.name} copy`, named: true, savedAt: Date.now() };
+    const next: Project = { ...p, id: files.newId(), name: `${p.name} copy`, named: true, savedAt: Date.now() };
     for (const s of p.sources) {
-      const blob = (await run('readonly', (_, files) => files.get(keyOf(p.id, s.id)))) as Blob | undefined;
-      if (blob) await run('readwrite', (_, files) => void files.put(blob, keyOf(next.id, s.id)));
+      const file = await files.fileOf(p.id, s);
+      if (file) await files.putFile(next.id, s.id, file);
     }
-    await run('readwrite', (projects) => void projects.put(next));
+    await files.put(next);
     useProjects.setState(({ list }) => ({ list: list && [next, ...list] }));
   });
 
 export const deleteProject = (p: Project) =>
   change(async () => {
-    await run('readwrite', (projects, files) => {
-      projects.delete(p.id);
-      files.delete(ofProject(p.id));
-    });
+    await files.remove(p.id);
     useProjects.setState(({ list }) => ({ list: list && list.filter((x) => x.id !== p.id) }));
   });

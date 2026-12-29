@@ -2,6 +2,8 @@ import type { WavFile } from '@shared/wav';
 
 /** A song or a video's sound, opened as a WAV to cut from. */
 export interface OpenFile extends WavFile {
+  /** iPhone: where it is. */
+  uri?: string;
   /** Lets go of the temporary copy. */
   dispose(): void;
 }

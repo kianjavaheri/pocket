@@ -10,10 +10,13 @@ import { Text, Touchable } from './primitives';
 const web = Platform.OS === 'web';
 const STEPS = [1, 2, 4, 8, 16, 32, 64, 128, 256];
 
-/** Bar numbers to draw, thinned out to stay `gap` points apart: 1, 5, 9… */
+/** Every how many bars there's one to draw, so they stay `gap` points apart. */
+export const barStep = (grid: Grid, duration: number, width: number, gap: number) =>
+  duration > 0 && width > 0 ? STEPS.find((s) => (s * grid.bar * width) / duration >= gap) : undefined;
+
+/** Bar numbers to draw, thinned out: 1, 5, 9… */
 export function barsToShow(grid: Grid, duration: number, width: number, gap: number): number[] {
-  if (!(duration > 0) || !(width > 0)) return [];
-  const step = STEPS.find((s) => (s * grid.bar * width) / duration >= gap);
+  const step = barStep(grid, duration, width, gap);
   if (!step) return [];
   const first = Math.ceil((-grid.start - 0.001) / grid.bar / step) * step + 1;
   const out: number[] = [];

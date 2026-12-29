@@ -1,17 +1,17 @@
-// iPhone: opens songs and videos as WAVs to cut from (shared/edit.ts does the cutting). Kept for the
-// iPhone editor, which isn't built yet (TODO.md).
+// iPhone: opens songs and videos as WAVs to cut from (components/editor/). wavFiles.web.ts does it everywhere else.
 import type { TrackVersion } from '@shared/types';
 import { readWav } from '@shared/wav';
-import { Directory, File, FileMode, Paths } from 'expo-file-system';
+import { Directory, File, Paths } from 'expo-file-system';
 
 import { convertToWav } from '../../modules/pocket-analysis';
 import { useDownloads } from '@/stores/downloads';
-import { fromUri, type UploadSource } from './source';
+import { engine } from './engine';
+import { extOf, fromUri, type UploadSource } from './source';
 import type { OpenFile, PickedVideo } from './wavFiles.types';
 
 /** A folder of its own for each file, so it can keep its real name. */
-function tempDir(): Directory {
-  const dir = new Directory(Paths.cache, 'edits', Math.random().toString(36).slice(2));
+function tempDir(parent = 'edits'): Directory {
+  const dir = new Directory(Paths.cache, parent, Math.random().toString(36).slice(2));
   dir.create({ idempotent: true, intermediates: true });
   return dir;
 }
@@ -23,74 +23,79 @@ const drop = (dir: Directory) => {
   }
 };
 
-async function open(uri: string, dispose: () => void): Promise<OpenFile | null> {
-  const source = fromUri(uri, 'audio.wav', 'audio/wav');
-  const read = async (a: number, b: number) => (await source.readChunk(a, b)) as Uint8Array;
-  const wav = await readWav(source.size, read);
-  return wav && { wav, read, dispose };
+const OPEN = 'editor-open';
+let cleared = false;
+/** For files that are only needed while the editor has them open. What's left from last time goes first. */
+function openDir(): Directory {
+  if (!cleared) {
+    cleared = true;
+    drop(new Directory(Paths.cache, OPEN));
+  }
+  return tempDir(OPEN);
 }
 
-async function converted(uri: string, dir: Directory, bits: 16 | 24): Promise<OpenFile> {
-  const out = new File(dir, 'audio.wav');
-  await convertToWav(uri, out.uri, bits);
-  const file = await open(out.uri, () => drop(dir));
-  if (!file) throw new Error("The sound in this file couldn't be read.");
-  return file;
-}
-
-/** The version's audio. Anything but a WAV is decoded into a 24-bit one first. */
-export async function openSong(v: TrackVersion): Promise<OpenFile> {
-  const dir = tempDir();
+/** A file on this phone. Anything but a WAV is turned into one first. */
+export async function openLocal(uri: string, bits: 16 | 24 = 24): Promise<OpenFile> {
+  const as = async (at: string, dispose: () => void): Promise<OpenFile | null> => {
+    const source = fromUri(at, 'audio.wav', 'audio/wav');
+    const read = async (a: number, b: number) => (await source.readChunk(a, b)) as Uint8Array;
+    const wav = await readWav(source.size, read);
+    return wav && { wav, read, uri: at, dispose };
+  };
+  const plain = await as(uri, () => {});
+  if (plain) return plain;
+  const dir = openDir();
   try {
-    let uri = useDownloads.getState().localUri(v.id) ?? v.url;
-    if (/^https?:/.test(uri)) {
-      const ext = v.filename.split('.').pop()?.toLowerCase() ?? 'wav';
-      const done = await File.createDownloadTask(uri, new File(dir, `song.${ext}`), { sessionType: 'foreground' }).downloadAsync();
-      if (!done) throw new Error("This song couldn't be downloaded.");
-      uri = done.uri;
-    }
-    return (await open(uri, () => drop(dir))) ?? (await converted(uri, dir, 24));
+    const out = new File(dir, 'audio.wav');
+    await convertToWav(uri, out.uri, bits);
+    const file = await as(out.uri, () => drop(dir));
+    if (!file) throw new Error("The sound in this file couldn't be read.");
+    return file;
   } catch (e) {
     drop(dir);
     throw e;
   }
 }
 
-/** For the editor on the computer. The phone has none yet. */
-export async function fetchSong(_v: TrackVersion): Promise<Blob> {
-  throw new Error('Only on the computer.');
-}
-/** An audio file picked or dropped on the computer. */
-export async function openAudio(_file: unknown, _durationMs?: number | null): Promise<OpenFile> {
-  throw new Error('Only on the computer.');
-}
-
-/** Just the sound of a video. */
-export async function openVideo(video: PickedVideo): Promise<OpenFile> {
-  const dir = tempDir();
+/** The same sound at another rate. */
+export async function atRate(uri: string, rate: number): Promise<{ uri: string; dispose: () => void }> {
+  const dir = openDir();
   try {
-    return await converted(video.uri!, dir, 16);
+    const out = new File(dir, `${rate}.wav`);
+    await convertToWav(uri, out.uri, 24, rate);
+    return { uri: out.uri, dispose: () => drop(dir) };
   } catch (e) {
     drop(dir);
     throw e;
   }
 }
 
-/** A file made of these bytes, ready to add or save. */
-export async function newFile(name: string, blocks: AsyncIterable<Uint8Array>): Promise<UploadSource> {
-  const dir = tempDir();
+/** A copy of a version's file, downloaded first if it isn't on this phone yet. (A copy: the original may be cleared away meanwhile. It takes no room.) */
+export async function songFile(v: TrackVersion): Promise<{ uri: string; dispose: () => void }> {
+  const here = useDownloads.getState().localUri(v.id) ?? engine.localFile(v.id) ?? v.url;
+  const dir = openDir();
+  const file = new File(dir, `song.${extOf(v.filename) || 'wav'}`);
   try {
-    const file = new File(dir, name.replace(/[/\\:]/g, '_'));
-    file.create();
-    const handle = file.open(FileMode.WriteOnly);
-    try {
-      for await (const b of blocks) await handle.writeBytes(b as Uint8Array<ArrayBuffer>);
-    } finally {
-      handle.close();
-    }
-    return { ...fromUri(file.uri, name, 'audio/wav'), dispose: () => drop(dir) };
+    if (!/^https?:/.test(here)) await new File(here).copy(file);
+    else if (!(await File.createDownloadTask(here, file, { sessionType: 'foreground' }).downloadAsync())) throw new Error("This song couldn't be downloaded.");
+    return { uri: file.uri, dispose: () => drop(dir) };
   } catch (e) {
     drop(dir);
     throw e;
   }
 }
+
+/** Where a file that's about to be made goes, ready to add or save once it's there. */
+export function placeFor(name: string): { uri: string; ready: () => UploadSource; dispose: () => void } {
+  const dir = tempDir();
+  const { uri } = new File(dir, name.replace(/[/\\:]/g, '_'));
+  const dispose = () => drop(dir);
+  return { uri, dispose, ready: () => ({ ...fromUri(uri, name, 'audio/wav'), dispose }) };
+}
+
+// Browser and computer only (wavFiles.web.ts). Here for their types.
+const elsewhere = () => Promise.reject(new Error('Only in a browser.'));
+export const fetchSong = (_v: TrackVersion): Promise<Blob> => elsewhere();
+export const openAudio = (_file: Blob, _durationMs?: number | null): Promise<OpenFile> => elsewhere();
+export const openVideo = (_video: PickedVideo): Promise<OpenFile> => elsewhere();
+export const newFile = (_name: string, _blocks: AsyncIterable<Uint8Array>): Promise<UploadSource> => elsewhere();

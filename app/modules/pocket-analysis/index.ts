@@ -5,7 +5,8 @@ type Result = { durationMs: number; peaks: number[]; analysis?: AudioAnalysis };
 type Native = {
   analyze(uri: string, ext: string, count: number): Promise<Result>;
   /** Missing from older native builds. */
-  toWav?(source: string, dest: string, bits: number): Promise<void>;
+  toWav?(source: string, dest: string, bits: number, rate: number | null): Promise<void>;
+  loudness?(uri: string, perSecond: number): Promise<Uint8Array>;
 };
 
 // Optional so a JS bundle that's newer than the installed native build degrades to "no waveform".
@@ -26,8 +27,14 @@ export async function analyzeAudio(uri: string, ext: string, count: number): Pro
   }
 }
 
-/** Writes the sound of an audio or video file on this device as a WAV at `dest`. */
-export async function convertToWav(source: string, dest: string, bits: 16 | 24): Promise<void> {
+/** The sound of an audio or video file on this device as a WAV at `dest`. `rate`: another one than its own. */
+export async function convertToWav(source: string, dest: string, bits: 16 | 24, rate: number | null = null): Promise<void> {
   if (!native?.toWav) throw new Error('Update Pocket on this iPhone to do that.');
-  await native.toWav(source, dest, bits);
+  await native.toWav(source, dest, bits, rate);
+}
+
+/** How loud a file on this device is, `perSecond` times a second (0 to 255, its loudest moment). All zeros: silent. */
+export async function loudnessOf(uri: string, perSecond: number): Promise<Uint8Array> {
+  if (!native?.loudness) throw new Error('Update Pocket on this iPhone to do that.');
+  return native.loudness(uri, perSecond);
 }

@@ -112,7 +112,7 @@ export function Sidebar({ style, onNavigate, hideToggle }: { style?: object; onN
           Pocket
         </Text>
         {hideToggle ? null : (
-          <IconButton label={`Hide sidebar (${modKey}\\)`} onPress={toggleSidebar}>
+          <IconButton label={`Hide sidebar (${modKey}\\)`} onPress={() => toggleSidebar()}>
             <PanelLeft size={15} color={colors.textDim} strokeWidth={1.8} />
           </IconButton>
         )}

@@ -1,7 +1,7 @@
 import { bulletsToNotes, generalNotes, notesToBullets, type NotesStyle, type Track } from '@shared/types';
 import { AlignLeft, List, X } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
-import { Platform, StyleSheet, TextInput, View } from 'react-native';
+import { AppState, Platform, StyleSheet, TextInput, View } from 'react-native';
 
 import { api, ApiError } from '@/lib/api';
 import { useLibrary } from '@/stores/library';
@@ -12,21 +12,24 @@ import { Field, IconButton, Text, Touchable } from './primitives';
 
 const web = Platform.OS === 'web';
 const SAVE_AFTER_MS = 700;
-/** Points shown on the phone before you tap to see them all. */
-const MAX_BULLETS = 12;
+/**
+ * iPhone: every point starts with this, which can't be seen. Backspace in an empty text box isn't reported
+ * there, but this disappearing is.
+ */
+const START = '\u200B';
 const report = (e: unknown) => ui.toast(e instanceof ApiError ? e.message : 'Could not save notes.');
 const PLACEHOLDER = 'Lyrics, mix to-dos, ideas… anything not tied to a moment in the track.';
 
-type Notes = { text: string; bullets: string; style: NotesStyle };
+type Written = { text: string; bullets: string; style: NotesStyle };
 type NotesPatch = { notesText?: string; notesBullets?: string; notesStyle?: NotesStyle };
-const notesOf = (t: Track): Notes => ({ ...generalNotes(t), style: t.notesStyle ?? 'text' });
+const notesOf = (t: Track): Written => ({ ...generalNotes(t), style: t.notesStyle ?? 'text' });
 /** Only what changed: writing in one never touches the other, here or on another device. */
-const diff = (from: Notes, to: Notes): NotesPatch => ({
+const diff = (from: Written, to: Written): NotesPatch => ({
   ...(to.text !== from.text ? { notesText: to.text } : {}),
   ...(to.bullets !== from.bullets ? { notesBullets: to.bullets } : {}),
   ...(to.style !== from.style ? { notesStyle: to.style } : {}),
 });
-const same = (a: Notes, b: Notes) => a.text === b.text && a.bullets === b.bullets && a.style === b.style;
+const same = (a: Written, b: Written) => a.text === b.text && a.bullets === b.bullets && a.style === b.style;
 
 async function save(track: Track, patch: NotesPatch) {
   const updated = await api.updateTrack(track.id, patch);
@@ -35,13 +38,14 @@ async function save(track: Track, patch: NotesPatch) {
 
 /**
  * Free-form notes for the whole track (lyrics, mix to-dos, ideas): not pinned to a time. A text
- * area and a list of bullet points, kept apart: the switch only picks which one shows. Desktop: edits inline and saves as you type. iPhone: tap to edit
- * in a bottom sheet (which rides above the keyboard).
+ * area and a list of bullet points, kept apart: the switch only picks which one shows. Written right on the page
+ * and saved as you type. (The text, on iPhone: in a bottom sheet, which rides above the keyboard.)
  */
-export function GeneralNotes({ track, title = 'Notes' }: { track: Track; title?: string }) {
+export function GeneralNotes({ track, title = 'Notes', reveal }: { track: Track; title?: string; /** iPhone: scrolls the page so that this can be seen. */ reveal?: Reveal }) {
   // Keyed by track so switching tracks in the same tab starts with a fresh editor.
-  return web ? <InlineNotes key={track.id} track={track} title={title} /> : <TapToEditNotes track={track} title={title} />;
+  return <Notes key={track.id} track={track} title={title} reveal={reveal} />;
 }
+type Reveal = (row: React.ComponentRef<typeof View>) => void;
 
 /** Text ⇄ bullets switch. */
 export function NotesStyleToggle({ style, onChange }: { style: NotesStyle; onChange: (s: NotesStyle) => void }) {
@@ -74,18 +78,18 @@ const TYPING_GROUP_MS = 800;
 /** "type" (coalesced into one undo step per burst) or "action" (its own step: new/deleted point). */
 type EditKind = 'type' | 'action';
 
-function InlineNotes({ track, title }: { track: Track; title: string }) {
-  const [notes, setNotes] = useState<Notes>(() => notesOf(track));
+function Notes({ track, title, reveal }: { track: Track; title: string; reveal?: Reveal }) {
+  const [notes, setNotes] = useState<Written>(() => notesOf(track));
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const box = useRef<React.ComponentRef<typeof View>>(null);
   // ⌘Z / ⌘⇧Z (⌘Y): our own history so it covers adding/deleting points too, not just typing.
-  const history = useRef({ past: [] as Notes[], future: [] as Notes[], lastAt: 0, lastKind: 'action' as EditKind });
-  const current = useRef<Notes>(notes);
+  const history = useRef({ past: [] as Written[], future: [] as Written[], lastAt: 0, lastKind: 'action' as EditKind });
+  const current = useRef<Written>(notes);
   /** What's saved (or on its way there). Different from `current` = something here isn't saved yet. */
-  const saved = useRef<Notes>(notes);
+  const saved = useRef<Written>(notes);
 
-  const show = (next: Notes) => {
+  const show = (next: Written) => {
     current.current = next;
     setNotes(next);
   };
@@ -120,7 +124,7 @@ function InlineNotes({ track, title }: { track: Track; title: string }) {
     }
   };
 
-  const change = (part: Partial<Notes>, kind: EditKind = 'type') => {
+  const change = (part: Partial<Written>, kind: EditKind = 'type') => {
     const h = history.current;
     const at = Date.now();
     if (!(kind === 'type' && h.lastKind === 'type' && at - h.lastAt < TYPING_GROUP_MS)) {
@@ -146,6 +150,13 @@ function InlineNotes({ track, title }: { track: Track; title: string }) {
   // Leaving the page (or closing the window) mid-sentence saves what's there.
   useEffect(() => {
     const saveNow = () => void flush();
+    if (!web) {
+      const away = AppState.addEventListener('change', (to) => to !== 'active' && saveNow());
+      return () => {
+        away.remove();
+        saveNow();
+      };
+    }
     window.addEventListener('pagehide', saveNow);
     // Couldn't save while offline: try again as soon as there's a connection.
     window.addEventListener('online', saveNow);
@@ -164,7 +175,7 @@ function InlineNotes({ track, title }: { track: Track; title: string }) {
     let armed = false;
     const inside = (n: EventTarget | null) => !!n && ((box.current as unknown as HTMLElement | null)?.contains(n as Node) ?? false);
     const onDown = (e: PointerEvent) => (armed = inside(e.target));
-    const restore = (from: Notes[], to: Notes[]) => {
+    const restore = (from: Written[], to: Written[]) => {
       const snap = from.pop();
       if (!snap) return;
       to.push(current.current);
@@ -203,7 +214,15 @@ function InlineNotes({ track, title }: { track: Track; title: string }) {
         <NotesStyleToggle style={notes.style} onChange={switchStyle} />
       </View>
       {notes.style === 'list' ? (
-        <BulletEditor text={notes.bullets} onChange={(bullets, kind) => change({ bullets }, kind)} onLeave={() => void flush()} />
+        <BulletEditor text={notes.bullets} onChange={(bullets, kind) => change({ bullets }, kind)} onLeave={() => void flush()} reveal={reveal} />
+      ) : !web ? (
+        <TextCard
+          text={notes.text}
+          onChange={(text) => {
+            change({ text }, 'action');
+            void flush();
+          }}
+        />
       ) : (
         <Field multiline value={notes.text} onChangeText={(text) => change({ text })} onBlur={() => void flush()} placeholder={PLACEHOLDER} style={styles.area} />
       )}
@@ -214,11 +233,11 @@ function InlineNotes({ track, title }: { track: Track; title: string }) {
 type InputRef = React.ComponentRef<typeof TextInput>;
 
 /**
- * Desktop bullet list, just text on the page. There's always a gray "ghost" point at the end: click it
+ * The bullet list, just text on the page. There's always a gray "ghost" point at the end: click it
  * and it becomes a real (white) point you're typing in, with a new ghost below. Enter starts a new
- * point, Backspace on an empty one removes it, and each point has an × to delete it.
+ * point, Backspace on an empty one removes it, and each point has an × to delete it (iPhone: the one you're in).
  */
-function BulletEditor({ text, onChange, onLeave }: { text: string; onChange: (v: string, kind: EditKind) => void; onLeave: () => void }) {
+function BulletEditor({ text, onChange, onLeave, reveal }: { text: string; onChange: (v: string, kind: EditKind) => void; onLeave: () => void; reveal?: Reveal }) {
   const parse = (t: string) => notesToBullets(t);
   // Edited as a list (re-reading the text on every keystroke would eat trailing spaces); taken
   // from the text again only when it changes from outside (another device, undo).
@@ -234,8 +253,11 @@ function BulletEditor({ text, onChange, onLeave }: { text: string; onChange: (v:
 
   useEffect(() => {
     if (focusAt.current == null) return;
-    refs.current[focusAt.current]?.focus();
+    const input = refs.current[focusAt.current];
     focusAt.current = null;
+    input?.focus();
+    // A new point may be behind the keyboard. Once it's there: it has only just been put on the page.
+    if (input && reveal) setTimeout(() => reveal(input as unknown as React.ComponentRef<typeof View>), 60);
   });
 
   const write = (next: string[], kind: EditKind) => {
@@ -247,8 +269,10 @@ function BulletEditor({ text, onChange, onLeave }: { text: string; onChange: (v:
   // Leaving the list drops points that never got any text (so the ghost stays the only empty one).
   const leave = () =>
     setTimeout(() => {
-      const el = box.current as unknown as HTMLElement | null;
-      if (el?.contains(document.activeElement)) return;
+      if (web) {
+        const el = box.current as unknown as HTMLElement | null;
+        if (el?.contains(document.activeElement)) return;
+      } else if (refs.current.some((r) => r?.isFocused())) return;
       const kept = bullets.filter((b) => b.trim() !== '' || b.includes('\n'));
       if (kept.length !== bullets.length) {
         setBullets(kept);
@@ -257,10 +281,24 @@ function BulletEditor({ text, onChange, onLeave }: { text: string; onChange: (v:
         if (t !== text) onChange(t, 'type');
       }
       onLeave();
-    }, 0);
+    }, web ? 0 : 60);
   const startNew = () => {
     focusAt.current = bullets.length;
     write([...bullets, ''], 'action');
+  };
+  const addAfter = (i: number) => {
+    focusAt.current = i + 1;
+    write([...bullets.slice(0, i + 1), '', ...bullets.slice(i + 1)], 'action');
+  };
+  const dropEmpty = (i: number) => {
+    const to = i > 0 ? i - 1 : bullets.length > 1 ? 0 : null;
+    // iPhone: over to the other point first, or the keyboard starts to leave.
+    if (!web && to !== null) refs.current[to]?.focus();
+    focusAt.current = to;
+    write(
+      bullets.filter((_, j) => j !== i),
+      'action',
+    );
   };
 
   return (
@@ -287,19 +325,18 @@ function BulletEditor({ text, onChange, onLeave }: { text: string; onChange: (v:
             )
           }
           onBlur={leave}
+          // iPhone. Return on an empty point is how you finish, like in any list there.
+          onReturn={() => (b.trim() ? addAfter(i) : refs.current[i]?.blur())}
+          onEmptied={() => dropEmpty(i)}
           onKeyPress={(e) => {
+            if (!web) return;
             const ne = e.nativeEvent as unknown as KeyboardEvent;
             if (ne.key === 'Enter' && !ne.shiftKey) {
               ne.preventDefault?.();
-              focusAt.current = i + 1;
-              write([...bullets.slice(0, i + 1), '', ...bullets.slice(i + 1)], 'action');
+              addAfter(i);
             } else if (ne.key === 'Backspace' && b === '') {
               ne.preventDefault?.();
-              focusAt.current = i > 0 ? i - 1 : bullets.length > 1 ? 0 : null;
-              write(
-                bullets.filter((_, j) => j !== i),
-                'action',
-              );
+              dropEmpty(i);
             } else if (ne.key === 'ArrowUp' && i > 0 && !b.includes('\n')) {
               refs.current[i - 1]?.focus();
             } else if (ne.key === 'ArrowDown' && !b.includes('\n')) {
@@ -314,18 +351,27 @@ function BulletEditor({ text, onChange, onLeave }: { text: string; onChange: (v:
   );
 }
 
+/** Room for the × at the end of a point. */
+const DELETE = web ? 22 : 30;
+
 function BulletRow({
   inputRef,
   value,
   onFocusRow,
   onDelete,
+  onReturn,
+  onEmptied,
+  onChangeText,
   ...input
 }: {
   inputRef: (r: InputRef | null) => void;
   value: string;
   onFocusRow: () => void;
   onDelete: () => void;
-} & Pick<React.ComponentProps<typeof TextInput>, 'onChangeText' | 'onFocus' | 'onBlur' | 'onKeyPress'>) {
+  onReturn: () => void;
+  onEmptied: () => void;
+  onChangeText: (text: string) => void;
+} & Pick<React.ComponentProps<typeof TextInput>, 'onFocus' | 'onBlur' | 'onKeyPress'>) {
   const [hover, setHover] = useState(false);
   const [focused, setFocused] = useState(false);
   return (
@@ -345,9 +391,21 @@ function BulletRow({
       <View style={[styles.dot, styles.dotOn]} />
       <TextInput
         ref={inputRef}
-        value={value}
+        {...(web
+          ? { value, onChangeText, rows: 1 }
+          : {
+              value: START + value,
+              onChangeText: (v: string) => {
+                const next = v.replaceAll(START, '');
+                if (!value && !next && !v.includes(START)) onEmptied();
+                else onChangeText(next);
+              },
+              scrollEnabled: false,
+              submitBehavior: 'submit' as const,
+              returnKeyType: 'next' as const,
+              onSubmitEditing: onReturn,
+            })}
         multiline
-        rows={1}
         selectionColor={colors.text}
         {...input}
         onFocus={(e) => {
@@ -363,9 +421,9 @@ function BulletRow({
           web && ({ outlineStyle: 'none', fieldSizing: 'content', caretColor: colors.text, resize: 'none', cursor: focused ? 'text' : 'default' } as object),
         ]}
       />
-      <View style={{ width: 22, opacity: hover || focused ? 1 : 0 }}>
-        <IconButton label="Delete this point" size={22} onPress={onDelete}>
-          <X size={12} color={colors.textDim} strokeWidth={2.2} />
+      <View pointerEvents={web || focused ? 'auto' : 'none'} style={{ width: DELETE, marginVertical: web ? 0 : -4, opacity: hover || focused ? 1 : 0 }}>
+        <IconButton label="Delete this point" size={DELETE} onPress={onDelete}>
+          <X size={web ? 12 : 16} color={colors.textDim} strokeWidth={2.2} />
         </IconButton>
       </View>
     </View>
@@ -375,6 +433,14 @@ function BulletRow({
 /** The gray point at the end that you click to write a new one. */
 function GhostRow({ first, onPress }: { first: boolean; onPress: () => void }) {
   const [hover, setHover] = useState(false);
+  if (!web) {
+    return (
+      <Touchable onPress={onPress} haptics accessibilityLabel="Add a point" style={[styles.bulletRow, styles.editRow]}>
+        <View style={[styles.dot, styles.dotOn, { backgroundColor: colors.textFaint }]} />
+        <Text style={[styles.ghostText, { color: colors.textFaint }]}>{first ? 'A point to remember…' : 'Add a point'}</Text>
+      </Touchable>
+    );
+  }
   return (
     <View
       {...dom({
@@ -396,69 +462,33 @@ function GhostRow({ first, onPress }: { first: boolean; onPress: () => void }) {
   );
 }
 
-function TapToEditNotes({ track, title }: { track: Track; title: string }) {
-  const { style, ...both } = notesOf(track);
-  const notes = style === 'list' ? both.bullets : both.text;
-  const bullets = style === 'list' ? notesToBullets(notes).filter((b) => b.trim()) : [];
+/** iPhone: the text, as a card that opens where there's room to write. */
+function TextCard({ text, onChange }: { text: string; onChange: (text: string) => void }) {
   const edit = async () => {
-    const next = await ui.prompt({
-      title: style === 'list' ? 'Notes · one point per “- ” line' : 'Notes',
-      initial: style === 'list' && !notes ? '- ' : notes,
-      placeholder: 'Lyrics, mix to-dos, ideas…',
-      confirmLabel: 'Save',
-      multiline: true,
-      allowEmpty: true,
-    });
-    if (next === null || next === notes) return;
-    try {
-      await save(track, style === 'list' ? { notesBullets: bulletsToNotes(notesToBullets(next)) } : { notesText: next });
-    } catch (e) {
-      report(e);
-    }
+    const next = await ui.prompt({ title: 'Notes', initial: text, placeholder: 'Lyrics, mix to-dos, ideas…', confirmLabel: 'Save', multiline: true, allowEmpty: true });
+    if (next !== null && next !== text) onChange(next);
   };
-  const switchStyle = (to: NotesStyle) => void save(track, { notesStyle: to }).catch(report);
   return (
-    <View>
-      <View style={styles.head}>
-        <Text style={[styles.title, { fontSize: 13 }]}>{title}</Text>
-        <View style={{ flex: 1 }} />
-        <NotesStyleToggle style={style} onChange={switchStyle} />
-      </View>
-      <Touchable onPress={() => void edit()} style={styles.card} accessibilityLabel="Edit notes">
-        {style === 'list' && bullets.length ? (
-          <View style={{ gap: 6 }}>
-            {bullets.slice(0, MAX_BULLETS).map((b, i) => (
-              <View key={i} style={styles.bulletRow}>
-                <View style={[styles.dot, { marginTop: 8 }]} />
-                <Text style={[styles.body, { flex: 1 }]}>{b}</Text>
-              </View>
-            ))}
-            {bullets.length > MAX_BULLETS ? <Text style={[styles.body, { color: colors.textDim, paddingLeft: 14 }]}>+{bullets.length - MAX_BULLETS} more</Text> : null}
-          </View>
-        ) : notes && style === 'text' ? (
-          <Text style={styles.body} numberOfLines={12}>
-            {notes}
-          </Text>
-        ) : (
-          <Text style={[styles.body, { color: colors.textFaint }]}>{style === 'list' ? 'Add a point: a mix to-do, an idea…' : 'Add notes: lyrics, mix to-dos, ideas…'}</Text>
-        )}
-      </Touchable>
-    </View>
+    <Touchable onPress={() => void edit()} style={styles.card} accessibilityLabel="Edit notes">
+      <Text numberOfLines={12} style={[styles.body, !text && { color: colors.textFaint }]}>
+        {text || 'Add notes: lyrics, mix to-dos, ideas…'}
+      </Text>
+    </Touchable>
   );
 }
 
 const styles = StyleSheet.create({
   head: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8, minHeight: 24 },
-  title: { fontFamily: fonts.semibold, fontSize: 12, color: colors.textDim },
-  status: { fontSize: 11, color: colors.textFaint },
+  title: { fontFamily: fonts.semibold, fontSize: web ? 12 : 13, color: colors.textDim },
+  status: { fontSize: web ? 11 : 12, color: colors.textFaint },
   area: { minHeight: 132, paddingTop: 10, paddingBottom: 10, lineHeight: 19, textAlignVertical: 'top', ...(web ? ({ overflowX: 'hidden', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } as object) : null) },
-  list: { minHeight: 132, gap: 1, marginHorizontal: -8 },
-  editRow: { alignItems: 'center', minHeight: 30, paddingLeft: 10, paddingRight: 4, paddingVertical: 5, borderRadius: 6 },
-  dotOn: { backgroundColor: colors.text, marginTop: 0, alignSelf: 'flex-start', top: 7 },
-  ghostText: { flex: 1, fontSize: 13, lineHeight: 19 },
+  list: web ? { minHeight: 132, gap: 1, marginHorizontal: -8 } : { padding: 6, borderRadius: 12, backgroundColor: colors.surface },
+  editRow: { alignItems: 'center', minHeight: web ? 30 : 38, paddingLeft: 10, paddingRight: 4, paddingVertical: web ? 5 : 8, borderRadius: 6 },
+  dotOn: { backgroundColor: colors.text, marginTop: 0, alignSelf: 'flex-start', top: web ? 7 : 8.5 },
+  ghostText: { flex: 1, fontSize: web ? 13 : 15, lineHeight: web ? 19 : 22 },
   bulletRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 9 },
-  dot: { width: 5, height: 5, borderRadius: 2.5, backgroundColor: colors.textDim, marginTop: web ? 7.5 : 8 },
-  bulletInput: { flex: 1, minWidth: 0, color: colors.text, fontFamily: fonts.regular, fontSize: web ? 13 : 15, lineHeight: 19, padding: 0, minHeight: 19, borderWidth: 0 },
+  dot: { width: 5, height: 5, borderRadius: 2.5, backgroundColor: colors.textDim, marginTop: 7.5 },
+  bulletInput: { flex: 1, minWidth: 0, color: colors.text, fontFamily: fonts.regular, fontSize: web ? 13 : 15, lineHeight: web ? 19 : 22, padding: 0, paddingTop: 0, paddingBottom: 0, minHeight: web ? 19 : 22, borderWidth: 0 },
   segs: { flexDirection: 'row', gap: 2, padding: 2, borderRadius: web ? 7 : 9, backgroundColor: colors.surface },
   seg: { width: web ? 24 : 32, height: web ? 20 : 26, borderRadius: web ? 5 : 7, alignItems: 'center', justifyContent: 'center' },
   card: { padding: 14, borderRadius: 12, backgroundColor: colors.surface },

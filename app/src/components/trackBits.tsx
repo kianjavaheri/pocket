@@ -11,6 +11,7 @@ import { trackById, useLibrary } from '@/stores/library';
 import { keepVersion, persistVersionPatch, usePlayer } from '@/stores/player';
 import { type MenuDialog, ui } from '@/stores/ui';
 import { colors, fonts, formatDuration } from '@/theme';
+import { useBarsShown } from './barsShown';
 import { Text, Touchable } from './primitives';
 
 const web = Platform.OS === 'web';
@@ -307,9 +308,24 @@ function LoopIcon({ size, color, strokeWidth }: { size: number; color: string; s
   );
 }
 
+/** Bar lines on the waveform, on or off. Not there when the bars aren't known. */
+export function BarsButton({ version, size = web ? 16 : 19 }: { version?: TrackVersion | null; size?: number }) {
+  const { on, toggle } = useBarsShown();
+  if (!gridOf(version)) return null;
+  const color = on ? colors.accent : colors.textDim;
+  return (
+    <Touchable onPress={toggle} haptics accessibilityLabel={on ? 'Hide bar lines' : 'Show bar lines'} accessibilityState={{ selected: on }} hitSlop={8}>
+      <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={on ? 2.2 : 1.7} strokeLinecap="round">
+        <Path d="M3 5v14M9 9.5v5M15 5v14M21 9.5v5" />
+      </Svg>
+    </Touchable>
+  );
+}
+
 export function LoopButton({ trackId, position, duration, version, size = web ? 15 : 19 }: { trackId: string; position: number; duration: number; version?: TrackVersion | null; size?: number }) {
   const loop = usePlayer((s) => (s.loop?.trackId === trackId ? s.loop : null));
   const grid = gridOf(version);
+  const barsOn = useBarsShown((s) => s.on);
   const on = !!loop;
   return (
     <Touchable
@@ -321,7 +337,7 @@ export function LoopButton({ trackId, position, duration, version, size = web ? 
       <LoopIcon size={size} color={on ? colors.accent : colors.textDim} strokeWidth={on ? 2.2 : 1.7} />
       {loop ? (
         <Text style={{ fontSize: web ? 11.5 : 12.5, color: colors.text, fontVariant: ['tabular-nums'] }}>
-          {grid ? barText(grid, loop.start, loop.end) : `${formatDuration(loop.start * 1000)}–${formatDuration(loop.end * 1000)}`}
+          {grid && barsOn ? barText(grid, loop.start, loop.end) : `${formatDuration(loop.start * 1000)}–${formatDuration(loop.end * 1000)}`}
         </Text>
       ) : null}
     </Touchable>

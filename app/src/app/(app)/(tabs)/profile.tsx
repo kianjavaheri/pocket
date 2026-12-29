@@ -1,5 +1,5 @@
 import { router } from 'expo-router';
-import { KeyRound, LogOut, Pencil, Settings, Trash2 } from 'lucide-react-native';
+import { AudioLines, KeyRound, LogOut, Pencil, Settings, Trash2 } from 'lucide-react-native';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -64,6 +64,7 @@ export default function Profile() {
         <Row label="Cloud storage" value={fmtBytes(storage.cloudBytes)} />
         {storage.here ? <Row label={`Only on ${thisDevice}`} value={`${storage.here} · ${fmtBytes(storage.hereBytes)}`} /> : null}
         {waiting ? <Row label="Waiting to sync" value={`${waiting} ${waiting === 1 ? 'change' : 'changes'}`} /> : null}
+        <LinkRow label="Editor" value="Beta" icon={<AudioLines {...ic} />} onPress={() => router.push('/editor')} />
         <LinkRow label="Recently deleted" icon={<Trash2 {...ic} />} onPress={() => router.push('/deleted')} />
       </Group>
 

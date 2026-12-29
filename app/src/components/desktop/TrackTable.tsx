@@ -1,6 +1,7 @@
 // The desktop main-area song list: Library, a status, a tag, a collection, recently played.
-import { producersOf, type Track } from '@shared/types';
-import { router } from 'expo-router';
+import { inkOn } from '@shared/design';
+import { producersOf, type Tag as TagType, type Track } from '@shared/types';
+import { router, usePathname } from 'expo-router';
 import { ArrowUpDown, Check, ChevronDown, ChevronUp, CircleCheck, Layers, ListPlus, MoreHorizontal, Play, Search, SquareArrowOutUpRight, SquarePlus, Tag, Trash2, UserRound, Volume2, X } from 'lucide-react-native';
 import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, type TextInput, View } from 'react-native';
@@ -17,6 +18,7 @@ import { openProducerFilter, producerFilterLabel } from '@/components/producers'
 import { ProducerPill } from '@/components/ProducerPill';
 import { ShuffleButton } from '@/components/ShuffleButton';
 import { stemCountLabel } from '@/components/stems';
+import { SwipeToQueue } from '@/components/SwipeToQueue';
 import { bpmLabel, keyLabel, openBpmFilter, openKeyFilter } from '@/components/tempoKeyFilter';
 import { statusInk, statusLabel, tempoKeyText } from '@/components/trackBits';
 import { modKey } from '@/lib/desktop';
@@ -28,8 +30,11 @@ import { usePlayer } from '@/stores/player';
 import { type SheetAction, ui, useUi } from '@/stores/ui';
 import { colors, fonts, formatDuration, playingBg } from '@/theme';
 import { dom } from './dom';
+import { scrollAt, usePlace } from './place';
 import { openTrackInNewTab } from './tabs';
 import { startTrackDrag, useTrackDrag, wasTrackDrag } from './trackDrag';
+
+const ROW_H = 48;
 
 type InputRef = React.ComponentRef<typeof TextInput>;
 type ListSort = Sort | 'manual';
@@ -76,16 +81,44 @@ export interface BulkAction {
   danger?: boolean;
 }
 
-export function TrackTable({ title, icon, subtitle, tracks, manual, onOrder, rowActions, actions, empty, footer, banner, bulkActions }: TrackTableProps) {
+/** What was set in a list, for as long as Pocket is open: coming back to a tab shows what it showed. */
+interface Settings {
+  sort: ListSort;
+  query: string;
+  bpm: BpmRange | null;
+  musicalKey: KeyFilter | null;
+  producer: string | null;
+  tag: string | null;
+}
+const views = new Map<string, Settings>();
+const PLAIN: Settings = { sort: 'manual', query: '', bpm: null, musicalKey: null, producer: null, tag: null };
+
+export function TrackTable(props: TrackTableProps) {
+  const now = usePathname();
+  // (On its way out the page is already another one.)
+  const [path] = useState(now);
+  const place = usePlace(path);
+  return <Table key={place} place={place} {...props} />;
+}
+
+function Table({ place, title, icon, subtitle, tracks, manual, onOrder, rowActions, actions, empty, footer, banner, bulkActions }: TrackTableProps & { place: string }) {
   const globalSort = useSort((s) => s.sort);
-  const [manualSort, setManualSort] = useState<ListSort>('manual');
+  const [was] = useState(() => views.get(place) ?? PLAIN);
+  const [manualSort, setManualSort] = useState<ListSort>(was.sort);
   const sort: ListSort = manual ? manualSort : globalSort;
   // In a list with an order of its own, newest first is a sort like any other: its column shows it.
   const setSort = (s: ListSort) => (manual ? setManualSort(s === 'recent' ? 'added' : s) : s !== 'manual' && useSort.getState().set(s));
-  const [query, setQuery] = useState('');
-  const [bpm, setBpm] = useState<BpmRange | null>(null);
-  const [musicalKey, setMusicalKey] = useState<KeyFilter | null>(null);
-  const [producer, setProducer] = useState<string | null>(null);
+  const [query, setQuery] = useState(was.query);
+  const [bpm, setBpm] = useState(was.bpm);
+  const [musicalKey, setMusicalKey] = useState(was.musicalKey);
+  const [producer, setProducer] = useState(was.producer);
+  const [tagId, setTag] = useState(was.tag);
+  // A tag deleted while it was picked doesn't hide everything.
+  const tag = useLibrary((s) => (tagId ? s.tags.find((t) => t.id === tagId) : undefined));
+  const tagFilter = tag?.id ?? null;
+  useEffect(() => {
+    views.set(place, { sort: manualSort, query, bpm, musicalKey, producer, tag: tagId });
+  }, [place, manualSort, query, bpm, musicalKey, producer, tagId]);
   const [width, setWidth] = useState(900);
   const files = useDownloads((s) => s.files);
   const loaded = useLibrary((s) => s.loaded);
@@ -116,7 +149,7 @@ export function TrackTable({ title, icon, subtitle, tracks, manual, onOrder, row
     };
   }, []);
 
-  const visible = useMemo(() => filterTracks(tracks, { query, sort, bpm, musicalKey, producer }, files), [tracks, query, sort, bpm, musicalKey, producer, files]);
+  const visible = useMemo(() => filterTracks(tracks, { query, sort, bpm, musicalKey, producer, tagFilter }, files), [tracks, query, sort, bpm, musicalKey, producer, tagFilter, files]);
   const stemCounts = useMemo(() => {
     const m = new Map<string, number>();
     for (const s of stems) if (s.parentId) m.set(s.parentId, (m.get(s.parentId) ?? 0) + 1);
@@ -124,7 +157,7 @@ export function TrackTable({ title, icon, subtitle, tracks, manual, onOrder, row
   }, [stems]);
   const hasTempoKey = tracks.some((t) => t.currentVersion?.bpm || t.currentVersion?.key);
   const hasProducers = tracks.some((t) => t.producer);
-  const filtered = !!(query || bpm || musicalKey || producer !== null);
+  const filtered = !!(query || bpm || musicalKey || producer !== null || tagFilter);
   // Who produced them has a column as long as there's room (else it's beside the name). The others then
   // go a little sooner, so the name isn't what pays for it.
   const more = hasProducers ? 80 : 0;
@@ -136,6 +169,22 @@ export function TrackTable({ title, icon, subtitle, tracks, manual, onOrder, row
     status: width >= 500,
   };
   const small = width < 500;
+  const [start] = useState(() => {
+    const top = scrollAt(place);
+    const row = Math.floor(top / ROW_H);
+    return row > 0 && row < visible.length ? { row, top } : undefined;
+  });
+  const listRef = useRef<FlatList<Track>>(null);
+  const settled = useRef(!start);
+  /** The list itself starts at a whole row; the rest of the way before it's drawn. */
+  const settle = () => {
+    if (settled.current) return;
+    settled.current = true;
+    queueMicrotask(() => {
+      const el = listRef.current?.getScrollableNode() as HTMLElement | undefined;
+      if (el) el.scrollTop = start!.top;
+    });
+  };
   const gutter = small ? 16 : 28;
   // What's left for the name decides how many tags show before "+2".
   const nameWidth = width - gutter * 2 - 90 - cols.producer - (cols.status ? 92 : 0) - (cols.tempo ? 132 : 0) - (cols.type ? 56 : 0) - (cols.added ? 84 : 0);
@@ -219,6 +268,8 @@ export function TrackTable({ title, icon, subtitle, tracks, manual, onOrder, row
     return () => window.removeEventListener('keydown', onKey);
   });
   const searching = searchOpen || !!query;
+  /** Clicked once more it shows everything again. */
+  const pickTag = (id: string) => setTag((t) => (t === id ? null : id));
   const head = (column: SortColumn) => ({ column, sort, onPress: () => setSort(nextSort(column, sort, manual)) });
 
   return (
@@ -316,6 +367,7 @@ export function TrackTable({ title, icon, subtitle, tracks, manual, onOrder, row
             {hasProducers || producer !== null ? (
               <ToolPill menu bare={small} label={small && producer === null ? '' : producerFilterLabel(producer)} hint="Produced by" icon={small ? <UserRound size={13} color={producer === null ? colors.textDim : colors.accentText} strokeWidth={2} /> : undefined} active={producer !== null} onPress={() => openProducerFilter(tracks, producer, setProducer)} />
             ) : null}
+            {tag ? <ToolPill clears label={tag.name} hint="Show all songs again" dot={tag.color} active onPress={() => setTag(null)} /> : null}
             <View style={[{ flexGrow: searching ? 0 : 1, flexBasis: 0 }, grow]} />
             <QuietButton
               label="Select"
@@ -384,7 +436,13 @@ export function TrackTable({ title, icon, subtitle, tracks, manual, onOrder, row
       <FlatList
         data={visible}
         keyExtractor={(t) => t.id}
-        renderItem={({ item, index }) => (
+        // Every row's place is known, so a list can open where it was left (place.ts).
+        getItemLayout={(_, index) => ({ length: ROW_H, offset: ROW_H * index, index })}
+        initialScrollIndex={start?.row}
+        onContentSizeChange={settle}
+        ref={listRef}
+        renderItem={({ item, index }) => {
+          const row = (
           <Row
             track={item}
             index={index}
@@ -401,9 +459,18 @@ export function TrackTable({ title, icon, subtitle, tracks, manual, onOrder, row
             onSelect={selecting ? toggle : setSelected}
             onRange={selecting ? undefined : pickRange}
             onProducer={selecting ? undefined : setProducer}
+            onTag={selecting || isPhoneBrowser ? undefined : pickTag}
             onBulkMenu={selecting && pickedIds.length > 1 && pickedIds.includes(item.id) ? bulkMenu : undefined}
           />
-        )}
+          );
+          return isPhoneBrowser ? (
+            <SwipeToQueue id={item.id} off={selecting}>
+              {row}
+            </SwipeToQueue>
+          ) : (
+            row
+          );
+        }}
         ListEmptyComponent={
           loaded ? (
             filtered ? (
@@ -439,6 +506,7 @@ const Row = memo(function Row({
   onSelect,
   onRange,
   onProducer,
+  onTag,
   onBulkMenu,
 }: {
   track: Track;
@@ -460,6 +528,8 @@ const Row = memo(function Row({
   onRange?: (id: string) => void;
   /** Clicking who produced it shows only theirs. */
   onProducer?: (name: string) => void;
+  /** Clicking one of its tags shows only songs with that. */
+  onTag?: (id: string) => void;
   /** Set when this row is one of several picked songs: right-click acts on all of them. */
   onBulkMenu?: () => void;
 }) {
@@ -567,7 +637,7 @@ const Row = memo(function Row({
                 <Text style={styles.chipText}>{tight ? stemCount : stemCountLabel(stemCount)}</Text>
               </View>
             ) : null}
-            {track.tagIds.length ? <RowTags ids={track.tagIds} room={titleRoom - prodWidth - Math.min(track.title.length * 7.5, titleRoom * 0.55) - (stemCount ? (tight ? 40 : 70) : 0)} max={tight ? 72 : 120} /> : null}
+            {track.tagIds.length ? <RowTags ids={track.tagIds} room={titleRoom - prodWidth - Math.min(track.title.length * 7.5, titleRoom * 0.55) - (stemCount ? (tight ? 40 : 70) : 0)} max={tight ? 72 : 120} onPick={onTag} /> : null}
           </View>
           {parent ? (
             <Text numberOfLines={1} style={{ fontSize: 11, color: colors.textFaint, marginTop: 1 }}>
@@ -615,7 +685,7 @@ const Row = memo(function Row({
 });
 
 /** A song's tags beside its name, as many as fit in `room` pixels (always at least one). Long ones are cut short, and the rest become "+2" (hover lists them all). */
-function RowTags({ ids, room, max }: { ids: string[]; room: number; max: number }) {
+function RowTags({ ids, room, max, onPick }: { ids: string[]; room: number; max: number; onPick?: (id: string) => void }) {
   const all = useLibrary((s) => s.tags);
   const tags = ids.map((id) => all.find((t) => t.id === id)).filter((t) => !!t);
   if (!tags.length) return null;
@@ -630,14 +700,36 @@ function RowTags({ ids, room, max }: { ids: string[]; room: number; max: number 
   return (
     <View {...({ dataSet: { hint: tags.map((t) => t.name).join(', ') } } as object)} style={styles.tags}>
       {tags.slice(0, shown).map((t) => (
-        <View key={t.id} style={[styles.chip, styles.tag, { maxWidth: max }]}>
-          <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: t.color, flexShrink: 0 }} />
-          <Text numberOfLines={1} style={[styles.chipText, { flexShrink: 1, color: '#B9B7B1' }]}>
-            {t.name}
-          </Text>
-        </View>
+        <RowTag key={t.id} tag={t} max={max} onPick={onPick} />
       ))}
       {tags.length > shown ? <Text style={[styles.chipText, { flexShrink: 0 }]}>+{tags.length - shown}</Text> : null}
+    </View>
+  );
+}
+
+/** Pointed at, it fills with its color; clicked, the list shows only songs with it. */
+function RowTag({ tag, max, onPick }: { tag: TagType; max: number; onPick?: (id: string) => void }) {
+  const [hover, setHover] = useState(false);
+  const lit = hover && !!onPick;
+  const events = onPick
+    ? {
+        onMouseEnter: () => setHover(true),
+        onMouseLeave: () => setHover(false),
+        onPointerDown: (e: PointerEvent) => e.stopPropagation(), // not a drag of the song
+        onClick: (e: MouseEvent) => {
+          e.stopPropagation(); // nor a click on it
+          if (e.detail < 2) onPick(tag.id);
+        },
+        role: 'button',
+        'aria-label': `Only songs tagged ${tag.name}`,
+      }
+    : {};
+  return (
+    <View {...dom(events)} style={[styles.chip, styles.tag, tagFade, { maxWidth: max }, lit && { backgroundColor: tag.color }]}>
+      <View style={[{ width: 6, height: 6, borderRadius: 3, flexShrink: 0, backgroundColor: lit ? inkOn(tag.color) : tag.color }, tagFade]} />
+      <Text numberOfLines={1} style={[styles.chipText, { flexShrink: 1, color: lit ? inkOn(tag.color) : '#B9B7B1' }, tagFade]}>
+        {tag.name}
+      </Text>
     </View>
   );
 }
@@ -741,15 +833,17 @@ function BulkButton({ action, compact, disabled }: { action: BulkAction; compact
 }
 
 /** `menu`: opens a panel under itself (chevron). */
-function ToolPill({ label, hint, icon, active, menu, bare, onPress }: { label: string; /** What it's called when only its icon shows. */ hint?: string; icon?: ReactNode; active?: boolean; menu?: boolean; /** No room for the chevron. */ bare?: boolean; onPress: () => void }) {
+function ToolPill({ label, hint, icon, active, menu, dot, clears, bare, onPress }: { label: string; /** What it's called when only its icon shows. */ hint?: string; icon?: ReactNode; active?: boolean; menu?: boolean; dot?: string; /** Pressing it takes the filter off. */ clears?: boolean; /** No room for the chevron. */ bare?: boolean; onPress: () => void }) {
   const [hover, setHover] = useState(false);
   return (
     <View
-      {...dom({ onClick: onPress, onMouseEnter: () => setHover(true), onMouseLeave: () => setHover(false), role: 'button', 'aria-label': label || hint, dataSet: { ...(menu ? { menuAnchor: 'left' } : null), ...(label ? null : { hint }) } })}
+      {...dom({ onClick: onPress, onMouseEnter: () => setHover(true), onMouseLeave: () => setHover(false), role: 'button', 'aria-label': label || hint, dataSet: { ...(menu ? { menuAnchor: 'left' } : null), ...(label && !clears ? null : { hint }) } })}
       style={[styles.pill, active ? { backgroundColor: colors.text } : hover ? { backgroundColor: colors.surfaceHigh } : null]}>
       {icon}
+      {dot ? <View style={{ width: 8, height: 8, borderRadius: 4, flexShrink: 0, backgroundColor: dot }} /> : null}
       {label ? <Text numberOfLines={1} style={{ flexShrink: 1, fontFamily: fonts.medium, fontSize: 12, color: active ? colors.accentText : colors.textDim }}>{label}</Text> : null}
       {menu && !bare ? <ChevronDown size={12} color={active ? colors.accentText : colors.textFaint} strokeWidth={2.2} style={{ marginRight: -3 }} /> : null}
+      {clears ? <X size={12} color={colors.accentText} strokeWidth={2.4} style={{ marginRight: -3 }} /> : null}
     </View>
   );
 }
@@ -789,6 +883,7 @@ const tickIn = {
 } as const;
 
 const fade = { transitionProperty: 'background-color, border-color', transitionDuration: '180ms' } as object;
+const tagFade = { transitionProperty: 'background-color, color', transitionDuration: '120ms' } as object;
 const grow = { transitionProperty: 'flex-grow', transitionDuration: '240ms', transitionTimingFunction: 'cubic-bezier(.2,.8,.2,1)' } as object;
 
 const styles = StyleSheet.create({
@@ -830,7 +925,7 @@ const styles = StyleSheet.create({
   colCell: { flexDirection: 'row', alignItems: 'center' },
   colBtn: { flexDirection: 'row', alignItems: 'center', gap: 2, height: 28, cursor: 'default' as 'auto' },
   colText: { fontFamily: fonts.medium, fontSize: 11, color: colors.textFaint },
-  row: { flexDirection: 'row', alignItems: 'center', height: 48, paddingHorizontal: 8, marginHorizontal: -8, borderRadius: 7, cursor: 'default' as 'auto', userSelect: 'none', WebkitUserSelect: 'none' } as object,
+  row: { flexDirection: 'row', alignItems: 'center', height: ROW_H, paddingHorizontal: 8, marginHorizontal: -8, borderRadius: 7, cursor: 'default' as 'auto', userSelect: 'none', WebkitUserSelect: 'none' } as object,
   dropLine: { position: 'absolute', left: 8, right: 8, height: 2, borderRadius: 1, backgroundColor: colors.on },
   num: { fontSize: 12, color: colors.textFaint, fontVariant: ['tabular-nums'], marginRight: 4 },
   cell: { fontSize: 12, color: colors.textDim },

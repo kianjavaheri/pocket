@@ -1,15 +1,19 @@
 import { router } from 'expo-router';
-import { Eye, Pause, Pin, Play, Repeat, Repeat1, SkipBack, SkipForward, Volume, Volume1, Volume2, VolumeX } from 'lucide-react-native';
+import { Headphones, Navigation, NotebookPen, Pause, Pin, Play, Repeat, Repeat1, SkipBack, SkipForward, Volume, Volume1, Volume2, VolumeX } from 'lucide-react-native';
 import { ActivityIndicator, StyleSheet, useWindowDimensions, View } from 'react-native';
 
 import { useCurrentTrack, usePlayer } from '@/stores/player';
 import { colors, fonts, formatDuration } from '@/theme';
 import { Cover } from '../Cover';
 import { DevicesButton, useElsewhere } from '../Devices';
+import { useGlide } from '../glide';
 import { IconButton, Text, Touchable } from '../primitives';
+import { QueueButton } from '../QueueButton';
 import { ShuffleButton } from '../ShuffleButton';
 import { Tooltip } from '../Tooltip';
+import type { SongView } from '../ViewSwitch';
 import { Slider } from './Slider';
+import { setSongView, useEverySongView } from './songView';
 import { followTrackInActiveTab } from './tabs';
 
 export const PLAYER_BAR_HEIGHT = 72;
@@ -69,10 +73,10 @@ export function PlayerBar() {
       {compact && has ? (
         // No room for the scrubber between the times: it runs along the top edge instead.
         <View style={styles.topSeek}>
-          <Slider label="Seek" value={duration ? position / duration : 0} disabled={!duration} onCommit={(v) => p.seek(v * duration)} />
+          <SongSlider />
         </View>
       ) : null}
-      <View style={[styles.side, compact && { maxWidth: undefined }]}>
+      <View style={[styles.side, compact && { maxWidth: '100%' }]}>
         {track ? (
           <Touchable onPress={() => router.push(`/track/${track.id}`)} style={styles.now}>
             <Cover title={track.title} url={track.coverUrl} size={42} radius={6} />
@@ -96,7 +100,7 @@ export function PlayerBar() {
               tooltip={followPlayback ? 'Follow playing song: on — updates track tab' : 'Follow playing song: off'}
               active={followPlayback}
               onPress={toggleFollow}>
-              <Eye size={15} color={followPlayback ? colors.on : colors.textDim} strokeWidth={followPlayback ? 2.1 : 1.8} />
+              <Navigation size={14} color={followPlayback ? colors.on : colors.textDim} fill={followPlayback ? colors.on : 'none'} strokeWidth={1.9} />
             </ModeButton>
             <ModeButton
               label={stayOnTrack ? 'Stay on current song' : 'Play next in list'}
@@ -119,7 +123,7 @@ export function PlayerBar() {
       <View style={[styles.center, compact && styles.fixed]}>
         <View style={[styles.controls, compact && { gap: 4 }]}>
           <ShuffleButton size={30} iconSize={15} />
-          <IconButton label="Previous" onPress={p.previous} size={30}>
+          <IconButton label="Previous" onPress={() => p.previous()} size={30}>
             <SkipBack size={16} color={canPrev ? colors.text : colors.textFaint} fill={canPrev ? colors.text : colors.textFaint} />
           </IconButton>
           <Touchable onPress={p.toggle} disabled={!has} accessibilityLabel={playing ? 'Pause' : 'Play'} style={[styles.play, !has && { backgroundColor: colors.surfaceHigh }]}>
@@ -140,13 +144,15 @@ export function PlayerBar() {
         {compact ? null : (
           <View style={styles.scrub}>
             <Text style={styles.time}>{has ? formatDuration(position * 1000) : '–:––'}</Text>
-            <Slider label="Seek" value={duration ? position / duration : 0} disabled={!has || !duration} onCommit={(v) => p.seek(v * duration)} />
+            <SongSlider />
             <Text style={[styles.time, { textAlign: 'left' }]}>{has ? formatDuration(duration * 1000) : '–:––'}</Text>
           </View>
         )}
       </View>
 
       <View style={[styles.side, { justifyContent: 'flex-end' }, compact && styles.fixed]}>
+        {width < 720 ? null : <SongViews />}
+        <QueueButton size={28} iconSize={16} color={colors.textDim} />
         <DevicesButton size={28} iconSize={16} color={colors.textDim} />
         {/* Another device has its own. */}
         {elsewhere ? null : (
@@ -155,13 +161,43 @@ export function PlayerBar() {
               <VolIcon size={16} color={colors.textDim} strokeWidth={1.8} />
             </IconButton>
             {width < 520 ? null : (
-              <View style={{ width: width < 860 ? 72 : 104 }}>
+              <View style={{ width: width < 1100 ? 72 : 104 }}>
                 <Slider label="Volume" value={muted ? 0 : volume} onChange={p.setVolume} />
               </View>
             )}
           </>
         )}
       </View>
+    </View>
+  );
+}
+
+function SongSlider() {
+  const position = usePlayer((s) => s.position);
+  const duration = usePlayer((s) => (s.queue.length ? s.duration : 0));
+  const running = usePlayer((s) => s.playing && !s.buffering);
+  const until = usePlayer((s) => (s.loop && s.loop.trackId === s.queue[s.index]?.trackId ? s.loop.end : undefined));
+  const glide = useGlide({ position, duration, running, until });
+  return <Slider label="Seek" value={duration ? position / duration : 0} glide={glide} disabled={!duration} onCommit={(v) => usePlayer.getState().seek(v * duration)} />;
+}
+
+const VIEWS: { id: SongView; label: string; icon: typeof Headphones; tip: string }[] = [
+  { id: 'listen', label: 'Listen', icon: Headphones, tip: 'Listen — songs in every tab: cover and controls' },
+  { id: 'details', label: 'Review', icon: NotebookPen, tip: 'Review — songs in every tab: waveform, notes, versions' },
+];
+
+/** How songs look in all tabs. (On a song's page there's one for its own tab.) */
+function SongViews() {
+  const view = useEverySongView();
+  return (
+    <View accessibilityRole="tablist" style={styles.views}>
+      {VIEWS.map(({ id, label, icon: Icon, tip }) => (
+        <Tooltip key={id} text={tip}>
+          <Touchable accessibilityRole="tab" accessibilityLabel={`${label} in all tabs`} aria-selected={view === id} onPress={() => setSongView(id)} style={[styles.view, view === id && { backgroundColor: '#3A3A40' }]}>
+            <Icon size={14} color={view === id ? colors.text : colors.textDim} strokeWidth={1.9} />
+          </Touchable>
+        </Tooltip>
+      ))}
     </View>
   );
 }
@@ -195,6 +231,8 @@ const styles = StyleSheet.create({
   side: { flex: 1, minWidth: 0, maxWidth: 360, flexDirection: 'row', alignItems: 'center', gap: 6 },
   now: { flexDirection: 'row', alignItems: 'center', gap: 10, flexShrink: 1, minWidth: 0, paddingRight: 4 },
   modeButtons: { flexDirection: 'row', alignItems: 'center', gap: 2, flexShrink: 0 },
+  views: { flexDirection: 'row', height: 26, borderRadius: 13, padding: 2, marginRight: 4, backgroundColor: colors.surfaceHigh },
+  view: { width: 30, height: 22, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
   activeDot: { position: 'absolute', bottom: 1, width: 4, height: 4, borderRadius: 2, backgroundColor: colors.on },
   center: { flex: 1.4, alignItems: 'center', gap: 4, maxWidth: 560, marginHorizontal: 'auto' },
   controls: { flexDirection: 'row', alignItems: 'center', gap: 14 },

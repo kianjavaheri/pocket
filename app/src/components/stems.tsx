@@ -319,6 +319,8 @@ export function openMoveToSong(track: Track, currentSongId?: string | null, as: 
 function SongPicker({ exclude, onPick }: { exclude: string[]; onPick: (song: Track) => void }) {
   const tracks = useLibrary((s) => s.tracks);
   const [q, setQ] = useState('');
+  /** As tall as with all songs in it, whatever is typed. */
+  const [tall, setTall] = useState(0);
   const list = useMemo(() => {
     const query = q.trim().toLowerCase();
     return tracks.filter((t) => !exclude.includes(t.id) && (!query || t.title.toLowerCase().includes(query))).slice(0, 200);
@@ -331,23 +333,25 @@ function SongPicker({ exclude, onPick }: { exclude: string[]; onPick: (song: Tra
           <Search size={13} color={colors.textFaint} strokeWidth={2} />
         </View>
       </View>
-      <SheetScroll max={web ? 320 : 380} reserve={54}>
-        {list.map((t) => (
-          <Touchable
-            key={t.id}
-            onPress={() => {
-              ui.dismiss();
-              onPick(t);
-            }}
-            style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: web ? 5 : 7 }}>
-            <Cover title={t.title} url={t.coverUrl} size={web ? 26 : 34} radius={5} />
-            <Text numberOfLines={1} style={{ flex: 1, fontFamily: fonts.medium, fontSize: web ? 13 : 15, color: colors.text }}>
-              {t.title}
-            </Text>
-          </Touchable>
-        ))}
-        {!list.length ? <Text variant="caption" style={{ paddingVertical: 12 }}>No songs match.</Text> : null}
-      </SheetScroll>
+      <View onLayout={(e) => setTall(Math.max(tall, e.nativeEvent.layout.height))} style={{ minHeight: tall }}>
+        <SheetScroll max={web ? 320 : 380} reserve={54}>
+          {list.map((t) => (
+            <Touchable
+              key={t.id}
+              onPress={() => {
+                ui.dismiss();
+                onPick(t);
+              }}
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: web ? 5 : 7 }}>
+              <Cover title={t.title} url={t.coverUrl} size={web ? 26 : 34} radius={5} />
+              <Text numberOfLines={1} style={{ flex: 1, fontFamily: fonts.medium, fontSize: web ? 13 : 15, color: colors.text }}>
+                {t.title}
+              </Text>
+            </Touchable>
+          ))}
+          {!list.length ? <Text variant="caption" style={{ paddingVertical: 12 }}>No songs match.</Text> : null}
+        </SheetScroll>
+      </View>
     </View>
   );
 }

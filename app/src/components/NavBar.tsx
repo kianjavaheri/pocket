@@ -57,5 +57,5 @@ const styles = StyleSheet.create({
   wrap: { position: 'absolute', left: 0, right: 0, bottom: 0 },
   fade: { position: 'absolute', left: 0, right: 0, bottom: 0, backgroundImage: 'linear-gradient(to bottom, rgba(10,10,11,0), rgba(10,10,11,0.9) 26%, rgb(10,10,11) 42%)' },
   row: { flexDirection: 'row', paddingHorizontal: 6 },
-  item: { flex: 1, height: NAV_H, alignItems: 'center', justifyContent: 'center', gap: 5, paddingTop: 5 },
+  item: { flex: 1, height: NAV_H, alignItems: 'center', justifyContent: 'center', gap: 5, paddingTop: 9 },
 });

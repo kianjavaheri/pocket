@@ -10,7 +10,7 @@ export const TAB_BAR_H = 62;
 export const NOW_PLAYING_H = 62;
 export const LIVE_SIDE = 8;
 /** The plain tab bar (NavBar.tsx), above the home indicator's space. */
-export const NAV_H = 56;
+export const NAV_H = 60;
 /** Matches the system tab bar's side margins and its gap above the bar (measured on device). */
 export const CHROME_SIDE = 18;
 export const CHROME_GAP = 10;

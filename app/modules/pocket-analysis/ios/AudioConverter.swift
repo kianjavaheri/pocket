@@ -8,7 +8,8 @@ enum AudioConverter {
     init(_ message: String) { errorDescription = message }
   }
 
-  static func toWav(_ source: URL, _ dest: URL, bits: Int) async throws {
+  /// `rate`: another one than its own.
+  static func toWav(_ source: URL, _ dest: URL, bits: Int, rate wanted: Int? = nil) async throws {
     let asset = AVURLAsset(url: source, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
     let tracks: [AVAssetTrack]
     do {
@@ -21,7 +22,7 @@ enum AudioConverter {
     guard let format = formats.first, let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee, asbd.mSampleRate > 0 else {
       throw Failure("This file couldn't be read.")
     }
-    let rate = Int(asbd.mSampleRate.rounded())
+    let rate = wanted ?? Int(asbd.mSampleRate.rounded())
     let channels = max(1, min(2, Int(asbd.mChannelsPerFrame)))
 
     let reader = try AVAssetReader(asset: asset)
@@ -67,6 +68,38 @@ enum AudioConverter {
       try? FileManager.default.removeItem(at: dest)
       throw error
     }
+  }
+
+  /// How loud the file is, `perSecond` times a second: 0 to 255, where 255 is its loudest moment.
+  static func loudness(_ source: URL, perSecond: Int) throws -> Data {
+    let file = try AVAudioFile(forReading: source)
+    let rate = file.processingFormat.sampleRate
+    let step = rate / Double(max(1, perSecond))
+    let count = Int((Double(file.length) / step).rounded(.up))
+    guard count > 0, let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 65_536) else { return Data() }
+    var peaks = [Float](repeating: 0, count: count)
+    var at = 0
+    while file.framePosition < file.length {
+      try file.read(into: buf)
+      let n = Int(buf.frameLength)
+      guard n > 0, let data = buf.floatChannelData else { break }
+      for c in 0..<Int(file.processingFormat.channelCount) {
+        let samples = data[c]
+        var i = 0
+        while i < n {
+          let b = min(count - 1, Int(Double(at + i) / step))
+          let end = min(n, max(i + 1, Int((Double(b + 1) * step).rounded(.up)) - at))
+          var top = peaks[b]
+          while i < end { top = max(top, abs(samples[i])); i += 1 }
+          peaks[b] = top
+        }
+      }
+      at += n
+    }
+    let top = peaks.max() ?? 0
+    // Nothing to hear in it: all zeros.
+    guard top > 0.0005 else { return Data(count: count) }
+    return Data(peaks.map { UInt8(min(255, ($0 / top * 255).rounded())) })
   }
 
   private static func header(rate: Int, channels: Int, bits: Int, bytes: Int) -> Data {

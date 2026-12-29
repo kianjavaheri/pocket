@@ -5,6 +5,9 @@ import { isDesktop } from './desktop';
 export const isPhoneBrowser =
   typeof window !== 'undefined' && !isDesktop && window.matchMedia('(pointer: coarse)').matches && Math.min(window.screen.width, window.screen.height) < 600;
 
+/** Used with fingers: a phone, or a tablet without a mouse. The editor for a mouse and a keyboard is no use there. */
+export const isTouchBrowser = typeof window !== 'undefined' && !isDesktop && window.matchMedia('(pointer: coarse)').matches;
+
 /** What a page in a phone's browser needs to behave: no zooming in on a field that's tapped, no pulling the page around. */
 export function installPhoneStyle() {
   if (!isPhoneBrowser || document.getElementById('pocket-phone')) return;
@@ -19,4 +22,10 @@ export function installPhoneStyle() {
     input, textarea, select { font-size: 16px !important; }
   `;
   document.head.appendChild(style);
+  // Safari pushes the page up for the keyboard, and doesn't always bring it back. The page itself never scrolls.
+  document.addEventListener('focusout', () =>
+    setTimeout(() => {
+      if (!/^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName ?? '')) window.scrollTo(0, 0);
+    }, 60),
+  );
 }

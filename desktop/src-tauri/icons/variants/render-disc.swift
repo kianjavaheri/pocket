@@ -1,7 +1,7 @@
 import AppKit
 import ImageIO
 // Windows icons: the glyph (pocket-glyph.svg) on a circle just big enough to hold the ball. No tile.
-// Writes ../icon.ico plus win-dark.png and win-light.png here (and copies for the in-app picker).
+// Writes ../icon.ico (dark) plus win-light.ico, win-dark.png and win-light.png here (and copies for the in-app picker).
 // usage: swift render-disc.swift   (from this folder)
 let space = CGColorSpace(name: CGColorSpace.sRGB)!
 let rgb = { (r: Double, g: Double, b: Double) in CGColor(srgbRed: r / 255, green: g / 255, blue: b / 255, alpha: 1) }
@@ -41,8 +41,8 @@ func draw(_ px: Int, dark: Bool) -> Data {
 }
 
 /// Each size drawn on its own (sharper than shrinking), including those of 125% and 150% displays.
-func ico(_ sizes: [Int]) -> Data {
-  let images = sizes.map { draw($0, dark: true) }
+func ico(_ sizes: [Int], dark: Bool) -> Data {
+  let images = sizes.map { draw($0, dark: dark) }
   var d = Data()
   func u16(_ v: Int) { withUnsafeBytes(of: UInt16(v).littleEndian) { d.append(contentsOf: $0) } }
   func u32(_ v: Int) { withUnsafeBytes(of: UInt32(v).littleEndian) { d.append(contentsOf: $0) } }
@@ -57,7 +57,9 @@ func ico(_ sizes: [Int]) -> Data {
 }
 
 func write(_ data: Data, _ path: String) { try! data.write(to: URL(fileURLWithPath: path)) }
-write(ico([16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 96, 128, 256]), "../icon.ico")
+let sizes = [16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 96, 128, 256]
+write(ico(sizes, dark: true), "../icon.ico")
+write(ico(sizes, dark: false), "win-light.ico")
 write(draw(512, dark: true), "win-dark.png")
 write(draw(512, dark: false), "win-light.png")
 write(draw(192, dark: true), "../../../../app/assets/images/icon-windows-dark.png")

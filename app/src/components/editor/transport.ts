@@ -1,9 +1,10 @@
 // Plays the track straight from the decoded files: what's heard here is what gets saved.
 import * as E from '@shared/edit';
 
+import { isTouchBrowser } from '@/lib/device';
 import { usePlayer } from '@/stores/player';
 import { sourceOf } from './sources';
-import { total, useEditor } from './store';
+import { clipAround, total, useEditor } from './store';
 
 /** A web view's connection to the speakers goes silent when it idles for long: a new one is made instead. */
 const REST_MS = 20_000;
@@ -16,7 +17,8 @@ let tick: ReturnType<typeof setInterval> | undefined;
 
 /** One pass over the track: from `pos` at the audio clock's `at`, up to `until`. */
 type Pass = { at: number; pos: number; until: number };
-let run: { out: GainNode; nodes: Set<AudioBufferSourceNode>; passes: Pass[] } | null = null;
+type Run = { out: GainNode; nodes: Set<AudioBufferSourceNode>; passes: Pass[]; /** It has come out of the speakers. */ heard: boolean };
+let run: Run | null = null;
 let head = 0;
 
 const level = () => {
@@ -32,6 +34,9 @@ usePlayer.subscribe((s, p) => {
 function audio(): AudioContext {
   clearTimeout(resting);
   if (!ctx) {
+    // iPhone: music, so the silent switch doesn't mute it.
+    const session = (navigator as { audioSession?: { type: string } }).audioSession;
+    if (session && isTouchBrowser) session.type = 'playback';
     ctx = new AudioContext({ latencyHint: 'interactive' });
     master = ctx.createGain();
     master.gain.value = level();
@@ -40,8 +45,13 @@ function audio(): AudioContext {
   return ctx;
 }
 
+/** On a phone: the clip that goes round and round, while it does. */
+let turn: { start: number; end: number } | null = null;
+export const looping = () => turn;
+
 /** What goes round: the selected clips, or everything. */
 function range(): { start: number; end: number } {
+  if (turn) return turn;
   const { edit, sel } = useEditor.getState();
   const mine = edit.clips.filter((c) => sel.includes(c.id));
   if (!mine.length) return { start: 0, end: total() };
@@ -82,6 +92,7 @@ export function play(from = position()) {
   const p = usePlayer.getState();
   if (p.playing && !p.elsewhere) p.toggle();
   const { loop } = useEditor.getState();
+  turn = loop && isTouchBrowser ? clipAround(from) : null;
   const r = loop ? range() : { start: 0, end };
   // Past the end, or outside of what goes round: from its beginning.
   if (from >= r.end - 0.01 || from < r.start) from = r.start;
@@ -90,11 +101,19 @@ export function play(from = position()) {
   out.gain.setValueAtTime(0, at);
   out.gain.linearRampToValueAtTime(1, at + SOFT);
   out.connect(master!);
-  run = { out, nodes: new Set(), passes: [] };
+  const mine: Run = (run = { out, nodes: new Set(), passes: [], heard: false });
   schedule(from, r.end, at);
   head = from;
   tick = setInterval(onTick, 60);
   if (!useEditor.getState().playing) useEditor.setState({ playing: true });
+  // Waking the speakers takes a moment, and what moves along with it has to wait for that.
+  const listen = () => {
+    if (run !== mine || !ctx) return;
+    if (ctx.currentTime - (ctx.outputLatency || 0) < at) return void requestAnimationFrame(listen);
+    mine.heard = true;
+    if (isTouchBrowser) useEditor.setState((s) => ({ moved: s.moved + 1 }));
+  };
+  listen();
 }
 
 function onTick() {
@@ -133,6 +152,9 @@ function rest() {
     ctx = null;
   }, REST_MS);
 }
+
+/** Whether it can be heard already. */
+export const running = () => !!run?.heard;
 
 export function position(): number {
   if (!run || !ctx) return head;
@@ -182,3 +204,6 @@ useEditor.subscribe((s, p) => {
   heard = s.edit;
   refresh();
 });
+
+// A phone silences pages you aren't looking at. Stopped, it goes on from there when you're back.
+if (isTouchBrowser) document.addEventListener('visibilitychange', () => document.hidden && pause());

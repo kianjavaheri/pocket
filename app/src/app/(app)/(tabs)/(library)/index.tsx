@@ -1,7 +1,7 @@
 import { type Track } from '@shared/types';
 import { router } from 'expo-router';
 import { ArrowUpDown, CheckCheck, CircleArrowDown, CircleCheck, Cloud, ListTodo, Search, Tag as TagIcon, UserRound } from 'lucide-react-native';
-import { useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { FlatList, RefreshControl, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import Animated, { FadeIn } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -9,7 +9,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { openTagActions, openTrackActions } from '@/components/actions';
 import { useBottomChrome } from '@/components/bottomChrome';
 import { IconButton, Text, Touchable } from '@/components/primitives';
-import { SELECT_BAR_H, SelectActions, SelectHeader, useSelection } from '@/components/SelectMode';
+import { SELECT_BAR_H, SelectActions, SelectHeader, SelectionContext, useSelection } from '@/components/SelectMode';
 import { usePullToRefresh } from '@/components/pullToRefresh';
 import { ShuffleButton } from '@/components/ShuffleButton';
 import { TrackRow } from '@/components/TrackRow';
@@ -55,6 +55,10 @@ export default function Library() {
   const visibleIds = useMemo(() => visible.map((t) => t.id), [visible]);
   const sel = useSelection(visibleIds);
 
+  const { start, toggle } = sel;
+  const onPress = useCallback((_: Track, index: number) => onTrackPress(visible, index), [visible]);
+  const onMenu = useCallback((t: Track) => openTrackActions(t, { extra: [selectAction(() => start(t.id))] }), [start]);
+
   const closeSearch = () => {
     setQuery('');
     setSearching(false);
@@ -90,7 +94,7 @@ export default function Library() {
             </Touchable>
           </Animated.View>
         ) : (
-          <Animated.View entering={FadeIn.duration(160)} style={styles.titleRow}>
+          <View style={styles.titleRow}>
             <Text style={styles.title}>Library</Text>
             <View style={{ flexDirection: 'row', gap: 4 }}>
               {visible.length > 1 ? (
@@ -108,7 +112,7 @@ export default function Library() {
                 <ArrowUpDown size={20} color={colors.text} strokeWidth={1.8} />
               </IconButton>
               {visible.length ? (
-                <IconButton label="Select songs" size={44} onPress={() => sel.start()}>
+                <IconButton label="Select songs" size={44} instant onPress={() => start()}>
                   <CircleCheck size={20} color={colors.text} strokeWidth={1.8} />
                 </IconButton>
               ) : null}
@@ -117,7 +121,7 @@ export default function Library() {
               </IconButton>
               <TodoButton />
             </View>
-          </Animated.View>
+          </View>
         )}
 
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.pills} style={{ flexGrow: 0 }}>
@@ -173,31 +177,25 @@ export default function Library() {
         </ScrollView>
       </View>
 
-      <FlatList
-        data={visible}
-        keyExtractor={(t) => t.id}
-        renderItem={({ item, index }) => (
-          <TrackRow
-            track={item}
-            picked={sel.selecting ? sel.picked.includes(item.id) : undefined}
-            onPress={() => (sel.selecting ? sel.toggle(item.id) : onTrackPress(visible, index))}
-            onMenu={() => openTrackActions(item, { extra: [selectAction(() => sel.start(item.id))] })}
-          />
-        )}
-        extraData={sel.picked}
-        ListHeaderComponent={
-          <>
-            <UploadTray />
-            <StemReviewBanner />
-          </>
-        }
-        ListEmptyComponent={loaded ? <EmptyState filtered={!!query || filtering} error={error} /> : undefined}
-        contentInsetAdjustmentBehavior="never"
-        contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: bottom + (sel.selecting ? SELECT_BAR_H + 10 : 0) }}
-        refreshControl={<RefreshControl {...pull} tintColor={colors.textDim} />}
-        keyboardShouldPersistTaps="handled"
-        keyboardDismissMode="on-drag"
-      />
+      <SelectionContext value={sel.context}>
+        <FlatList
+          data={visible}
+          keyExtractor={(t) => t.id}
+          renderItem={({ item, index }) => <TrackRow track={item} index={index} onPress={onPress} onPick={toggle} onMenu={onMenu} />}
+          ListHeaderComponent={
+            <>
+              <UploadTray />
+              <StemReviewBanner />
+            </>
+          }
+          ListEmptyComponent={loaded ? <EmptyState filtered={!!query || filtering} error={error} /> : undefined}
+          contentInsetAdjustmentBehavior="never"
+          contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: bottom + (sel.selecting ? SELECT_BAR_H + 10 : 0) }}
+          refreshControl={<RefreshControl {...pull} tintColor={colors.textDim} />}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+        />
+      </SelectionContext>
       {sel.selecting ? <SelectActions ids={sel.picked} onDone={sel.stop} /> : null}
     </View>
   );

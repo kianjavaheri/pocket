@@ -61,7 +61,7 @@ export async function openVideo(video: PickedVideo): Promise<OpenFile> {
   return decoded(file, 48_000, 16);
 }
 
-const tooLong = (what: string) => `${what} can be up to ${MAX_MINUTES} minutes long on the computer.`;
+const tooLong = (what: string) => `${what} can be up to ${MAX_MINUTES} minutes long here.`;
 
 async function decoded(blob: Blob, rate: number, bits: 16 | 24): Promise<OpenFile> {
   let audio: AudioBuffer;

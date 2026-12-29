@@ -5,6 +5,9 @@ import { Platform, type ViewProps } from 'react-native';
 export type RemoteCommand = { command: 'play' | 'pause' | 'toggle' | 'next' | 'previous' | 'seek'; position?: number };
 export type PlayerStatus = { position: number; duration: number; playing: boolean };
 
+/** A stretch of a file on the editor's track, in samples (EditMixer.swift). */
+export type EditPiece = { uri: string; from: number; frames: number; at: number; gain: number; fadeIn: number; fadeOut: number };
+
 type Native = {
   load(uri: string, at: number, loopStart: number | null, loopEnd: number | null): Promise<number>;
   play(): Promise<void>;
@@ -15,8 +18,17 @@ type Native = {
   stop(): Promise<void>;
   status(): Promise<PlayerStatus>;
   setNowPlaying(meta: Record<string, string>, canNext: boolean, canPrevious: boolean): Promise<void>;
+  /** The little tick felt on taps. Not in older builds. */
+  tick?(): Promise<void>;
   /** Not in builds from before the devices menu. */
   route?(): Promise<{ name: string }>;
+  /** Not in builds from before the phone had an editor. */
+  editPlay?(pieces: EditPiece[], rate: number, at: number, /** Start and end, in seconds: goes round there. */ loop: [number, number] | null): Promise</** Where it is, now that it can be heard. */ number>;
+  editPause?(): Promise<number>;
+  editStatus?(): Promise<{ position: number; playing: boolean }>;
+  editWrite?(pieces: EditPiece[], rate: number, channels: number, bits: number, float: boolean, dest: string): Promise<void>;
+  /** It stopped by itself: at the end, or for a call. */
+  addListener(event: 'onEditStop', cb: (e: { position: number; ended: boolean }) => void): EventSubscription;
   addListener(event: 'onRoute', cb: (e: { name: string }) => void): EventSubscription;
   addListener(event: 'onEnded', cb: () => void): EventSubscription;
   addListener(event: 'onRemote', cb: (e: RemoteCommand) => void): EventSubscription;

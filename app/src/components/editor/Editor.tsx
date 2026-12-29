@@ -1,11 +1,11 @@
 import * as E from '@shared/edit';
 import { formatDuration } from '@shared/design';
-import type { Track as Song } from '@shared/types';
 import { useFocusEffect } from 'expo-router';
 import {
   ChevronLeft,
-  FoldHorizontal,
   FolderOpen,
+  FoldHorizontal,
+  Layers,
   Library,
   Magnet,
   Maximize2,
@@ -21,6 +21,7 @@ import {
   RotateCcw,
   Scissors,
   SquareDashedMousePointer,
+  Trash2,
   Undo2,
   Volume2,
   VolumeX,
@@ -29,7 +30,6 @@ import {
 } from 'lucide-react-native';
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 
-import { SongPicker } from '@/components/tools/SongPicker';
 import { BetaTag } from '@/components/tools/BetaTag';
 import { fmtBytes } from '@/components/settingsActions';
 import { api } from '@/lib/api';
@@ -37,17 +37,18 @@ import { isMacDesktop, modKey } from '@/lib/desktop';
 import { pageKeys } from '@/lib/pageKeys';
 import { kv } from '@/lib/storage';
 import { useAuth } from '@/stores/auth';
-import { useDroppedFiles } from '@/stores/droppedFiles';
 import { trackById as songsOf } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
 import { ui } from '@/stores/ui';
 import { colors } from '@/theme';
+import { pickSong, projectMenu, startWorking, useArrivals, useQuietPlayer } from './common';
 import { installEditorCss } from './css';
 import { ExportButton, exportByKey } from './Export';
-import { copyProject, deleteProject, leave, loadProjects, openProject, type Project, renameProject, saveNow, sizeOf, useProjects } from './projects';
-import { type SavedSource, type Source, sourceOf } from './sources';
+import { clock, DB_MAX, DB_MIN, toDb, toGain, wavePath, when } from './look';
+import { pickFiles } from './pickFiles';
+import { leave, loadProjects, openProject, type Project, saveNow, sizeOf, useProjects } from './projects';
+import { type Source, sourceOf } from './sources';
 import {
-  addFiles,
   addSong,
   change,
   copy,
@@ -65,8 +66,8 @@ import {
   undo,
   useEditor,
 } from './store';
-import { clock, Timeline } from './timeline';
-import { pause, position, seek, stop, toggle } from './transport';
+import { Timeline } from './timeline';
+import { position, seek, stop, toggle } from './transport';
 
 installEditorCss();
 
@@ -96,74 +97,30 @@ const TOOLS: { id: Tool; label: string; key: string; icon: typeof Scissors }[] =
   { id: 'select', label: 'Select', key: 'E', icon: SquareDashedMousePointer },
 ];
 
-const pickFiles = () => {
-  const input = document.createElement('input');
-  input.type = 'file';
-  input.multiple = true;
-  input.accept = 'audio/*,video/*,.wav,.aif,.aiff,.flac,.mkv,.mov,.m4v';
-  input.onchange = () => addFiles([...(input.files ?? [])]);
-  input.click();
-};
-const pickSong = () =>
-  ui.custom({
-    title: 'Add from your library',
-    centered: true,
-    width: 420,
-    render: () => (
-      <SongPicker
-        onPick={(t) => {
-          ui.dismiss();
-          if (t.currentVersion) void addSong(t, t.currentVersion);
-        }}
-      />
-    ),
-  });
-
-/** "Open in editor" on a song: a project of its own, unless the one that's open has the song in it. */
-async function openSong(t: Song) {
-  if (useEditor.getState().edit.sources.some((id) => sourceOf(id).song?.id === t.id)) return;
-  if (t.currentVersion && (await leave())) void addSong(t, t.currentVersion);
-}
-
 export function Editor() {
   const empty = useEditor((s) => !s.edit.sources.length && !s.edit.clips.length);
   const opening = useEditor((s) => s.opening);
   const undoable = useEditor((s) => s.past.length > 0);
-  const dropped = useDroppedFiles((s) => s.files);
-  const wanted = useDroppedFiles((s) => s.song);
   const [view, setView] = useState<Timeline | null>(null);
 
-  useEffect(() => {
-    if (!dropped.length) return;
-    useDroppedFiles.setState({ files: [] });
-    addFiles(dropped);
-  }, [dropped]);
-  useEffect(() => {
-    if (!wanted) return;
-    useDroppedFiles.setState({ song: null });
-    void openSong(wanted);
-  }, [wanted]);
-
+  useArrivals();
+  useQuietPlayer();
   useFocusEffect(
     useCallback(() => {
-      const keys = (e: KeyboardEvent) => onKey(e, view);
+      const keys = (e: KeyboardEvent) => {
+        const used = onKey(e, view);
+        if (used) startWorking();
+        return used;
+      };
       pageKeys.current = keys;
       return () => {
         if (pageKeys.current === keys) pageKeys.current = null;
       };
     }, [view]),
   );
-  useFocusEffect(
-    useCallback(() => {
-      // The player's bar isn't shown here, so nothing plays that you couldn't stop.
-      const p = usePlayer.getState();
-      if (p.playing && !p.elsewhere) p.toggle();
-      return () => pause();
-    }, []),
-  );
-
   return (
-    <div className="ed">
+    // (When it's let go: the bar below goes away then, and nothing should move under a button that's being pressed.)
+    <div className="ed" onPointerUpCapture={(e) => !(e.target as HTMLElement).closest('.ed-head') && setTimeout(startWorking)}>
       <Head empty={empty} />
       <Problems />
       {empty ? (
@@ -185,7 +142,7 @@ export function Editor() {
 function onKey(e: KeyboardEvent, view: Timeline | null): boolean {
   const mod = e.metaKey || e.ctrlKey;
   const key = e.key.toLowerCase();
-  const { edit, sel } = useEditor.getState();
+  const { edit, sel, opening } = useEditor.getState();
   if (mod) {
     if (key === 's') {
       if (edit.sources.length) void saveNow().then(() => useEditor.getState().saved === 'yes' && ui.toast('Project saved'));
@@ -204,13 +161,15 @@ function onKey(e: KeyboardEvent, view: Timeline | null): boolean {
     if (key === 'v') return (paste(position()), true);
     return false;
   }
+  // Never the song below, also with nothing on the track yet.
+  if (e.key === ' ') {
+    if (!e.repeat && edit.clips.length) toggle();
+    return edit.sources.length > 0 || opening.length > 0;
+  }
   if (!edit.clips.length) return false;
   const tool = TOOLS.find((t) => t.key.toLowerCase() === key);
   if (tool && !e.altKey) return (useEditor.setState({ tool: tool.id }), true);
   switch (e.key) {
-    case ' ':
-      if (!e.repeat) toggle();
-      return true;
     case 'Backspace':
     case 'Delete':
       if (!e.repeat) remove();
@@ -369,26 +328,6 @@ function Start({ opening, undoable }: { opening: string[]; undoable: boolean }) 
   );
 }
 
-function projectMenu(p: Project) {
-  ui.actions({
-    title: p.name,
-    actions: [
-      { label: 'Open', onPress: () => void openProject(p) },
-      { label: 'Rename', onPress: () => void ui.prompt({ title: 'Rename project', initial: p.name, confirmLabel: 'Rename' }).then((name) => (name ? renameProject(p, name) : undefined)) },
-      { label: 'Duplicate', onPress: () => void copyProject(p) },
-      {
-        label: 'Delete',
-        destructive: true,
-        separatorBefore: true,
-        onPress: () =>
-          void ui
-            .confirm({ title: `Delete “${p.name}”?`, message: 'The project is deleted for good. Songs and files you made with it stay.', confirmLabel: 'Delete', destructive: true })
-            .then((yes) => (yes ? deleteProject(p) : undefined)),
-      },
-    ],
-  });
-}
-
 function Card({ p }: { p: Project }) {
   // The first video on the track gives the card its picture.
   const poster = p.edit.clips.map((c) => p.sources.find((s) => s.id === c.src)?.poster).find(Boolean);
@@ -442,28 +381,6 @@ function Clips({ p }: { p: Project }) {
     </svg>
   );
 }
-function wavePath(src: SavedSource, c: E.Clip, x: number, w: number): string {
-  if (!src.shape?.length || !src.frames) return `M${x} 48h${w}v4h${-w}z`;
-  const n = Math.max(2, Math.round(w / 5));
-  const top: string[] = [];
-  const under: string[] = [];
-  for (let i = 0; i < n; i++) {
-    const at = (f: number) => Math.floor(((c.in + (c.out - c.in) * f) / src.frames!) * src.shape!.length);
-    const loud = Math.max(1, ...src.shape.slice(at(i / n), Math.max(at(i / n) + 1, at((i + 1) / n)))) * Math.min(1, c.gain);
-    const px = (x + (w * i) / (n - 1)).toFixed(1);
-    top.push(`${px} ${(50 - loud * 0.4).toFixed(1)}`);
-    under.unshift(`${px} ${(50 + loud * 0.4).toFixed(1)}`);
-  }
-  return `M${[...top, ...under].join('L')}z`;
-}
-
-function when(t: number) {
-  const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  const ago = Math.round((day(new Date()) - day(new Date(t))) / 86_400_000);
-  if (ago <= 0) return new Date(t).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-  return ago === 1 ? 'Yesterday' : new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-}
-
 /** What couldn't be added, and why. It stays until it's closed: a message that goes by itself is easy to miss. */
 function Problems() {
   const problems = useEditor((s) => s.problems);
@@ -485,6 +402,8 @@ function Problems() {
   );
 }
 
+const ic = { size: 20, color: colors.text, strokeWidth: 1.6 };
+
 function Files() {
   const ids = useEditor((s) => s.edit.sources);
   const opening = useEditor((s) => s.opening);
@@ -494,11 +413,12 @@ function Files() {
     ui.actions({
       title: s.name,
       actions: [
-        { label: 'Put it on the track again', onPress: () => change(E.addSources(edit, [s], sourceOf)) },
+        { label: 'Put it on the track again', icon: <Plus {...ic} />, onPress: () => change(E.addSources(edit, [s], sourceOf)) },
         ...(song
           ? [
               {
                 label: 'Add another version…',
+                icon: <Layers {...ic} />,
                 onPress: () =>
                   void api.versions(song.id).then(
                     (versions) => {
@@ -510,7 +430,7 @@ function Files() {
               },
             ]
           : []),
-        { label: 'Remove it and its clips', destructive: true, separatorBefore: true, onPress: () => change(E.removeSource(useEditor.getState().edit, s.id, sourceOf)) },
+        { label: 'Remove it and its clips', icon: <Trash2 {...ic} color={colors.danger} />, destructive: true, separatorBefore: true, onPress: () => change(E.removeSource(useEditor.getState().edit, s.id, sourceOf)) },
       ],
     });
   };
@@ -541,7 +461,7 @@ function Files() {
         onClick={() =>
           ui.actions({
             actions: [
-              { label: 'From this computer', icon: <FolderOpen size={20} color={colors.text} strokeWidth={1.6} />, onPress: pickFiles },
+              { label: 'From this computer', icon: <FolderOpen {...ic} />, onPress: pickFiles },
               { label: 'From your library', icon: <Library size={20} color={colors.text} strokeWidth={1.6} />, onPress: pickSong },
             ],
           })
@@ -754,11 +674,6 @@ function Track({ onView }: { onView: (v: Timeline | null) => void }) {
     </div>
   );
 }
-
-const DB_MIN = -40;
-const DB_MAX = 12;
-const toDb = (gain: number) => (gain > 0 ? Math.max(DB_MIN, 20 * Math.log10(gain)) : DB_MIN);
-const toGain = (db: number) => (db <= DB_MIN ? 0 : Math.abs(db) < 0.05 ? 1 : 10 ** (db / 20));
 
 function Info() {
   const edit = useEditor((s) => s.edit);

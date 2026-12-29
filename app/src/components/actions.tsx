@@ -1,4 +1,4 @@
-import type { Track } from '@shared/types';
+import type { Tag, Track } from '@shared/types';
 import { router } from 'expo-router';
 import {
   AudioLines,
@@ -24,7 +24,7 @@ import {
   Plus,
   UserRound,
 } from 'lucide-react-native';
-import { Platform, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 
 import { api, ApiError } from '@/lib/api';
 import { isPhoneBrowser } from '@/lib/device';
@@ -41,6 +41,8 @@ import { useUploads } from '@/stores/uploads';
 import { colors, tints } from '@/theme';
 import { Text, Touchable } from './primitives';
 import { openProducers, producerMenu } from './producers';
+import { QueueAddIcon } from './QueueIcon';
+import { queueSongs } from './queue';
 import { SheetScroll } from './SheetScroll';
 import { openShareSheet } from './ShareSheet';
 import { openSongInfo } from './SongInfo';
@@ -48,7 +50,8 @@ import { openAddToCollection } from './collections';
 import { openInNewTab } from './desktop/tabs';
 import { moveToCloud, offerMoveToCloud } from './localSongs';
 import { makeOwnSong, mergeAsVersion, openMoveToSong, openTrack } from './stems';
-import { openStatusPicker, statusMenu } from './trackBits';
+import { openStatusPicker, statusLabel, statusMenu } from './trackBits';
+import { openTagManager, TagColors } from './TagManager';
 import { closeTrackSheetIfOpen } from './TrackSheet';
 import { KEPT, toastDeleted } from './trash';
 
@@ -77,22 +80,24 @@ export function openTrackActions(track: Track, opts: { withPlay?: boolean; extra
     actions.push({ label: 'Play', icon: <Play {...ic} />, onPress: () => void usePlayer.getState().playTracks([track.id]) });
   }
   if (opts.extra) actions.push(...opts.extra);
-  // Computer only, for now.
-  if (web && !isPhoneBrowser && track.currentVersion) {
+  if (track.currentVersion) {
+    actions.push({ label: 'Add to queue', icon: <QueueAddIcon {...ic} />, onPress: () => queueSongs([track.id]) });
     actions.push({
       label: 'Open in editor',
       icon: <AudioLines {...ic} />,
       onPress: () => {
         useDroppedFiles.setState({ song: track });
-        openInNewTab('/editor');
+        if (web && !isPhoneBrowser) return openInNewTab('/editor');
+        closeTrackSheetIfOpen();
+        router.push('/editor');
       },
     });
   }
   actions.push(
     { label: 'Add to collection…', quick: 'Add to', icon: <ListPlus {...ic} />, onPress: () => openAddToCollection([track.id]), separatorBefore: true },
     { label: 'Tags', quick: 'Tags', icon: <TagIcon {...ic} />, submenu: () => tagMenu(track), onPress: () => openTagPicker(track) },
-    // The phone has it on the song's page. Stems have no status.
-    ...(web && !track.parentId ? [{ label: 'Status', icon: <CircleDot {...ic} />, submenu: () => statusMenu(track), onPress: () => openStatusPicker(track) }] : []),
+    // Stems have no status.
+    ...(track.parentId ? [] : [{ label: 'Status', detail: statusLabel(track.status), opens: true, icon: <CircleDot {...ic} />, submenu: () => statusMenu(track), onPress: () => openStatusPicker(track) }]),
     ...(web ? [{ label: 'Produced by', icon: <UserRound {...ic} />, submenu: () => producerMenu([track.id]), onPress: () => openProducers([track.id]) }] : []),
     { label: 'Share…', quick: 'Share', icon: <Link2 {...ic} />, onPress: () => shareLink(track.id, track.title) },
   );
@@ -246,7 +251,8 @@ function TagPicker({ trackId }: { trackId: string }) {
     }
   };
   return (
-    <SheetScroll max={420}>
+    <>
+      <SheetScroll max={web ? 380 : 420} reserve={EDIT_TAGS_H}>
       <Row label="New tag" icon={<Plus {...ic} />} onPress={create} />
       {tags.map((t) => (
         <Row
@@ -258,6 +264,19 @@ function TagPicker({ trackId }: { trackId: string }) {
         />
       ))}
     </SheetScroll>
+    <EditTags />
+    </>
+  );
+}
+
+const EDIT_TAGS_H = 58;
+/** Under a list of tags to pick from. */
+export function EditTags() {
+  if (!useLibrary((s) => s.tags.length)) return null;
+  return (
+    <View style={{ borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border, marginTop: 4, paddingTop: web ? 3 : 4 }}>
+      <Row label="Edit tags" icon={<Pencil {...ic} />} onPress={openTagManager} />
+    </View>
   );
 }
 
@@ -266,50 +285,42 @@ export function openTagActions(tagId: string) {
   if (tag) ui.custom({ title: tag.name, render: () => <TagEditor tagId={tagId} /> });
 }
 
+/** Answers whether it worked. Shown right away, and put back if not. */
+export async function saveTag(tag: Tag, change: { name?: string; color?: string }): Promise<boolean> {
+  const { upsertTag } = useLibrary.getState();
+  upsertTag({ ...tag, ...change });
+  try {
+    upsertTag(await api.updateTag(tag.id, change));
+    return true;
+  } catch (e) {
+    upsertTag(tag);
+    report(e);
+    return false;
+  }
+}
+
+export async function deleteTag(tag: Tag) {
+  if (!(await ui.confirm({ title: `Delete tag “${tag.name}”?`, message: 'Songs stay; only the label is removed.', confirmLabel: 'Delete', destructive: true }))) return;
+  await api.deleteTag(tag.id).then(() => useLibrary.getState().removeTag(tag.id), report);
+}
+
 function TagEditor({ tagId }: { tagId: string }) {
   const tag = useLibrary((s) => s.tags.find((t) => t.id === tagId));
   if (!tag) return null;
-  const setColor = (color: string) => {
-    useLibrary.getState().upsertTag({ ...tag, color });
-    api.updateTag(tag.id, { color }).then(useLibrary.getState().upsertTag, (e) => {
-      useLibrary.getState().upsertTag(tag);
-      report(e);
-    });
-  };
   return (
     <View>
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: web ? 8 : 14, paddingVertical: web ? 8 : 14, paddingHorizontal: web ? 4 : 0 }}>
-        {tints.map((c) => (
-          <Touchable key={c} onPress={() => setColor(c)} haptics accessibilityLabel={`Color ${c}`}>
-            <View
-              style={{
-                width: web ? 20 : 30,
-                height: web ? 20 : 30,
-                borderRadius: 15,
-                backgroundColor: c,
-                borderWidth: 2,
-                borderColor: c === tag.color ? colors.text : 'transparent',
-              }}
-            />
-          </Touchable>
-        ))}
+      <View style={{ paddingVertical: web ? 8 : 14, paddingHorizontal: web ? 4 : 0 }}>
+        <TagColors tag={tag} />
       </View>
       <Row
         label="Rename"
         icon={<Pencil {...ic} />}
         onPress={async () => {
           const name = await ui.prompt({ title: 'Rename tag', initial: tag.name, confirmLabel: 'Save' });
-          if (name && name !== tag.name) api.updateTag(tag.id, { name }).then(useLibrary.getState().upsertTag, report);
+          if (name && name !== tag.name) void saveTag(tag, { name });
         }}
       />
-      <Row
-        label="Delete tag"
-        icon={<Trash2 {...icDanger} />}
-        onPress={async () => {
-          if (!(await ui.confirm({ title: `Delete tag “${tag.name}”?`, message: 'Tracks keep playing; only the label is removed.', confirmLabel: 'Delete', destructive: true }))) return;
-          api.deleteTag(tag.id).then(() => useLibrary.getState().removeTag(tag.id), report);
-        }}
-      />
+      <Row label="Delete tag" icon={<Trash2 {...icDanger} />} onPress={() => void deleteTag(tag)} />
     </View>
   );
 }

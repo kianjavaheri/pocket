@@ -132,7 +132,7 @@ export function TabBar({ sidebarOpen }: { sidebarOpen: boolean }) {
                 </Text>
               </>
             ) : null}
-            <IconButton label={`Show sidebar (${modKey}\\)`} onPress={toggleSidebar}>
+            <IconButton label={`Show sidebar (${modKey}\\)`} onPress={() => toggleSidebar(false)}>
               <PanelLeft size={15} color={colors.textDim} strokeWidth={1.8} />
             </IconButton>
           </View>

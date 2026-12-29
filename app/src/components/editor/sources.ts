@@ -5,6 +5,7 @@ import { stripAudioExt, type Track, type TrackVersion } from '@shared/types';
 import { samplesOf } from '@shared/wav';
 
 import { api } from '@/lib/api';
+import { isTouchBrowser } from '@/lib/device';
 import { fetchSong, openAudio, openVideo } from '@/lib/wavFiles';
 import { type OpenFile, VIDEO_EXTENSIONS } from '@/lib/wavFiles.types';
 import { useLibrary } from '@/stores/library';
@@ -34,8 +35,8 @@ export interface Source extends EditSource {
   song: { id: string; version: TrackVersion } | null;
 }
 
-/** All of a project's sound is decoded in memory: about 10 MB a minute. */
-const MAX_TOTAL_MINUTES = 60;
+/** All of a project's sound is decoded in memory: about 20 MB a minute. A phone's browser closes a page that takes too much. */
+const MAX_TOTAL_MINUTES = isTouchBrowser ? 15 : 60;
 
 /** What a saved project remembers about a file, besides the file itself. */
 export interface SavedSource {
@@ -77,6 +78,9 @@ export function letGo(id: string) {
 export function keepOnly(ids: Set<string>) {
   for (const id of [...all.keys()]) if (!ids.has(id)) letGo(id);
 }
+
+/** iPhone: files are only deleted once the project they're in is saved. Here they're in memory. */
+export const holdFiles = (_until: Promise<unknown>) => {};
 
 const breathe = () => new Promise((r) => setTimeout(r, 0));
 export const isVideo = (f: File) => f.type.startsWith('video/') || VIDEO_EXTENSIONS.includes(f.name.split('.').pop()?.toLowerCase() ?? '');
@@ -124,14 +128,15 @@ async function finish(name: string, file: OpenFile, more: { original: File; time
   const minutes = [...all.values()].reduce((t, s) => t + s.frames / s.rate / 60, frames / rate / 60);
   if (minutes > MAX_TOTAL_MINUTES) {
     file.dispose();
-    throw new Error(`The editor holds up to ${MAX_TOTAL_MINUTES} minutes of sound at a time.`);
+    throw new Error(`The editor holds up to ${MAX_TOTAL_MINUTES} minutes of sound at a time${isTouchBrowser ? ' in a phone’s browser' : ''}.`);
   }
   const channels = await samplesOf(file, breathe);
   const buffer = new AudioBuffer({ length: frames, numberOfChannels: channels.length, sampleRate: rate });
   channels.forEach((c, i) => buffer.copyToChannel(c, i));
   const near = peaksOf(channels, 128);
   await breathe();
-  const video = isVideo(more.original) ? pictureOf(more.original) : null;
+  // The touch editor doesn't show it.
+  const video = isVideo(more.original) && !isTouchBrowser ? pictureOf(more.original) : null;
   const source: Source = {
     // Saved with the project: never the same as one in another project.
     id: as?.id ?? `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`,
@@ -189,6 +194,28 @@ function posterOf(url: string): Promise<string | null> {
     el.preload = 'auto';
     el.src = url;
   }).finally(() => el.removeAttribute('src'));
+}
+
+/** How loud a file is, this many times a second: what the touch editor draws. */
+export const LOUD_RATE = 100;
+const loud = new WeakMap<Source, Uint8Array>();
+/** 0 to 255, where 255 is its loudest moment. */
+export function loudOf(s: Source): Uint8Array {
+  let out = loud.get(s);
+  if (out) return out;
+  const { step, min, max } = s.peaks[0];
+  const n = Math.ceil((s.frames / s.rate) * LOUD_RATE);
+  const tops = new Float32Array(n);
+  let top = 0;
+  for (let i = 0; i < min.length; i++) {
+    const v = Math.max(-min[i]!, max[i]!);
+    const b = Math.min(n - 1, Math.floor(((i * step) / s.rate) * LOUD_RATE));
+    if (v > tops[b]!) tops[b] = v;
+    if (v > top) top = v;
+  }
+  out = Uint8Array.from(tops, (v) => (top > 0.0005 ? Math.round((v / top) * 255) : 0));
+  loud.set(s, out);
+  return out;
 }
 
 const SHAPE = 1200;

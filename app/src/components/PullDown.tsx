@@ -5,7 +5,7 @@ import { withSpring } from 'react-native-reanimated';
 
 import { dom } from './desktop/dom';
 import { SHEET_SPRING, type SheetDrive, type useSheetDismiss } from './sheetDismiss';
-import { followFinger } from './verticalDrag';
+import { followFinger } from './fingerDrag';
 
 function pull(e: PointerEvent, { sheetY, screenH, onClosed }: SheetDrive) {
   followFinger(e, 1, {

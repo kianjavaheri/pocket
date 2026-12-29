@@ -4,7 +4,7 @@
 // scrolled down, a downward swipe scrolls back up first, and once it reaches the top the same
 // swipe carries on pulling the sheet down (like Apple Music). The waveform opts out, so scrubbing
 // and dragging loop handles never move the sheet.
-import { useState } from 'react';
+import { createContext, useState } from 'react';
 import { type NativeGesture, useLongPressGesture, usePanGesture } from 'react-native-gesture-handler';
 import { type SharedValue, useSharedValue, withSpring } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
@@ -19,7 +19,12 @@ export interface SheetDrive {
   screenH: SharedValue<number>;
   /** Called once a swipe has sent the sheet away. */
   onClosed: () => void;
+  /** It has no waveform to wait for (`hold` is nowhere on it, and waiting for it could be forever). */
+  plain?: boolean;
 }
+
+/** For a list inside a dialog that's swiped away from anywhere (Sheet.tsx). */
+export const SheetSwipe = createContext<ReturnType<typeof useSheetDismiss> | null>(null);
 
 const noop = () => {};
 
@@ -48,7 +53,7 @@ export function useSheetDismiss(sheet: SheetDrive | undefined) {
     enabled,
     activeOffsetY: 10,
     failOffsetX: [-18, 18],
-    requireToFail: hold,
+    requireToFail: sheet?.plain ? undefined : hold,
     simultaneousWith: scrollGesture ?? undefined,
     onActivate: () => {
       'worklet';
@@ -97,5 +102,6 @@ export function useSheetDismiss(sheet: SheetDrive | undefined) {
     /** For the scroll view: its native gesture (so both run together) and its offset. */
     onScrollGesture: (g: NativeGesture) => setScrollGesture((cur) => (cur?.handlerTag === g.handlerTag ? cur : g)),
     onScrollY: (y: number) => scrollY.set(y),
+    scrollY,
   };
 }

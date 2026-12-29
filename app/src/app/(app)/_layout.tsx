@@ -9,6 +9,7 @@ export default function AppLayout() {
     <TrackSheetProvider>
       <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.bg } }}>
         <Stack.Screen name="(tabs)" />
+        <Stack.Screen name="editor" />
         <Stack.Screen name="track/[id]" options={{ presentation: 'modal' }} />
       </Stack>
     </TrackSheetProvider>

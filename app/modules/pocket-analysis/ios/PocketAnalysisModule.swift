@@ -31,11 +31,19 @@ public class PocketAnalysisModule: Module {
       return r.json
     }
 
-    /// Writes the sound of an audio or video file as a WAV at `dest`. Both are file:// URLs.
-    AsyncFunction("toWav") { (source: String, dest: String, bits: Int) async throws in
+    /// Writes the sound of an audio or video file as a WAV at `dest`. Both are file:// URLs. `rate`: another one than its own.
+    AsyncFunction("toWav") { (source: String, dest: String, bits: Int, rate: Int?) async throws in
       guard let from = URL(string: source), let to = URL(string: dest), from.isFileURL, to.isFileURL else { throw AnalysisError.badURL }
       try await Task.detached(priority: .userInitiated) {
-        try await AudioConverter.toWav(from, to, bits: bits == 24 ? 24 : 16)
+        try await AudioConverter.toWav(from, to, bits: bits == 24 ? 24 : 16, rate: rate)
+      }.value
+    }
+
+    /// How loud a file on this device is, `perSecond` times a second (0 to 255): for drawing it.
+    AsyncFunction("loudness") { (uri: String, perSecond: Int) async throws -> Data in
+      guard let url = URL(string: uri), url.isFileURL else { throw AnalysisError.badURL }
+      return try await Task.detached(priority: .userInitiated) {
+        try AudioConverter.loudness(url, perSecond: perSecond)
       }.value
     }
   }

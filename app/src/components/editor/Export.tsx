@@ -11,9 +11,10 @@ import { modKey } from '@/lib/desktop';
 import { thisDevice, useUploadTo } from '@/lib/uploadTo';
 import { ui, useUi } from '@/stores/ui';
 import { cancelExport, type ExportTo, lastTo, reset, retryExport, startExport, useExporting } from './exporting';
+import { clock } from './look';
 import { heard, savesOnlySelected, shapeOf, songsUsed } from './save';
 import { projectName, useEditor } from './store';
-import { clock } from './timeline';
+
 
 const keep = (e: React.MouseEvent) => e.preventDefault(); // the space bar stays the track's
 

@@ -1,6 +1,6 @@
 import type { Track } from '@shared/types';
 import { MoreHorizontal, Volume2 } from 'lucide-react-native';
-import { memo } from 'react';
+import { memo, type ReactNode, use } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import { useLibrary } from '@/stores/library';
@@ -10,27 +10,33 @@ import { openTrackActions } from './actions';
 import { Cover } from './Cover';
 import { DownloadBadge } from './DownloadControl';
 import { IconButton, Text, Touchable } from './primitives';
-import { SelectTick } from './SelectMode';
+import { RowTick, SelectionContext, usePicked, useSelecting } from './SelectMode';
 import { stemCountLabel } from './stems';
+import { SwipeToQueue } from './SwipeToQueue';
 import { statusInk, statusLabel } from './trackBits';
 
-/** One line in the iPhone library list. */
+/** One line in the iPhone library list. Swiped to the right it goes in the queue. */
 export const TrackRow = memo(function TrackRow({
   track,
+  index = 0,
   onPress,
-  onMenu,
+  onMenu = openMenu,
+  onPick,
   caption,
-  picked,
 }: {
   track: Track;
-  onPress: () => void;
-  onMenu?: () => void;
+  /** Where in the list, for `onPress`. */
+  index?: number;
+  /** These should stay the same from one time to the next, or every row is drawn again. */
+  onPress: (track: Track, index: number) => void;
+  onMenu?: (track: Track) => void;
+  /** A tap in select mode. */
+  onPick?: (id: string) => void;
   caption?: string;
-  /** Select mode: whether it's ticked (undefined when not selecting). */
-  picked?: boolean;
 }) {
-  const selecting = picked !== undefined;
-  const menu = onMenu ?? (() => openTrackActions(track));
+  const selection = use(SelectionContext);
+  const menu = () => onMenu(track);
+  const press = () => (onPick && selection?.store.getState().selecting ? onPick(track.id) : onPress(track, index));
   const stemCount = useLibrary((s) => (track.parentId ? 0 : s.stems.reduce((n, x) => n + (x.parentId === track.id ? 1 : 0), 0)));
   const isCurrent = usePlayer((s) => s.queue[s.index]?.trackId === track.id);
   const playing = usePlayer((s) => s.playing && s.queue[s.index]?.trackId === track.id);
@@ -42,47 +48,61 @@ export const TrackRow = memo(function TrackRow({
   const duration = formatDuration(track.currentVersion?.durationMs);
 
   return (
-    <Touchable
-      onPress={onPress}
-      onLongPress={selecting ? undefined : menu}
-      accessibilityState={selecting ? { selected: picked } : undefined}
-      style={[styles.row, isCurrent && { backgroundColor: playingBg }]}>
-      <SelectTick open={selecting} on={!!picked} />
-      <Cover title={track.title} url={track.coverUrl} size={46} radius={7} />
-      <View style={{ flex: 1, gap: 2, marginLeft: 12 }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          <Text numberOfLines={1} style={{ flexShrink: 1, fontFamily: fonts.semibold, fontSize: 15, letterSpacing: -0.2, color: isCurrent ? colors.on : colors.text }}>
-            {track.title}
-          </Text>
-          {playing ? <Volume2 size={14} color={colors.on} strokeWidth={2.2} /> : null}
+    <SwipeToQueue id={track.id} paused={selection?.on}>
+      <Row id={track.id} onPress={press} onLongPress={() => !selection?.store.getState().selecting && menu()} current={isCurrent}>
+        <RowTick id={track.id} />
+        <Cover title={track.title} url={track.coverUrl} size={46} radius={7} />
+        <View style={{ flex: 1, gap: 2, marginLeft: 12 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <Text numberOfLines={1} style={{ flexShrink: 1, fontFamily: fonts.semibold, fontSize: 15, letterSpacing: -0.2, color: isCurrent ? colors.on : colors.text }}>
+              {track.title}
+            </Text>
+            {playing ? <Volume2 size={14} color={colors.on} strokeWidth={2.2} /> : null}
+          </View>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+            <DownloadBadge track={track} />
+            <Text numberOfLines={1} variant="caption" style={{ flexShrink: 1 }}>
+              {caption ?? <Text style={{ color: statusInk(track.status) }}>{statusLabel(track.status)}</Text>}
+              {duration ? ` · ${duration}` : ''}
+              {stemCount ? ` · ${stemCountLabel(stemCount)}` : ''}
+            </Text>
+            {shownTags.map((t) => (
+              <View key={t.id} style={[styles.tag, { backgroundColor: tint(t.color) }]}>
+                <Text numberOfLines={1} style={[styles.tagText, { color: t.color }]}>
+                  {t.name}
+                </Text>
+              </View>
+            ))}
+            {tags.length > shownTags.length ? <Text variant="caption" style={{ fontSize: 11 }}>+{tags.length - shownTags.length}</Text> : null}
+          </View>
         </View>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-          <DownloadBadge track={track} />
-          <Text numberOfLines={1} variant="caption" style={{ flexShrink: 1 }}>
-            {caption ?? <Text style={{ color: statusInk(track.status) }}>{statusLabel(track.status)}</Text>}
-            {duration ? ` · ${duration}` : ''}
-            {stemCount ? ` · ${stemCountLabel(stemCount)}` : ''}
-          </Text>
-          {shownTags.map((t) => (
-            <View key={t.id} style={[styles.tag, { backgroundColor: tint(t.color) }]}>
-              <Text numberOfLines={1} style={[styles.tagText, { color: t.color }]}>
-                {t.name}
-              </Text>
-            </View>
-          ))}
-          {tags.length > shownTags.length ? <Text variant="caption" style={{ fontSize: 11 }}>+{tags.length - shownTags.length}</Text> : null}
-        </View>
-      </View>
-      {selecting ? null : (
-        <View style={{ marginLeft: 12 }}>
-          <IconButton label={`More options for ${track.title}`} onPress={menu} size={34}>
-            <MoreHorizontal size={18} color={colors.textDim} strokeWidth={1.8} />
-          </IconButton>
-        </View>
-      )}
-    </Touchable>
+        <Menu title={track.title} onPress={menu} />
+      </Row>
+    </SwipeToQueue>
   );
 });
+
+const openMenu = (track: Track) => openTrackActions(track);
+
+function Row({ id, current, onPress, onLongPress, children }: { id: string; current: boolean; onPress: () => void; onLongPress: () => void; children: ReactNode }) {
+  const picked = usePicked(id);
+  return (
+    <Touchable onPress={onPress} onLongPress={onLongPress} accessibilityState={picked ? { selected: true } : undefined} style={[styles.row, current && { backgroundColor: playingBg }]}>
+      {children}
+    </Touchable>
+  );
+}
+
+function Menu({ title, onPress }: { title: string; onPress: () => void }) {
+  if (useSelecting()) return null;
+  return (
+    <View style={{ marginLeft: 12 }}>
+      <IconButton label={`More options for ${title}`} onPress={onPress} size={34}>
+        <MoreHorizontal size={18} color={colors.textDim} strokeWidth={1.8} />
+      </IconButton>
+    </View>
+  );
+}
 
 /** Tag colour at low opacity for the pill background. */
 const tint = (hex: string) => (/^#[0-9a-f]{6}$/i.test(hex) ? `${hex}29` : 'rgba(255,255,255,0.08)');

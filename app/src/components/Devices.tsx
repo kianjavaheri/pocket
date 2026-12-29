@@ -9,7 +9,7 @@ import { deviceKind } from '@/lib/deviceInfo';
 import { useLive } from '@/lib/live';
 import { thisDevice } from '@/lib/uploadTo';
 import { lookForDevices, playHere, playOn, useConnect } from '@/stores/connect';
-import { useCurrentTrack, usePlayer } from '@/stores/player';
+import { useCurrentTrack } from '@/stores/player';
 import { ui } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
 import { dom } from './desktop/dom';
@@ -21,7 +21,7 @@ const here = thisDevice[0]!.toUpperCase() + thisDevice.slice(1);
 
 export function openDevices() {
   lookForDevices();
-  ui.custom({ title: 'Devices', width: 340, render: () => <DeviceList /> });
+  ui.custom({ title: 'Devices', width: 340, swipe: true, render: () => <DeviceList /> });
 }
 
 /** Opens the list. Lit while another device plays. */
@@ -89,7 +89,6 @@ function DeviceList() {
   const { devices, on, me } = useConnect();
   const connected = useLive((s) => s.connected);
   const track = useCurrentTrack();
-  const playing = usePlayer((s) => s.playing || s.buffering);
   const route = useRoute();
   const [help, setHelp] = useState(false);
   const others = oneEach(devices, me?.id, on);
@@ -106,7 +105,7 @@ function DeviceList() {
           <Text numberOfLines={1} style={{ fontFamily: fonts.bold, fontSize: web ? 16 : 21, letterSpacing: -0.4, color: colors.text }}>
             {on?.name ?? here}
           </Text>
-          <Text numberOfLines={1} style={{ fontSize: web ? 12.5 : 14.5, color: playing ? colors.on : colors.textDim }}>
+          <Text numberOfLines={1} style={{ fontSize: web ? 12.5 : 14.5, color: track ? colors.on : colors.textDim }}>
             {track ? [track.title, track.artist].filter(Boolean).join(' – ') : 'Nothing playing'}
           </Text>
           {route && !on ? (
@@ -115,7 +114,7 @@ function DeviceList() {
             </Text>
           ) : null}
         </View>
-        <Icon size={web ? 24 : 32} color={playing ? colors.on : colors.textDim} strokeWidth={1.8} />
+        <Icon size={web ? 24 : 32} color={track ? colors.on : colors.textDim} strokeWidth={1.8} />
       </View>
 
       {on ? <DeviceRow kind={deviceKind} name={here} onPress={go(playHere)} /> : null}

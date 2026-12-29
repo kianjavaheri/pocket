@@ -35,6 +35,8 @@ final class PlaybackEngine {
   private(set) var isPlaying = false
   /// Played to the end (not looping). Called on the main queue.
   var onEnded: (() -> Void)?
+  /// About to wake the speakers.
+  var onWake: (() -> Void)?
 
   init(engine: AVAudioEngine = AVAudioEngine()) {
     self.engine = engine
@@ -77,6 +79,7 @@ final class PlaybackEngine {
       schedule(from: 0)
     }
     if !engine.isRunning {
+      onWake?()
       engine.prepare()
       try engine.start()
       // The node's clock doesn't survive the engine stopping, so line it up again.
@@ -142,6 +145,8 @@ final class PlaybackEngine {
   /// After an engine reset (route / config change): pick up where we were.
   func recover() {
     guard file != nil else { return }
+    // Still going: starting over would only be heard.
+    if engine.isRunning && node.isPlaying && isPlaying { return }
     let was = isPlaying
     let at = entry(currentFrame)
     isPlaying = false

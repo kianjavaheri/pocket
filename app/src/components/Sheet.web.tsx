@@ -1,11 +1,14 @@
 import { Check, ChevronRight, X } from 'lucide-react-native';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
-import Animated from 'react-native-reanimated';
+import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import { scheduleOnRN } from 'react-native-worklets';
 
+import { isTouchBrowser } from '@/lib/device';
 import { type Dialog, type MenuDialog, type SheetAction, ui, useUi } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
 import { dom } from './desktop/dom';
+import { followFinger } from './fingerDrag';
 import { Button, Field, IconButton, Text, Touchable } from './primitives';
 
 /*
@@ -55,6 +58,7 @@ function Dialogs() {
 
   if (!dialog) return null;
   const centered = dialog.kind === 'prompt' || dialog.kind === 'confirm' || (dialog.kind === 'custom' && !!dialog.centered);
+  if (dialog.kind === 'custom' && dialog.sheet && isTouchBrowser) return <PullUp dialog={dialog} onClose={close} />;
   if (dialog.kind === 'custom' && dialog.panel) {
     return (
       <View style={styles.layer}>
@@ -76,7 +80,17 @@ function Dialogs() {
             {dialog.kind === 'confirm' ? <ConfirmBody dialog={dialog} onCancel={close} /> : null}
             {dialog.kind === 'custom' ? (
               <View style={{ gap: 12 }}>
-                {dialog.title ? <Text style={styles.dialogTitle}>{dialog.title}</Text> : null}
+                <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                  <Text style={[styles.dialogTitle, { flex: 1 }]}>{dialog.title}</Text>
+                  {/* On a phone it covers nearly everything: hardly any room to tap beside it. */}
+                  {isTouchBrowser ? (
+                    <View style={{ marginVertical: -12, marginRight: -10 }}>
+                      <IconButton label="Close" size={40} hideTitle onPress={close}>
+                        <X size={18} color={colors.textDim} strokeWidth={2} />
+                      </IconButton>
+                    </View>
+                  ) : null}
+                </View>
                 {dialog.render()}
               </View>
             ) : null}
@@ -85,6 +99,103 @@ function Dialogs() {
       ) : (
         <Menu key={JSON.stringify([dialog.kind, dialog.title])} dialog={dialog} />
       )}
+    </View>
+  );
+}
+
+const UP = { duration: 320, easing: Easing.out(Easing.cubic) };
+const DOWN = { duration: 210, easing: Easing.in(Easing.cubic) };
+
+/** On a phone: up from the bottom, and closed by pulling it down at the top. */
+function PullUp({ dialog, onClose }: { dialog: Extract<Dialog, { kind: 'custom' }>; onClose: () => void }) {
+  const { height } = useWindowDimensions();
+  const y = useSharedValue(height);
+  useEffect(() => {
+    y.set(withTiming(0, UP));
+  }, [y]);
+  const leave = () => y.set(withTiming(height, DOWN, (done) => done && scheduleOnRN(onClose)));
+  const pull = (e: PointerEvent) =>
+    followFinger(e, 1, {
+      start: () => {},
+      move: (by) => y.set(Math.max(0, by)),
+      end: (by, velocity, canceled) => {
+        if (!canceled && (by > height * 0.2 || velocity > 650)) leave();
+        else y.set(withTiming(0, DOWN));
+      },
+    });
+  // From anywhere on it, as long as the list under the finger is at its top. A browser only leaves a swipe to the
+  // page when its first move is taken, so this can't be done with pointer events.
+  const box = useRef<React.ComponentRef<typeof View>>(null);
+  const drive = useRef({ height, leave });
+  useEffect(() => {
+    drive.current = { height, leave };
+  });
+  useEffect(() => {
+    const el = box.current as unknown as HTMLElement | null;
+    if (!el) return;
+    let from: { x: number; y: number; t: number } | null = null;
+    let pulling = false;
+    let last = { y: 0, t: 0, v: 0 };
+    const down = (e: TouchEvent) => {
+      from = null;
+      pulling = false;
+      if (e.touches.length !== 1) return;
+      for (let at = e.target as HTMLElement | null; at && at !== el; at = at.parentElement) {
+        // Handles do their own dragging.
+        if (at.scrollTop > 0 || getComputedStyle(at).touchAction === 'none') return;
+      }
+      const t = e.touches[0]!;
+      from = { x: t.clientX, y: t.clientY, t: e.timeStamp };
+      last = { y: t.clientY, t: e.timeStamp, v: 0 };
+    };
+    const move = (e: TouchEvent) => {
+      if (!from) return;
+      const t = e.touches[0]!;
+      const by = t.clientY - from.y;
+      if (!pulling) {
+        if (by <= 0 || Math.abs(t.clientX - from.x) > by) {
+          from = null;
+          return;
+        }
+        pulling = true;
+      }
+      if (e.cancelable) e.preventDefault();
+      const dt = e.timeStamp - last.t;
+      if (dt > 0) last = { y: t.clientY, t: e.timeStamp, v: ((t.clientY - last.y) / dt) * 1000 };
+      y.set(Math.max(0, by));
+    };
+    const up = (e: TouchEvent) => {
+      if (!pulling || !from) return;
+      const by = last.y - from.y;
+      const quick = e.timeStamp - last.t < 90 && last.v > 650 && by > 24;
+      if (e.type === 'touchend' && (by > drive.current.height * 0.2 || quick)) drive.current.leave();
+      else y.set(withTiming(0, DOWN));
+      from = null;
+      pulling = false;
+    };
+    el.addEventListener('touchstart', down, { passive: true });
+    el.addEventListener('touchmove', move, { passive: false });
+    el.addEventListener('touchend', up);
+    el.addEventListener('touchcancel', up);
+    return () => {
+      el.removeEventListener('touchstart', down);
+      el.removeEventListener('touchmove', move);
+      el.removeEventListener('touchend', up);
+      el.removeEventListener('touchcancel', up);
+    };
+  }, [y]);
+  const sheet = useAnimatedStyle(() => ({ transform: [{ translateY: y.get() }] }));
+  const scrim = useAnimatedStyle(() => ({ opacity: 1 - Math.min(1, y.get() / height) }));
+  return (
+    <View style={styles.layer}>
+      <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.6)' }, scrim]} />
+      <Pressable style={StyleSheet.absoluteFill} onPress={leave} accessibilityLabel="Close" />
+      <Animated.View style={[styles.pullUp, sheet]}>
+        <View {...dom({ onPointerDown: pull })} style={styles.pullHandle}>
+          <View style={styles.grabber} />
+        </View>
+        <View ref={box}>{dialog.render()}</View>
+      </Animated.View>
     </View>
   );
 }
@@ -198,6 +309,11 @@ function Menu({ dialog }: { dialog: MenuDialog }) {
     const below = rect.bottom + 6;
     top = below + h + 8 > height ? Math.max(8, Math.min(rect.top - 6, height - 8) - h) : below;
   }
+  // Where it opened is where it stays. What's in it may get shorter (a search): lined up with the pointer again, it
+  // jumped away from under the one typing. Only growing past the window's edge moves it.
+  const [opened, setOpened] = useState<number | null>(null);
+  if (size && opened === null) setOpened(top);
+  if (opened !== null) top = Math.max(8, Math.min(opened, height - h - 8));
   // Narrow windows have no space beside the menu: there a submenu takes its place, on click.
   const roomBeside = left + w + MENU_W + 4 <= width || left - MENU_W - 4 >= 0;
 
@@ -392,11 +508,28 @@ const styles = StyleSheet.create({
     boxShadow: '0 24px 70px rgba(0,0,0,0.6)',
     overflow: 'hidden',
   },
+  pullUp: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    paddingHorizontal: 20,
+    paddingBottom: 'max(16px, env(safe-area-inset-bottom))' as unknown as number,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    backgroundColor: colors.surface,
+    userSelect: 'none',
+  } as object,
+  pullHandle: { height: 34, marginHorizontal: -20, paddingTop: 10, alignItems: 'center', touchAction: 'none' } as object,
+  grabber: { width: 40, height: 4, borderRadius: 2, backgroundColor: colors.border },
   panelBar: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 46, paddingLeft: 16, paddingRight: 10, cursor: 'grab' as 'auto' },
   center: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', padding: 24 },
   card: {
     width: '100%',
     maxWidth: 380,
+    // Whatever is in it can be reached on any screen.
+    maxHeight: '100%',
+    overflow: 'auto' as 'scroll',
     backgroundColor: colors.surface,
     borderRadius: 12,
     padding: 18,

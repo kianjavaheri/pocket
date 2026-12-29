@@ -6,7 +6,8 @@ import { useState } from 'react';
 import { StyleSheet, useWindowDimensions } from 'react-native';
 import Animated, { Easing, type SharedValue, useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
 
-import { colors, coverBg, fonts, monogram } from '@/theme';
+import { colors, coverBg, monogram } from '@/theme';
+import { Letter } from './Cover';
 
 export interface CoverSpot {
   x: number;
@@ -69,9 +70,7 @@ export function FlyingCover({ title, url, flight }: { title: string; url?: strin
       {url ? (
         <Image source={{ uri: url }} style={StyleSheet.absoluteFill} contentFit="cover" />
       ) : (
-        <Animated.Text allowFontScaling={false} style={{ color: tint, fontFamily: fonts.semibold, fontSize: size * 0.4, letterSpacing: -0.5, lineHeight: size * 0.5 }}>
-          {letter}
-        </Animated.Text>
+        <Letter letter={letter} tint={tint} size={size} />
       )}
     </Animated.View>
   );

@@ -6,12 +6,15 @@ import Animated from 'react-native-reanimated';
 
 import { dragRegion, installScrollbarStyle } from '@/components/desktop/dom';
 import { PhoneBar } from '@/components/desktop/PhoneBar';
-import { PlayerBar } from '@/components/desktop/PlayerBar';
+import { useKeptScroll, usePlace } from '@/components/desktop/place';
+import { PLAYER_BAR_HEIGHT, PlayerBar } from '@/components/desktop/PlayerBar';
+import { QUEUE_W, QueuePanel } from '@/components/desktop/QueuePanel';
 import { importFiles, searchLibrary, Sidebar } from '@/components/desktop/Sidebar';
 import { SettingsWindow } from '@/components/desktop/SettingsWindow';
 import { SidebarResizer } from '@/components/desktop/SidebarResizer';
 import { groupShortcut, TabBar } from '@/components/desktop/TabBar';
 import { installTooltips } from '@/components/desktop/tooltips';
+import { useEditor } from '@/components/editor/store';
 import { FileQuestions } from '@/components/files/Questions';
 import { closeTab, cycleTab, newEmptyTab, pruneTabs, restoreTabs, SIDEBAR_MIN, syncTabsToPath, tabBack, tabForward, toggleSidebar, useTabs } from '@/components/desktop/tabs';
 import { IconButton, Text, Touchable } from '@/components/primitives';
@@ -19,7 +22,7 @@ import { TrackSheetProvider, useTrackSheet } from '@/components/TrackSheet';
 import { ViewSwitch } from '@/components/ViewSwitch';
 import { restoreAppIcon } from '@/lib/appIcon';
 import { installZoomShortcuts, isDesktop, isMacDesktop } from '@/lib/desktop';
-import { installPhoneStyle, isPhoneBrowser } from '@/lib/device';
+import { installPhoneStyle, isPhoneBrowser, isTouchBrowser } from '@/lib/device';
 import { pageKeys } from '@/lib/pageKeys';
 import { findTrack, useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
@@ -31,6 +34,10 @@ installPhoneStyle();
 
 /** Below this width the sidebar and workspace swap places instead of sitting side by side. */
 const SPLIT_MIN = 760;
+
+/** What the page keeps beside a sidebar and the queue. */
+const PAGE_MIN = 460;
+const QUEUE_MS = 240;
 
 /** In a phone's browser the player's bar pulls up a sheet, as in the app. */
 export default function AppShell() {
@@ -66,9 +73,23 @@ function DesktopShell() {
   if (split && drawer) setDrawer(false);
 
   useShortcuts();
-  // The editor has its own play button. (Something started from elsewhere still needs its bar.)
+  useKeptScroll(usePlace(path));
+  // On a phone an open project has the whole screen, with its own way back.
+  const project = useEditor((s) => s.edit.sources.length > 0);
+  // While you work in the editor its own play button is the one that counts. (Something started from elsewhere
+  // still needs its bar.)
+  const working = useEditor((s) => (isTouchBrowser ? s.edit.sources.length > 0 : s.working));
   const playing = usePlayer((s) => s.playing);
-  const bar = isPhoneBrowser ? <PhoneBar /> : path === '/editor' && !playing ? null : <PlayerBar />;
+  const barAway = path === '/editor' && working && !playing;
+  const bar = isPhoneBrowser ? barAway ? null : <PhoneBar /> : (
+    <View style={[styles.bar, barAway && { height: 0, overflow: 'hidden' }]} aria-hidden={barAway}>
+      <PlayerBar />
+    </View>
+  );
+  const queueOpen = useTabs((s) => s.queueOpen) && !isPhoneBrowser;
+  // Not enough room for both sides and the page: the sidebar waits until the queue is closed.
+  const sideOpen = sidebarOpen && !(queueOpen && width - sidebarWidth - QUEUE_W < PAGE_MIN);
+  const whole = isPhoneBrowser && path === '/editor' && project;
 
   if (!split) {
     // Narrow window: one page at a time, sidebar slides over it.
@@ -76,7 +97,7 @@ function DesktopShell() {
       <View style={styles.root}>
         <View style={styles.body}>
           <View nativeID="main-area" style={styles.main}>
-            <View style={[styles.narrowChrome, { paddingLeft: isMacDesktop ? 78 : 8 }]} {...dragRegion}>
+            {whole ? null : <View style={[styles.narrowChrome, { paddingLeft: isMacDesktop ? 78 : 8 }]} {...dragRegion}>
               <IconButton label="Show sidebar" size={isPhoneBrowser ? 40 : undefined} onPress={() => setDrawer(true)}>
                 <PanelLeft size={isPhoneBrowser ? 20 : 15} color={colors.textDim} strokeWidth={1.8} />
               </IconButton>
@@ -91,7 +112,7 @@ function DesktopShell() {
                   <ViewSwitch view="details" onChange={() => sheet.open(trackId)} />
                 </View>
               ) : null}
-            </View>
+            </View>}
             <View style={{ flex: 1 }}>{ready ? <Slot /> : null}</View>
             {isDesktop ? <FileQuestions /> : null}
           </View>
@@ -102,6 +123,16 @@ function DesktopShell() {
               </Touchable>
               <Animated.View style={[styles.drawer, drawerIn]}>
                 <Sidebar style={{ flex: 1 }} hideToggle onNavigate={() => setDrawer(false)} />
+              </Animated.View>
+            </>
+          ) : null}
+          {queueOpen ? (
+            <>
+              <Touchable onPress={() => useTabs.setState({ queueOpen: false })} style={styles.scrim} accessibilityLabel="Close queue">
+                <View />
+              </Touchable>
+              <Animated.View style={[styles.drawer, styles.queueDrawer, queueIn]}>
+                <QueuePanel />
               </Animated.View>
             </>
           ) : null}
@@ -117,7 +148,7 @@ function DesktopShell() {
       <View style={styles.body}>
         <Animated.View
           style={{
-            width: sidebarOpen ? sidebarWidth : 0,
+            width: sideOpen ? sidebarWidth : 0,
             overflow: 'hidden',
             // No easing while dragging the edge, or the sidebar lags the pointer.
             transitionProperty: resizing ? 'none' : 'width',
@@ -126,12 +157,13 @@ function DesktopShell() {
           }}>
           <Sidebar style={{ flex: 1, width: sidebarWidth }} />
         </Animated.View>
-        {sidebarOpen ? <SidebarResizer width={sidebarWidth} onResizing={setResizing} /> : null}
+        {sideOpen ? <SidebarResizer width={sidebarWidth} onResizing={setResizing} /> : null}
         <View nativeID="main-area" style={styles.main}>
-          <TabBar sidebarOpen={sidebarOpen} />
+          <TabBar sidebarOpen={sideOpen} />
           <View style={{ flex: 1 }}>{ready ? <Slot /> : null}</View>
           {isDesktop ? <FileQuestions /> : null}
         </View>
+        <QueueSide open={queueOpen} />
       </View>
       {bar}
       <SettingsWindow />
@@ -139,9 +171,32 @@ function DesktopShell() {
   );
 }
 
+/** The queue comes out of the side of the window, and the page makes room for it. */
+function QueueSide({ open }: { open: boolean }) {
+  // There until it's out of sight again.
+  const [shown, setShown] = useState(open);
+  if (open && !shown) setShown(true);
+  useEffect(() => {
+    if (open) return;
+    const later = setTimeout(() => setShown(false), QUEUE_MS);
+    return () => clearTimeout(later);
+  }, [open]);
+  return (
+    <View style={[styles.queueSide, { width: open ? QUEUE_W : 0 }]} aria-hidden={!open}>
+      <View style={{ flex: 1, width: QUEUE_W }}>{shown ? <QueuePanel /> : null}</View>
+    </View>
+  );
+}
+
 const drawerIn = {
   animationName: { from: { transform: [{ translateX: -24 }], opacity: 0 }, to: { transform: [{ translateX: 0 }], opacity: 1 } },
   animationDuration: '160ms',
+  animationTimingFunction: 'ease-out',
+} as const;
+
+const queueIn = {
+  animationName: { from: { transform: [{ translateX: 40 }], opacity: 0 }, to: { transform: [{ translateX: 0 }], opacity: 1 } },
+  animationDuration: '180ms',
   animationTimingFunction: 'ease-out',
 } as const;
 
@@ -308,4 +363,7 @@ const styles = StyleSheet.create({
   back: { flexDirection: 'row', alignItems: 'center', gap: 2, paddingVertical: 4, paddingRight: 8 },
   scrim: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.45)' },
   drawer: { position: 'absolute', top: 0, left: 0, bottom: 0, width: 280, shadowColor: '#000', shadowOpacity: 0.5, shadowRadius: 24 },
+  queueDrawer: { left: 'auto', right: 0, width: Math.min(QUEUE_W, 340) },
+  queueSide: { overflow: 'hidden', transitionProperty: 'width', transitionDuration: `${QUEUE_MS}ms`, transitionTimingFunction: 'cubic-bezier(.2,.8,.2,1)' } as object,
+  bar: { height: PLAYER_BAR_HEIGHT, transitionProperty: 'height', transitionDuration: '180ms', transitionTimingFunction: 'ease-out' } as object,
 });

@@ -1,15 +1,16 @@
 import { useMemo, useRef, useState } from 'react';
 import { type GestureResponderEvent, type LayoutChangeEvent, Platform, View } from 'react-native';
 import { GestureDetector, type LongPressGesture, usePanGesture } from 'react-native-gesture-handler';
-import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
+import Animated, { FadeIn, FadeOut, type SharedValue, useAnimatedStyle } from 'react-native-reanimated';
 
 import { colors } from '@/theme';
 import { type Grid, barStart } from '@shared/bars';
-import { barsToShow } from './BarRuler';
+import { SLOT, waveSlots } from '@/lib/waveSlots';
+import { barsToShow, barStep } from './BarRuler';
 import { useSeekStyle } from './seekStyle';
 
-const BAR = 3;
-const GAP = 2;
+/** Bar lines stay this far apart. */
+const LINE_GAP = 11;
 const HANDLE_HIT = 28;
 /** Height of the plain line version (mostly touch area; the line itself is 4pt). */
 const LINE_H = 32;
@@ -27,13 +28,14 @@ export interface WaveMark {
 
 /**
  * Tap or drag anywhere to seek. Renders the stored 200-point summary resampled to fit the
- * width; falls back to a flat line when the waveform hasn't been computed yet.
+ * width (lib/waveSlots.ts); falls back to a flat line when the waveform hasn't been computed yet.
  * People who turned the waveform off (Profile → Appearance) get a line with a ball instead.
  * With `loop`, the region is highlighted and two drag handles pop out; without it, nothing extra.
  */
 export function Waveform({
   peaks,
   progress,
+  at,
   onSeek,
   onScrub,
   height: waveHeight = 72,
@@ -45,6 +47,8 @@ export function Waveform({
 }: {
   peaks: number[] | null;
   progress: number; // 0..1
+  /** The same, gliding (glide.ts), and where the finger is while there's one: for the ball on the line. */
+  at: SharedValue<number>;
   onSeek?: (fraction: number) => void;
   /** Where the finger is while scrubbing (for a live time readout); null once it's let go. */
   onScrub?: (fraction: number | null) => void;
@@ -137,19 +141,13 @@ export function Waveform({
     else onLoopChange?.(t.loop.start, Math.max(f, t.loop.start + gap), final);
   }
 
-  const bars = useMemo(() => {
-    const n = Math.max(1, Math.floor(width / (BAR + GAP)));
-    if (!peaks?.length) return Array.from({ length: n }, () => 0.08);
-    return Array.from({ length: n }, (_, i) => {
-      const a = Math.floor((i / n) * peaks.length);
-      const b = Math.max(a + 1, Math.floor(((i + 1) / n) * peaks.length));
-      let m = 0;
-      for (let j = a; j < b; j++) m = Math.max(m, peaks[j] ?? 0);
-      return Math.max(0.06, m);
-    });
-  }, [peaks, width]);
-
-  const lines = useMemo(() => (grid?.grid ? barsToShow(grid.grid, grid.duration, width, 11).map((n) => barStart(grid.grid!, n) / grid.duration) : []), [grid, width]);
+  const lines = useMemo(() => (grid?.grid ? barsToShow(grid.grid, grid.duration, width, LINE_GAP).map((n) => barStart(grid.grid!, n) / grid.duration) : []), [grid, width]);
+  const { pitch, slots } = useMemo(() => {
+    const step = grid?.grid && barStep(grid.grid, grid.duration, width, LINE_GAP);
+    return waveSlots(peaks, width, step ? { first: grid.grid!.start / grid.duration, step: (step * grid.grid!.bar) / grid.duration } : null);
+  }, [peaks, grid, width]);
+  /** A line goes in the gap in front of the bar that starts there. */
+  const before = (line ? 0 : (pitch - SLOT) / 2) + 0.5;
 
   const shown = drag ?? progress;
   const frac = (e: GestureResponderEvent) => clamp01((e.nativeEvent.pageX - x0.current) / Math.max(1, width));
@@ -171,19 +169,20 @@ export function Waveform({
       }}
       onResponderTerminate={() => preview(null)}>
       {/* Children ignore touches so locationX is always relative to this container. */}
-      {line ? <SeekLine at={shown} width={width} active={drag != null} /> : null}
-      <View pointerEvents="none" style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: GAP }}>
-        {(line ? [] : bars).map((v, i) => {
-          const f = (i + 0.5) / bars.length;
+      {line ? <SeekLine at={at} width={width} active={drag != null} loop={loop} /> : null}
+      <View pointerEvents="none" style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: pitch - SLOT, marginLeft: slots[0]?.x ?? 0 }}>
+        {(line ? [] : slots).map(({ x, v }, i) => {
+          const f = (x + SLOT / 2) / width;
           const outside = loop && (f < loop.start || f > loop.end);
           return (
             <View
               key={i}
               style={{
-                width: BAR,
+                width: SLOT,
                 height: Math.max(2, v * height),
-                borderRadius: BAR / 2,
-                backgroundColor: i / bars.length < shown ? colors.accent : '#3A3936',
+                borderRadius: SLOT / 2,
+                // Outside of the loop nothing plays: the same on both sides, whether it's been played or not.
+                backgroundColor: x / width < shown && !outside ? colors.accent : '#3A3936',
                 opacity: outside ? 0.35 : 1,
               }}
             />
@@ -191,11 +190,11 @@ export function Waveform({
         })}
       </View>
       {lines.map((f, i) => (
-        <View key={`b${i}`} pointerEvents="none" style={{ position: 'absolute', left: f * width, top: line ? 10 : 0, bottom: line ? 10 : 0, width: 1, backgroundColor: 'rgba(242,239,230,0.13)' }} />
+        <View key={`b${i}`} pointerEvents="none" style={{ position: 'absolute', left: f * width - before, top: line ? 10 : 0, bottom: line ? 10 : 0, width: 1, backgroundColor: 'rgba(242,239,230,0.13)' }} />
       ))}
       {width > 0 && grid
         ? grid.sections.map((s) => (
-            <View key={`s${s}`} pointerEvents="none" style={{ position: 'absolute', left: (s / grid.duration) * width, top: line ? 4 : -4, bottom: -4, width: 1.5, backgroundColor: 'rgba(242,239,230,0.55)' }} />
+            <View key={`s${s}`} pointerEvents="none" style={{ position: 'absolute', left: (s / grid.duration) * width - before - 0.25, top: line ? 4 : -4, bottom: -4, width: 1.5, backgroundColor: 'rgba(242,239,230,0.55)' }} />
           ))
         : null}
       {width > 0 &&
@@ -230,15 +229,23 @@ export function Waveform({
 }
 
 /** The plain version: a thin line with a ball at the playhead, which grows under a finger. */
-function SeekLine({ at, width, active }: { at: number; width: number; active: boolean }) {
-  const x = clamp01(at) * width;
+function SeekLine({ at, width, active, loop }: { at: SharedValue<number>; width: number; active: boolean; loop?: { start: number; end: number } | null }) {
   const ball = active ? 18 : 12;
+  // With a loop, the line is only bright where it plays.
+  const [from, to] = loop ? [loop.start * width, loop.end * width] : [0, width];
+  const done = useAnimatedStyle(() => ({ transform: [{ translateX: Math.min(0, at.get() * width - to) }] }));
+  const place = useAnimatedStyle(() => ({ transform: [{ translateX: at.get() * width }] }));
   return (
     <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 }}>
-      <View style={{ position: 'absolute', left: 0, right: 0, top: LINE_H / 2 - 2, height: 4, borderRadius: 2, backgroundColor: '#3A3936' }} />
-      <View style={{ position: 'absolute', left: 0, width: x, top: LINE_H / 2 - 2, height: 4, borderRadius: 2, backgroundColor: colors.accent }} />
+      <View style={{ position: 'absolute', left: 0, right: 0, top: LINE_H / 2 - 2, height: 4, borderRadius: 2, backgroundColor: '#3A3936', opacity: loop ? 0.45 : 1 }} />
+      {loop ? <View style={{ position: 'absolute', left: from, width: to - from, top: LINE_H / 2 - 2, height: 4, backgroundColor: '#3A3936' }} /> : null}
       {width > 0 ? (
-        <View style={{ position: 'absolute', left: x - ball / 2, top: (LINE_H - ball) / 2, width: ball, height: ball, borderRadius: ball / 2, backgroundColor: colors.accent }} />
+        <>
+          <View style={{ position: 'absolute', left: from, width: to - from, top: LINE_H / 2 - 2, height: 4, borderRadius: 2, overflow: 'hidden' }}>
+            <Animated.View style={[{ width: to - from, height: 4, backgroundColor: colors.accent }, done]} />
+          </View>
+          <Animated.View style={[{ position: 'absolute', left: -ball / 2, top: (LINE_H - ball) / 2, width: ball, height: ball, borderRadius: ball / 2, backgroundColor: colors.accent }, place]} />
+        </>
       ) : null}
     </View>
   );

@@ -3,6 +3,7 @@ import { Platform } from 'react-native';
 import { create } from 'zustand';
 
 import { kv } from '@/lib/storage';
+import type { SongView } from '../ViewSwitch';
 
 /**
  * Workspace tabs (desktop). Each tab shows one page: the library, a status/tag/collection list, or a
@@ -18,6 +19,8 @@ export interface WorkspaceTab {
   forward: string[];
   /** The tab group it's in (tabs of a group always sit together). */
   groupId?: string | null;
+  /** How songs look in this tab, when that isn't how they look everywhere (songView.ts). */
+  view?: SongView;
 }
 
 /** Like Chrome's tab groups: a named, coloured run of tabs that can fold up. */
@@ -52,6 +55,8 @@ interface TabsState {
   active: string;
   sidebarOpen: boolean;
   sidebarWidth: number;
+  /** The queue, at the right of the window. */
+  queueOpen: boolean;
   /** True once saved tabs have been loaded (so restored tabs don't play open animations). */
   restored: boolean;
   /** ⌘-clicked tabs, for acting on several at once (not saved). */
@@ -78,6 +83,7 @@ export const useTabs = create<TabsState>(() => ({
   active: first.id,
   sidebarOpen: true,
   sidebarWidth: SIDEBAR_DEFAULT,
+  queueOpen: false,
   restored: false,
   selected: [],
   editingGroup: null,
@@ -146,8 +152,8 @@ function normalize(
 let restored = false;
 const save = () => {
   if (!restored) return; // don't clobber the saved session before it's been read
-  const { tabs, groups, order, active, sidebarOpen, sidebarWidth } = useTabs.getState();
-  void kv.set(KEY, { tabs, groups, order, active, sidebarOpen, sidebarWidth });
+  const { tabs, groups, order, active, sidebarOpen, sidebarWidth, queueOpen } = useTabs.getState();
+  void kv.set(KEY, { tabs, groups, order, active, sidebarOpen, sidebarWidth, queueOpen });
 };
 useTabs.subscribe(save);
 
@@ -168,6 +174,7 @@ export async function restoreTabs(): Promise<string | null> {
     back: (t.back ?? []).filter(isTabPath),
     forward: (t.forward ?? []).filter(isTabPath),
     groupId: t.groupId ?? null,
+    view: t.view === 'listen' || t.view === 'details' ? t.view : undefined,
   }));
   const groups = saved.groups ?? [];
   const { tabs, order } = normalize(rawTabs, groups, saved.order ?? []);
@@ -180,6 +187,7 @@ export async function restoreTabs(): Promise<string | null> {
     restored: true,
     sidebarOpen: saved.sidebarOpen ?? true,
     sidebarWidth: clampSidebar(saved.sidebarWidth ?? SIDEBAR_DEFAULT),
+    queueOpen: saved.queueOpen ?? false,
   });
   const t = tabs.find((x) => x.id === active);
   return t && t.path !== HOME ? t.path : null;
@@ -408,7 +416,9 @@ export function followTrackInActiveTab(trackId: string) {
 const clampSidebar = (w: number) => Math.round(Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, w)));
 export const setSidebarWidth = (w: number) => useTabs.setState({ sidebarWidth: clampSidebar(w) });
 
-export const toggleSidebar = () => useTabs.setState((s) => ({ sidebarOpen: !s.sidebarOpen }));
+/** `shown`: whether it's there now. In a small window the queue takes its place; asking for it closes that. */
+export const toggleSidebar = (shown?: boolean) =>
+  useTabs.setState((s) => (shown === false && s.sidebarOpen ? { queueOpen: false } : { sidebarOpen: !s.sidebarOpen }));
 
 // ---------------------------------------------------------------- groups
 

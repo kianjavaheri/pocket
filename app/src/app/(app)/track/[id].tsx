@@ -3,7 +3,7 @@ import type { Note, NoteKind, Track, TrackVersion } from '@shared/types';
 import { router, useLocalSearchParams } from 'expo-router';
 import { ArrowUpRight, CalendarDays, Check, ChevronDown, CloudDownload, Layers, Link2, ListFilter, ListTodo, MessageCircle, Metronome, MessageSquarePlus, MoreHorizontal, Pause, Pencil, Play, Plus, Share, SkipBack, SkipForward, Tag as TagIcon, Trash2, Upload } from 'lucide-react-native';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Platform, ScrollView, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, Keyboard, Platform, ScrollView, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
 import { GestureDetector, type LongPressGesture, ScrollView as GHScrollView } from 'react-native-gesture-handler';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -11,7 +11,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { openStemActions, openTagPicker, openTrackActions, renameTrack, saveTrackTitle, shareLink, uploadNewVersion, withStems } from '@/components/actions';
 import { Chip } from '@/components/Chip';
 import { BarRuler } from '@/components/BarRuler';
+import { useBarsShown } from '@/components/barsShown';
 import { DownloadButton } from '@/components/DownloadControl';
+import { useGlide } from '@/components/glide';
 import { GeneralNotes } from '@/components/GeneralNotes';
 import { Avatar, Cover } from '@/components/Cover';
 import { DialogHost, Toast } from '@/components/Sheet';
@@ -22,11 +24,14 @@ import { ProducerPill } from '@/components/ProducerPill';
 import { openProducers, producerText } from '@/components/producers';
 import { openCoverMenu, openSongInfo, useCoverBusy } from '@/components/SongInfo';
 import { dom } from '@/components/desktop/dom';
+import { ListenPage } from '@/components/desktop/ListenPage';
+import { setTabView, useSongView } from '@/components/desktop/songView';
 import { followTrackInActiveTab } from '@/components/desktop/tabs';
 import { Button, Field, IconButton, Text, Touchable } from '@/components/primitives';
 import { openTrack, playStems, splitVersion } from '@/components/stems';
-import { ABPill, InfoButton, LoopButton, openTempoKeyMenu, StatusPill, TempoKey } from '@/components/trackBits';
+import { ABPill, BarsButton, InfoButton, LoopButton, openTempoKeyMenu, StatusPill, TempoKey } from '@/components/trackBits';
 import { KEPT, toastDeleted } from '@/components/trash';
+import { ViewSwitch } from '@/components/ViewSwitch';
 import { type WaveMark, Waveform } from '@/components/Waveform';
 import { api, ApiError } from '@/lib/api';
 import { isPhoneBrowser } from '@/lib/device';
@@ -72,7 +77,7 @@ export default function TrackScreen() {
       </View>
     );
   }
-  return web ? <DesktopTrack key={id} {...t} track={t.track} /> : <MobileTrack {...t} track={t.track} />;
+  return web ? isPhoneBrowser ? <DesktopTrack key={id} {...t} track={t.track} /> : <DesktopSong {...t} track={t.track} /> : <MobileTrack {...t} track={t.track} />;
 }
 
 /** Interactive iOS Track sheet content, mounted inside TrackSheetOverlay for finger-driven swipe-up. */
@@ -99,7 +104,11 @@ function useTrack(id: string, onDeleted?: () => void, quiet?: boolean) {
   const item = usePlayer((s) => (s.queue[s.index]?.trackId === id ? s.queue[s.index] : undefined));
   const playing = usePlayer((s) => s.playing && s.queue[s.index]?.trackId === id);
   const buffering = usePlayer((s) => s.buffering && s.queue[s.index]?.trackId === id);
-  const position = usePlayer((s) => (!quiet && s.queue[s.index]?.trackId === id ? s.position : 0));
+  /** Where the song is right now. The page doesn't follow it: drawn anew five times a second, everything on it would lag. */
+  const position = () => {
+    const s = usePlayer.getState();
+    return s.queue[s.index]?.trackId === id ? s.position : 0;
+  };
   const playerDuration = usePlayer((s) => (s.queue[s.index]?.trackId === id ? s.duration : 0));
 
   const [allVersions, setVersions] = useState<TrackVersion[]>([]);
@@ -162,6 +171,7 @@ function useTrack(id: string, onDeleted?: () => void, quiet?: boolean) {
 
   const playingVersion = item?.version ?? track?.currentVersion ?? undefined;
   const grid = useMemo(() => gridOf(playingVersion), [playingVersion]);
+  const barsOn = useBarsShown((s) => s.on);
   // A note made on another version sits at the same bar in this one.
   const noteAt = (n: Note, ms: number) => {
     const from = n.versionId && n.versionId !== playingVersion?.id ? versions.find((v) => v.id === n.versionId) : undefined;
@@ -173,7 +183,6 @@ function useTrack(id: string, onDeleted?: () => void, quiet?: boolean) {
     .map((n) => ({ ...n, atMs: noteAt(n, n.atMs), endMs: n.endMs != null ? noteAt(n, n.endMs) : null }))
     .sort((a, b) => a.atMs - b.atMs);
   const duration = playerDuration || (playingVersion?.durationMs ?? 0) / 1000;
-  const progress = duration ? position / duration : 0;
 
   const playPause = () => {
     if (!track) return;
@@ -191,7 +200,7 @@ function useTrack(id: string, onDeleted?: () => void, quiet?: boolean) {
   const playVersion = (v: TrackVersion) => {
     if (!track) return;
     if (playingVersion && playingVersion.id !== v.id) setPartnerId(playingVersion.id);
-    void usePlayer.getState().playVersion(track.id, v, item ? mapTime(position, playingVersion, v) : 0);
+    void usePlayer.getState().playVersion(track.id, v, item ? mapTime(position(), playingVersion, v) : 0);
   };
 
   const sorted = [...versions].sort((a, b) => a.versionNumber - b.versionNumber);
@@ -207,7 +216,7 @@ function useTrack(id: string, onDeleted?: () => void, quiet?: boolean) {
   useEffect(() => prefetchVersion(partnerToLoad), [partnerToLoad]);
 
   /** Where a new note goes: the loop if one is set (a range note), else the playhead. */
-  const noteSpot = () => (loop ? { atMs: Math.round(loop.start * 1000), endMs: Math.round(loop.end * 1000) } : { atMs: Math.round(position * 1000), endMs: null });
+  const noteSpot = (at = position()) => (loop ? { atMs: Math.round(loop.start * 1000), endMs: Math.round(loop.end * 1000) } : { atMs: Math.round(at * 1000), endMs: null });
 
   /** False when it couldn't be saved. */
   const saveNote = async (body: string, kind: NoteKind, spot = noteSpot()): Promise<boolean> => {
@@ -228,9 +237,9 @@ function useTrack(id: string, onDeleted?: () => void, quiet?: boolean) {
   /** The note as it's saved: the ones on screen may be moved to this version's bars. */
   const saved = (n: Note) => allNotes.find((x) => x.id === n.id) ?? n;
 
-  const patchNote = async (shown: Note, patch: { done?: boolean; kind?: NoteKind }) => {
+  const patchNote = async (shown: Note, patch: { done?: boolean; kind?: NoteKind; body?: string }) => {
     const n = saved(shown);
-    const optimistic = { ...n, ...(patch.kind ? { kind: patch.kind } : {}), ...(patch.done !== undefined ? { doneAt: patch.done ? Date.now() : null } : {}) };
+    const optimistic = { ...n, ...(patch.kind ? { kind: patch.kind } : {}), ...(patch.body ? { body: patch.body } : {}), ...(patch.done !== undefined ? { doneAt: patch.done ? Date.now() : null } : {}) };
     setNotes((p) => p.map((x) => (x.id === n.id ? optimistic : x)));
     try {
       const now = await api.updateNote(n.id, patch);
@@ -253,12 +262,12 @@ function useTrack(id: string, onDeleted?: () => void, quiet?: boolean) {
     if (!track) return;
     const at = { start: start * duration, end: end * duration };
     const moved = loop && Math.abs(at.start - loop.start) > Math.abs(at.end - loop.end) ? 'start' : 'end';
-    usePlayer.getState().setLoop({ trackId: track.id, ...(grid ? snapLoop(grid, at, duration, moved) : at) }, !final);
+    usePlayer.getState().setLoop({ trackId: track.id, ...(grid && barsOn ? snapLoop(grid, at, duration, moved) : at) }, !final);
   };
   const markers = playingVersion?.bars?.markers;
-  const bars = useMemo(() => ({ grid, sections: (markers ?? []).map((m) => m.atMs / 1000).filter((s) => s < duration), duration }), [grid, markers, duration]);
+  const bars = useMemo(() => ({ grid: barsOn ? grid : null, sections: (markers ?? []).map((m) => m.atMs / 1000).filter((s) => s < duration), duration }), [grid, barsOn, markers, duration]);
   /** "bar 33" when the bars are known, else "1:04". */
-  const spanText = (atMs: number, endMs: number | null) => (grid ? barText(grid, atMs / 1000, endMs != null ? endMs / 1000 : null) : timeText(atMs, endMs));
+  const spanText = (atMs: number, endMs: number | null) => (grid && barsOn ? barText(grid, atMs / 1000, endMs != null ? endMs / 1000 : null) : timeText(atMs, endMs));
   const noteTime = (n: Note) => spanText(n.atMs, n.endMs);
 
   const deleteNote = async (shown: Note) => {
@@ -288,8 +297,12 @@ function useTrack(id: string, onDeleted?: () => void, quiet?: boolean) {
   };
 
   const promptEditNote = async (n: Note) => {
-    const body = await ui.prompt({ title: `Note at ${noteTime(n)}`, initial: n.body, confirmLabel: 'Save', multiline: true });
-    if (body) await editNote(n, body);
+    let todo = n.kind === 'todo';
+    const toggle = { label: TODO_LABEL, icon: <TodoIcon />, on: todo, onChange: (on: boolean) => void (todo = on) };
+    const body = await ui.prompt({ title: `Note at ${noteTime(n)}`, initial: n.body, confirmLabel: 'Save', multiline: true, toggle });
+    if (!body) return;
+    const kind = todo ? 'todo' : 'comment';
+    if (body !== n.body || kind !== n.kind) await patchNote(n, { body, kind });
   };
 
   const filterMenu = () => {
@@ -402,11 +415,14 @@ function useTrack(id: string, onDeleted?: () => void, quiet?: boolean) {
   };
 
   return {
-    track, item, playing, buffering, position, duration, progress, versions, notes, playingVersion, playPause, seek, playVersion, saveNote, deleteNote, editNote,
+    track, item, playing, buffering, quiet, duration, versions, notes, playingVersion, playPause, seek, playVersion, saveNote, deleteNote, editNote,
     promptEditNote, noteMenu, noteMenuDesktop, editing, setEditing, versionMenu, abPartner, loop, noteSpot, toggleDone, onVersionChanged, marks, loopFrac, onLoopChange,
     grid, bars, spanText, noteTime, noteFilter, filterMenu, noteTotal: songNotes.length, showAllNotes: () => setNoteFilter(ALL_NOTES),
   };
 }
+
+/** For what has to follow the song. `quiet`: out of sight. */
+const usePosition = ({ track, quiet }: TrackData) => usePlayer((s) => (!quiet && s.queue[s.index]?.trackId === track.id ? s.position : 0));
 
 type TrackData = Omit<ReturnType<typeof useTrack>, 'track'> & { track: Track };
 
@@ -441,7 +457,8 @@ function MobileTrack(
     const spot = d.noteSpot();
     let todo = asTodo;
     const toggle = () => ({
-      label: 'Add to to-dos',
+      label: TODO_LABEL,
+      icon: <TodoIcon />,
       on: todo,
       onChange: (on: boolean) => {
         todo = on;
@@ -456,6 +473,20 @@ function MobileTrack(
     if (again) await d.saveNote(again, kind(), spot);
   };
   const trackTags = tags.filter((t) => track.tagIds.includes(t.id));
+
+  const scroller = useRef<React.ComponentRef<typeof GHScrollView>>(null);
+  const scrolled = useRef(0);
+  /** The point being written stays above the keyboard. (Coming up, the keyboard moves the page itself.) */
+  const reveal = (row: React.ComponentRef<typeof View>) =>
+    row.measureInWindow((_x, y, _w, h) => {
+      const top = Keyboard.metrics()?.screenY;
+      const under = top ? y + h + 52 - top : 0;
+      if (under > 0) scroller.current?.scrollTo({ y: scrolled.current + under, animated: true });
+    });
+  // Put away with a swipe, or on to Listen: done writing.
+  useEffect(() => {
+    if (!active) Keyboard.dismiss();
+  }, [active]);
 
   const header = (
     <>
@@ -539,12 +570,17 @@ function MobileTrack(
         ) : null
       }>
       <GHScrollView
+        ref={scroller}
+        automaticallyAdjustKeyboardInsets
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="interactive"
         contentContainerStyle={{ paddingHorizontal: 20, paddingTop: sheet ? REVIEW_COVER_TOP : 8, paddingBottom: insets.bottom + 32 }}
         bounces={!dismiss.enabled || bounces}
         scrollEnabled={!dismiss.locked}
         scrollEventThrottle={16}
         onScroll={(e) => {
           const y = e.nativeEvent.contentOffset.y;
+          scrolled.current = y;
           dismiss.onScrollY(y);
           flight?.scrollY.set(y);
           if (y > 40 !== bounces) setBounces(y > 40);
@@ -591,12 +627,17 @@ function MobileTrack(
         </View>
 
         <View style={{ marginTop: 28 }}>
-          <GeneralNotes track={track} />
+          <GeneralNotes track={track} reveal={reveal} />
         </View>
 
-        {d.noteTotal ? (
-          <Section title="Timestamped notes" extra={<NoteFilterButton d={d} />} action={{ label: 'Add', onPress: addNote }}>
-            {notes.length ? null : <NothingShown d={d} />}
+        <Section title="Timestamped notes" extra={d.noteTotal ? <NoteFilterButton d={d} /> : null} action={{ label: 'Add', onPress: addNote }}>
+            {notes.length ? null : d.noteTotal ? (
+              <NothingShown d={d} />
+            ) : (
+              <Touchable onPress={addNote} style={{ paddingVertical: 5 }}>
+                <Text style={{ color: colors.textDim }}>Write one where the song is now. It can be a to-do.</Text>
+              </Touchable>
+            )}
             {notes.map((n) => (
               <Touchable key={n.id} onPress={() => d.seek(duration ? n.atMs / 1000 / duration : 0)} onLongPress={() => d.noteMenu(n)} style={styles.noteRow}>
                 <NoteMark note={n} onToggle={() => d.toggleDone(n)} />
@@ -605,10 +646,14 @@ function MobileTrack(
                   <Text style={[{ fontSize: 15, lineHeight: 20, color: colors.text }, isDone(n) && styles.doneText]}>{n.body}</Text>
                   <NoteCaption note={n} track={track} versions={versions} />
                 </View>
+                <View style={{ marginVertical: -7, marginRight: -6 }}>
+                  <IconButton label="Options for this note" onPress={() => d.noteMenu(n)} size={34}>
+                    <MoreHorizontal size={18} color={colors.textDim} />
+                  </IconButton>
+                </View>
               </Touchable>
             ))}
           </Section>
-        ) : null}
 
         <Section title="Versions" action={{ label: 'Upload new', onPress: () => uploadNewVersion(track) }}>
           {versions.map((v) => (
@@ -636,8 +681,10 @@ function CoverPencil({ flight }: { flight?: SongFlight }) {
 
 /** Waveform (or line) with the times under it. Scrub state lives here so a drag doesn't redraw the whole page. */
 function MobileSeek({ d, hold }: { d: TrackData; hold: LongPressGesture }) {
-  const { track, position, duration, playingVersion } = d;
+  const { track, duration, playingVersion } = d;
+  const position = usePosition(d);
   const [scrub, setScrub] = useState<number | null>(null);
+  const at = useGlide({ position, duration, running: d.playing && !d.buffering && !d.quiet, until: d.loop?.end, held: scrub });
   return (
     <View style={{ marginTop: 22 }}>
       {/* A finger on the waveform scrubs or drags the loop; it never pulls the sheet. */}
@@ -646,7 +693,8 @@ function MobileSeek({ d, hold }: { d: TrackData; hold: LongPressGesture }) {
           <Waveform
             height={56}
             peaks={playingVersion?.peaks ?? null}
-            progress={d.progress}
+            progress={duration ? position / duration : 0}
+            at={at}
             onSeek={d.seek}
             onScrub={setScrub}
             marks={d.marks}
@@ -657,12 +705,13 @@ function MobileSeek({ d, hold }: { d: TrackData; hold: LongPressGesture }) {
           />
         </View>
       </GestureDetector>
-      <BarRuler grid={d.grid} sections={playingVersion?.bars?.markers ?? []} duration={duration} onSeek={d.seek} />
+      <BarRuler grid={d.bars.grid} sections={playingVersion?.bars?.markers ?? []} duration={duration} onSeek={d.seek} />
       <View style={styles.times}>
         <Text style={[styles.time, scrub != null && { color: colors.text }]}>{formatDuration((scrub != null ? scrub * duration : position) * 1000)}</Text>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 18 }}>
           <ShuffleButton size={32} iconSize={16} />
           <LoopButton trackId={track.id} position={position} duration={duration} version={playingVersion} size={16} />
+          <BarsButton version={playingVersion} size={17} />
           <InfoButton version={playingVersion} size={16} />
         </View>
         <Text style={styles.time}>{formatDuration(duration * 1000)}</Text>
@@ -691,8 +740,10 @@ type SheetPan = ReturnType<typeof useSheetDismiss>['pan'];
 // ---------------------------------------------------------------- desktop workspace
 
 function DesktopSeek({ d }: { d: TrackData }) {
-  const { track, position, duration, playingVersion } = d;
+  const { track, duration, playingVersion } = d;
+  const position = usePosition(d);
   const [scrub, setScrub] = useState<number | null>(null);
+  const at = useGlide({ position, duration, running: d.playing && !d.buffering && !d.quiet, until: d.loop?.end, held: scrub });
   return (
     <View style={styles.wavePanel}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12, minHeight: 20 }}>
@@ -703,18 +754,21 @@ function DesktopSeek({ d }: { d: TrackData }) {
           </>
         ) : null}
         <View style={{ flex: 1 }} />
-        <LoopButton trackId={track.id} position={position} duration={duration} version={playingVersion} />
-        <View style={{ width: 8 }} />
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 24, marginRight: 8 }}>
+          <LoopButton trackId={track.id} position={position} duration={duration} version={playingVersion} />
+          <BarsButton version={playingVersion} />
+        </View>
         <InfoButton version={playingVersion} />
         <Text style={[styles.time, { color: colors.textDim, marginLeft: 8 }]}>
-          {d.grid ? `Bar ${barAt(d.grid, scrub != null ? scrub * duration : position)}  ·  ` : ''}
+          {d.bars.grid ? `Bar ${barAt(d.bars.grid, scrub != null ? scrub * duration : position)}  ·  ` : ''}
           {formatDuration((scrub != null ? scrub * duration : position) * 1000)} / {formatDuration(duration * 1000)}
         </Text>
       </View>
       <Waveform
         height={88}
         peaks={playingVersion?.peaks ?? null}
-        progress={d.progress}
+        progress={duration ? position / duration : 0}
+        at={at}
         onSeek={d.seek}
         onScrub={setScrub}
         marks={d.marks}
@@ -722,45 +776,51 @@ function DesktopSeek({ d }: { d: TrackData }) {
         loop={d.loopFrac}
         onLoopChange={d.onLoopChange}
       />
-      <BarRuler grid={d.grid} sections={playingVersion?.bars?.markers ?? []} duration={duration} onSeek={d.seek} />
+      <BarRuler grid={d.bars.grid} sections={playingVersion?.bars?.markers ?? []} duration={duration} onSeek={d.seek} />
     </View>
   );
 }
 
-function DesktopTrack(d: TrackData) {
+/** Narrower than this there's no room for the switch beside the title: the cover goes above it. */
+const SMALL = 640;
+
+/** A song in a tab: Listen or Review, with the switch for this tab in the same corner of both. */
+function DesktopSong(d: TrackData) {
+  const view = useSongView();
+  const at = useSharedValue(view === 'listen' ? 0 : 1);
+  /** Review scrolls, and takes the switch along. */
+  const scrolled = useSharedValue(0);
+  useEffect(() => {
+    at.set(withTiming(view === 'listen' ? 0 : 1, { duration: 180 }));
+    scrolled.set(0);
+  }, [view, d.track.id, at, scrolled]);
+  const corner = useAnimatedStyle(() => ({ transform: [{ translateY: -scrolled.get() }] }));
+  const [narrow, setNarrow] = useState(false);
+  return (
+    <View style={[styles.screen, { overflow: 'hidden' }]} onLayout={(e) => setNarrow(e.nativeEvent.layout.width < SMALL)}>
+      {view === 'listen' ? <ListenPage track={d.track} /> : <DesktopTrack key={d.track.id} {...d} onScroll={(y) => scrolled.set(y)} />}
+      <Animated.View pointerEvents="box-none" style={[styles.corner, narrow && { paddingHorizontal: 20 }, corner]}>
+        <View pointerEvents="box-none" style={styles.cornerInner}>
+          <ViewSwitch view={view} at={at} onChange={setTabView} />
+        </View>
+      </Animated.View>
+    </View>
+  );
+}
+
+function DesktopTrack(d: TrackData & { /** There's a switch in the top right corner. */ onScroll?: (y: number) => void }) {
   const { track, item, playing, buffering, duration, versions, notes, playingVersion } = d;
   const owner = useAuth((s) => s.user?.displayName ?? '');
   const tags = useLibrary((s) => s.tags);
   const [width, setWidth] = useState(900);
-  const [draft, setDraft] = useState('');
-  /** New notes go on the to-do list. Stays as set, for adding several in a row. */
-  const [asTodo, setAsTodo] = useState(false);
   const twoCol = width >= 760;
   /** Phone-sized window: the cover goes above the title. */
-  const small = width < 500;
+  const small = width < (d.onScroll ? SMALL : 500);
   const trackTags = tags.filter((t) => track.tagIds.includes(t.id));
   const ic = { size: 14, color: colors.text, strokeWidth: 1.8 };
 
-  /** Where the note belongs: the moment you started writing it, not when you pressed Enter. */
-  const [draftSpot, setDraftSpot] = useState<ReturnType<typeof d.noteSpot> | null>(null);
-  const spot = draftSpot ?? d.noteSpot();
-  const writeDraft = (v: string) => {
-    if (!v) setDraftSpot(null);
-    else if (!draft) setDraftSpot(d.noteSpot());
-    setDraft(v);
-  };
-  const submitNote = async () => {
-    const body = draft.trim();
-    if (!body) return;
-    setDraft('');
-    setDraftSpot(null);
-    if (await d.saveNote(body, asTodo ? 'todo' : 'comment', spot)) return;
-    setDraft((now) => now || body); // it stays in the box to try again
-    setDraftSpot((now) => now ?? spot);
-  };
-
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={{ padding: small ? 20 : 36, paddingTop: 20 }} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
+    <ScrollView style={styles.screen} contentContainerStyle={{ padding: small ? 20 : 36, paddingTop: 20 }} onLayout={(e) => setWidth(e.nativeEvent.layout.width)} scrollEventThrottle={16} onScroll={(e) => d.onScroll?.(e.nativeEvent.contentOffset.y)}>
       <Animated.View style={[{ maxWidth: 1080, width: '100%', alignSelf: 'center' }, enter]}>
         <View style={[styles.hero, small && { flexDirection: 'column', alignItems: 'flex-start', gap: 16 }]}>
           <Touchable
@@ -772,7 +832,9 @@ function DesktopTrack(d: TrackData) {
             {isPhoneBrowser ? <CoverPencil /> : null}
           </Touchable>
           <View style={small ? { alignSelf: 'stretch', gap: 8 } : { flex: 1, minWidth: 0, gap: 8, justifyContent: 'flex-end' }}>
-            <DesktopTitle track={track} wide={width > 640} />
+            <View style={d.onScroll && !small ? { paddingRight: 168 } : undefined}>
+              <DesktopTitle track={track} wide={width > 640} />
+            </View>
             <View style={styles.metaRow}>
               {track.parentId ? <StemOf track={track} /> : <StatusPill track={track} compact />}
               {/* The artist from Song info, else whoever uploaded it. */}
@@ -848,30 +910,7 @@ function DesktopTrack(d: TrackData) {
               <View style={{ flex: 1 }} />
               {d.noteTotal ? <NoteFilterButton d={d} /> : null}
             </View>
-            <View style={styles.composer}>
-              <Field
-                value={draft}
-                onChangeText={writeDraft}
-                onSubmitEditing={() => void submitNote()}
-                // Keeps the cursor here after Enter. (The browser version only knows this older name for it.)
-                blurOnSubmit={false}
-                placeholder={`${asTodo ? 'To-do' : 'Quick note'} at ${d.spanText(spot.atMs, spot.endMs)}…`}
-                returnKeyType="done"
-                style={{ flex: 1, minWidth: 0, height: 30, fontSize: 12.5 }}
-              />
-              <Touchable
-                onPress={() => setAsTodo(!asTodo)}
-                accessibilityRole="switch"
-                accessibilityLabel="Add as a to-do"
-                accessibilityState={{ checked: asTodo }}
-                {...({ dataSet: { hint: asTodo ? 'New notes go on your to-do list' : 'Add new notes to your to-do list' } } as object)}
-                // Keeps the cursor in the note while switching.
-                {...dom({ onMouseDown: (e: MouseEvent) => e.preventDefault() })}
-                style={[styles.todoSwitch, asTodo && { backgroundColor: `${TODO_COLOR}24` }]}>
-                <ListTodo size={13} color={asTodo ? TODO_COLOR : colors.textDim} strokeWidth={2} />
-                <Text style={{ fontFamily: fonts.medium, fontSize: 12, color: asTodo ? TODO_COLOR : colors.textDim }}>To-do</Text>
-              </Touchable>
-            </View>
+            <NoteComposer d={d} />
             {d.noteTotal && !notes.length ? <NothingShown d={d} /> : null}
             {notes.map((n) =>
               d.editing === n.id ? (
@@ -883,7 +922,14 @@ function DesktopTrack(d: TrackData) {
                   onDoublePress={() => d.setEditing(n.id)}
                   onMenu={() => d.noteMenuDesktop(n)}
                   style={styles.dNote}
-                  hoverRight={
+                  right={
+                    isPhoneBrowser ? (
+                      <IconButton label="Options for this note" size={24} hideTitle onPress={() => d.noteMenuDesktop(n)}>
+                        <MoreHorizontal size={16} color={colors.textDim} />
+                      </IconButton>
+                    ) : null
+                  }
+                  hoverRight={isPhoneBrowser ? null :
                     <View style={{ flexDirection: 'row' }}>
                       <IconButton label="Edit note" size={22} onPress={() => d.setEditing(n.id)}>
                         <Pencil size={12} color={colors.textDim} />
@@ -928,6 +974,59 @@ function DesktopTrack(d: TrackData) {
   );
 }
 
+/** Writing a note under the timestamped ones (computer). Its own component: the hint in it counts along with the song. */
+function NoteComposer({ d }: { d: TrackData }) {
+  const position = usePosition(d);
+  const [draft, setDraft] = useState('');
+  /** New notes go on the to-do list. Stays as set, for adding several in a row. */
+  const [asTodo, setAsTodo] = useState(false);
+
+  /** Where the note belongs: the moment you started writing it, not when you pressed Enter. */
+  const [draftSpot, setDraftSpot] = useState<ReturnType<typeof d.noteSpot> | null>(null);
+  const spot = draftSpot ?? d.noteSpot(position);
+  const writeDraft = (v: string) => {
+    if (!v) setDraftSpot(null);
+    else if (!draft) setDraftSpot(d.noteSpot());
+    setDraft(v);
+  };
+  const submitNote = async () => {
+    const body = draft.trim();
+    if (!body) return;
+    setDraft('');
+    setDraftSpot(null);
+    if (await d.saveNote(body, asTodo ? 'todo' : 'comment', spot)) return;
+    setDraft((now) => now || body); // it stays in the box to try again
+    setDraftSpot((now) => now ?? spot);
+  };
+
+  return (
+    <View style={styles.composer}>
+      <Field
+        value={draft}
+        onChangeText={writeDraft}
+        onSubmitEditing={() => void submitNote()}
+        // Keeps the cursor here after Enter. (The browser version only knows this older name for it.)
+        blurOnSubmit={false}
+        placeholder={`${asTodo ? 'To-do' : 'Quick note'} at ${d.spanText(spot.atMs, spot.endMs)}…`}
+        returnKeyType="done"
+        style={{ flex: 1, minWidth: 0, height: 30, fontSize: 12.5 }}
+      />
+      <Touchable
+        onPress={() => setAsTodo(!asTodo)}
+        accessibilityRole="switch"
+        accessibilityLabel="Add as a to-do"
+        accessibilityState={{ checked: asTodo }}
+        {...({ dataSet: { hint: asTodo ? 'New notes go on your to-do list' : 'Add new notes to your to-do list' } } as object)}
+        // Keeps the cursor in the note while switching.
+        {...dom({ onMouseDown: (e: MouseEvent) => e.preventDefault() })}
+        style={[styles.todoSwitch, asTodo && { backgroundColor: `${TODO_COLOR}24` }]}>
+        <ListTodo size={13} color={asTodo ? TODO_COLOR : colors.textDim} strokeWidth={2} />
+        <Text style={{ fontFamily: fonts.medium, fontSize: 12, color: asTodo ? TODO_COLOR : colors.textDim }}>To-do</Text>
+      </Touchable>
+    </View>
+  );
+}
+
 const enter = {
   animationName: { from: { opacity: 0, transform: [{ translateY: 6 }] }, to: { opacity: 1, transform: [{ translateY: 0 }] } },
   animationDuration: '220ms',
@@ -937,6 +1036,8 @@ const enter = {
 // ---------------------------------------------------------------- shared bits
 
 const TODO_COLOR = '#F2B880';
+const TODO_LABEL = 'Make it a to-do';
+const TodoIcon = () => <ListTodo size={19} color={TODO_COLOR} strokeWidth={1.9} />;
 const COMMENT_COLOR = '#8E8C88';
 const timeText = (atMs: number, endMs: number | null) => (endMs != null ? `${formatDuration(atMs)}–${formatDuration(endMs)}` : formatDuration(atMs) || '0:00');
 /** Crossed out. (A plain note never is, even if it was a finished to-do before.) */
@@ -1254,6 +1355,7 @@ function HoverRow({
   onDoublePress,
   onMenu,
   style,
+  right,
   hoverRight,
   children,
 }: {
@@ -1261,6 +1363,8 @@ function HoverRow({
   onDoublePress?: () => void;
   onMenu: () => void;
   style: object;
+  /** Always there. */
+  right?: React.ReactNode;
   hoverRight?: React.ReactNode;
   children: React.ReactNode;
 }) {
@@ -1279,6 +1383,7 @@ function HoverRow({
       })}
       style={[style, { borderRadius: 7, marginHorizontal: -8, paddingHorizontal: 8, cursor: 'default' } as object, hover && { backgroundColor: colors.hover }]}>
       {children}
+      {right}
       {hover && hoverRight ? hoverRight : null}
     </View>
   );
@@ -1319,6 +1424,8 @@ const styles = StyleSheet.create({
   vBadge: { width: web ? 30 : 36, height: web ? 30 : 36, borderRadius: 7, backgroundColor: colors.surfaceHigh, alignItems: 'center', justifyContent: 'center' },
   colTitle: { fontFamily: fonts.semibold, fontSize: web ? 12 : 13, color: colors.textDim },
   hero: { flexDirection: 'row', alignItems: 'flex-end', gap: 24 },
+  corner: { position: 'absolute', top: 20, left: 0, right: 0, paddingHorizontal: 36, alignItems: 'center' },
+  cornerInner: { width: '100%', maxWidth: 1080, alignItems: 'flex-end' },
   toolbar: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 8, flexWrap: 'wrap' },
   metaRow: { flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' },
   metaItem: { flexDirection: 'row', alignItems: 'center', gap: 6 },

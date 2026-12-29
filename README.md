@@ -19,14 +19,32 @@ Double-click a track to play it, ⌘-click or middle-click for a new tab. Column
 
 **Listen and Review.** In the app both live in one sheet (`SongPages.tsx`) under a bar that never moves. Switching is one movement
 from 0 to 1: the cover travels between its two places (`SongFlight.tsx`) while the rest fades over. In a phone's browser Review
-is a page of its own.
+is a page of its own. On a computer a song's page is one or the other (`desktop/ListenPage.tsx`): the switch in the live bar is for
+every tab and what's opened later, the one on the page only for its own tab (`desktop/songView.ts`).
 
 **Live bar, devices, navigation.** The phone's live bar (`LiveBar.tsx`) is a flat black card, the same in the app and in
-phone browsers. Its devices button (`Devices.tsx`, `stores/connect.ts`) lists the account's other open Pockets and moves the
+phone browsers. A swipe sideways on it, or on the cover in Listen, goes to the next song or the one before (`skipping.tsx`). Its devices button (`Devices.tsx`, `stores/connect.ts`) lists the account's other open Pockets and moves the
 music between them. Devices never talk directly: `LiveHub` (`api/src/live.ts`) passes messages along within one account, in the
 shapes in `shared/devices.ts`. While another device plays, `stores/player.ts` holds a copy of its state and forwards the
 controls. Songs kept on one device can't be moved. On the iPhone the same list opens the system's Bluetooth and AirPlay menu.
 Settings > Look and feel > "New navigation bar" swaps the glass tab bar for a plain one (`NavBar.tsx`, iPhone app only).
+
+**Queue.** `stores/queue.ts` keeps the songs in the order they play, shuffled or not: what's behind the one that's on comes next.
+Songs added by hand wait right behind it, ahead of the rest of the list, also when shuffle changes or another list starts. On a computer it's a
+panel on the right that pushes the page aside (`desktop/QueuePanel.tsx`; in a narrow window it lies on top), on a phone a sheet
+(`QueueSheet.tsx`, from Listen). A swipe to the right on a song adds it (`SwipeToQueue.tsx`). It works on whichever device is playing.
+
+**Seek lines.** The player reports where it is five times a second. `glide.ts` moves the ball evenly in between, on every screen that
+has one.
+
+**Selecting songs.** Rows look up for themselves whether they're ticked (`SelectionContext` in `SelectMode.tsx`), so starting to select
+doesn't draw the whole list again. The circles are there at once; only the bar with the actions moves.
+
+**What a tab remembers.** Each tab keeps the scroll, sorting and filters of its lists and main pages (`desktop/place.ts`); song pages
+and the editor start at the top. Clicking a tag in a song list shows only the songs with that tag, clicking again shows all.
+
+**The editor and the music.** Opening the editor doesn't stop what's playing: the music and its bar go away with the first real
+press on the project (`useQuietPlayer`, `startWorking` in `editor/common.tsx`). With a project open, Space only ever plays the project.
 
 Routes live in `app/src/app/(app)/`: `_layout.tsx` (iPhone stack) vs `_layout.web.tsx`
 (desktop shell); `(tabs)/_layout.tsx` (glass tab bar) vs `(tabs)/_layout.web.tsx` (plain slot).
@@ -65,24 +83,30 @@ shared/   Dependency-free TS shared by api/ and app/: wire types, design tokens,
   (hashed in D1, 180-day sliding expiry).
 - **Passwords**: changing one takes the current password, or signing in with Apple again (iPhone).
   It signs out every other device. Forgotten ones use an emailed code (see “Password emails”).
-- **Editor (beta, computer only)**: `/editor`, in the sidebar. Songs and videos become clips on one track, modelled
-  on FL Studio's playlist. `shared/edit.ts` holds every clip operation and writes the result (files of the same kind
-  are copied byte for byte; mixed ones become 24-bit at the highest rate). `app/src/components/editor/` is the page:
-  `store.ts` (project and undo), `transport.ts` (playback), `timeline.ts` (canvas), `Export.tsx` (the Export button
-  and its panel, ⌘E), `exporting.ts` (an export's progress), `save.ts` (makes the files), `projects.ts` (projects save themselves
-  in the browser's IndexedDB `pocket-editor`, with a copy of every file in them; nothing is uploaded). `shared/mp4.ts` finds
-  the sound in MP4/MOV without reading the picture; other formats are decoded first (`app/src/lib/wavFiles.web.ts`).
-  `wavFiles.ts` and `AudioConverter.swift` do that on the iPhone, for the editor it doesn't have yet.
-  Phone browsers get a page saying it's on the computer (`editor/OnComputer.tsx`).
+- **Editor (beta)**: `/editor`. Songs and videos become clips on one track. `shared/edit.ts` holds every clip operation and
+  writes the result (files of the same kind are copied byte for byte; mixed ones become 24-bit at the highest rate). There are two
+  screens on top of it, both in `app/src/components/editor/`:
+  - **Computer** (`Editor.tsx`, `timeline.ts`, `Export.tsx`): modelled on FL Studio's playlist, for a mouse and a keyboard.
+  - **Touch** (`touch/`): the iPhone app, and phones and tablets in a browser. The clips slide under a fixed line, and the clip under
+    the line is the one the buttons work on (split, volume, fade, duplicate, delete, loop, a grip at each end to trim); the list below
+    reorders them. `editor.web.tsx` picks by what the device is used with (`isTouchBrowser`), not by the window's size.
+  - Shared: `store.ts` (project and undo), `exporting.ts`, `save.ts`, `projects.ts` (projects save themselves on the device, with a copy
+    of every file in them; nothing is uploaded). What differs on the iPhone is in `*.native.ts`: `transport` (plays with
+    `EditMixer.swift`, straight from the files on disk), `sources`, `make`, `projectFiles` (Documents/editor; a browser uses the IndexedDB
+    `pocket-editor`) and `pickFiles`.
+  - `shared/mp4.ts` finds the sound in MP4/MOV without reading the picture; other formats are decoded first
+    (`app/src/lib/wavFiles.web.ts`, on the iPhone `wavFiles.ts` and `AudioConverter.swift`).
 - **Tempo**: measured on the device that uploads (`audioFeatures.ts`, `AudioAnalyzer.swift`). 200 and up is halved, except
   a song that sits steadily on 100.5, 101.5 … 110.5, which is doubled to a whole number (105.5 is 211). `measuredBpm` in
   `shared/bars.ts` does the halving for older app builds. A typed tempo or one from the file is never touched.
+- **Bar lines** on the waveform can be switched off (next to the loop button, kept per device in `pocket.showBars`): then times
+  show instead of bars and loops don't snap. `app/src/lib/waveSlots.ts` places the waveform so that one starts on every bar line.
 - **Producers**: `tracks.producer`, apart from the artist; several names separated by commas (`producersOf` in
   `shared/types.ts`). Shown as a pill in the song list, picked from a song's menu, filtered with the Producer button.
   On phones it's only shown in the song itself. Changing your display name changes it on your songs (`api/src/lib/producers.ts`;
   `stores/ownName.ts` for songs kept on one device; migration 0015 did it for names changed before that).
 - **Song notes**: text and bullet points are two separate things (`notesText`, `notesBullets`); `notesStyle` is which
-  one shows. The old `notes` field is still sent and accepted for app builds from before the split.
+  one shows. The bullet list is the same editor on the computer and the iPhone. The old `notes` field is still sent and accepted for app builds from before the split.
 - **Share links**: `/s/<token>` is a standalone player page; links can be revoked.
 
 ## Develop
@@ -99,6 +123,7 @@ node scripts/smoke-bars.mjs http://localhost:8788           # bars and sections
 node scripts/smoke-passwords.mjs http://localhost:8788       # changing and resetting a password (local server only)
 node ../app/test/editing.mjs          # trim, chop, sound from videos (needs ffmpeg)
 sh ../app/modules/pocket-analysis/test/run.sh     # the iPhone's converter, run on the Mac
+node ../app/modules/pocket-player/test/edit.mjs   # the iPhone editor's sound, run on the Mac (by itself: it plays much faster than real time)
 node ../app/test/outbox.mjs           # offline edits
 node ../app/test/local-trash.mjs      # Recently deleted, device-only songs
 node ../app/test/phone-start.mjs      # every iPhone screen loads (no browser-only code on start)
@@ -109,6 +134,7 @@ node ../app/test/export-folder.mjs    # the desktop export folder: uploads, move
 (cd ../desktop/src-tauri && cargo test --lib)   # moving and deleting files on disk
 node ../app/test/bars.mjs             # tempo and markers from WAVs, bar counting (add a .wav path to see what one says)
 node ../app/test/resume.mjs           # opens where you left off
+node ../app/test/queue.mjs            # the queue: order, shuffle, repeat, adding, dragging
 node ../app/modules/pocket-uploads/test/run.mjs   # iPhone background uploads, run on the Mac against :8788
 
 # App — web against local API
@@ -157,6 +183,9 @@ your Mac, set *Product → Scheme → Edit Scheme → Run → Build Configuratio
 `ios/` is generated (gitignored) — change native settings in `app/app.json`. Signing uses team
 `78842M9R35`, bundle ID `com.kianjavaheri.pocket`.
 
+Crackling: `SoundWatch.swift` counts sound that never reached the speaker and writes a line starting with `[Pocket sound]` to
+the Xcode console, with whether a debugger was attached. Run from Xcode, the debugger itself can cause short gaps.
+
 ## Desktop (macOS / Windows)
 
 Tauri shell around the web build (overlay title bar — no visible title bar, traffic lights sit in
@@ -185,5 +214,8 @@ npm run build        # builds app/dist then bundles Pocket.app / .dmg (on Window
 
 Settings → General (desktop app) has **Open Pocket when you log in** and **Keep running when the window is closed**, both off
 to start with. With the second on, closing the window hides it: back via the Dock (Mac) or the icon by the clock (Windows).
+
+On Windows the chosen app icon is set on the window, the taskbar, the icon by the clock and Pocket's own shortcuts
+(`windows_icon` in `lib.rs`), again at every start.
 
 Windows installers must be built on Windows (or CI) — `npm run build` there produces them.

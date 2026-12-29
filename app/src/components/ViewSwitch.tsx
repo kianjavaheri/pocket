@@ -25,7 +25,7 @@ export function ViewSwitch({ view, at, onChange }: { view: SongView; at?: Shared
         <Pressable
           key={v.id}
           accessibilityRole="tab"
-          accessibilityState={{ selected: v.id === view }}
+          aria-selected={v.id === view}
           hitSlop={{ top: 8, bottom: 8 }}
           onPress={() => {
             if (v.id === view) return;
