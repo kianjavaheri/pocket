@@ -223,6 +223,8 @@ export const local = {
               genre: null,
               year: null,
               producer: null,
+              vocalist: null,
+              samples: null,
               parentId: stem?.sure ? stem.songId : null,
               suggestedParentId: stem && !stem.sure ? stem.songId : null,
               createdAt: now,
@@ -265,7 +267,7 @@ export const local = {
     }
     if (p.status === 'auto') track.statusAuto = true;
     else if (p.status) Object.assign(track, { status: p.status, statusAuto: false });
-    for (const k of ['artist', 'album', 'genre', 'producer'] as const) if (p[k] !== undefined) track[k] = p[k]?.trim() || null;
+    for (const k of ['artist', 'album', 'genre', 'producer', 'vocalist', 'samples'] as const) if (p[k] !== undefined) track[k] = p[k]?.trim() || null;
     if (p.year !== undefined) track.year = p.year;
     const next = { ...rec, track };
     await commit(next);
@@ -488,11 +490,11 @@ export const local = {
     await commit({ ...rec, notes: [...rec.notes, note] });
     return note;
   },
-  async updateNote(id: string, p: { body?: string; atMs?: number; endMs?: number | null; kind?: NoteKind; done?: boolean }): Promise<Note> {
+  async updateNote(id: string, p: { versionId?: string; body?: string; atMs?: number; endMs?: number | null; kind?: NoteKind; done?: boolean }): Promise<Note> {
     const rec = [...recs.values()].find((r) => r.notes.some((n) => n.id === id));
     const n = rec?.notes.find((x) => x.id === id);
     if (!rec || !n) throw new ApiError(404, 'not_found', 'Note not found.');
-    const next: Note = { ...n, body: p.body?.trim() || n.body, atMs: p.atMs ?? n.atMs, endMs: p.endMs !== undefined ? p.endMs : n.endMs, kind: p.kind ?? n.kind };
+    const next: Note = { ...n, versionId: rec.versions.some((v) => v.id === p.versionId) ? p.versionId! : n.versionId, body: p.body?.trim() || n.body, atMs: p.atMs ?? n.atMs, endMs: p.endMs !== undefined ? p.endMs : n.endMs, kind: p.kind ?? n.kind };
     if (next.endMs != null && next.endMs <= next.atMs) next.endMs = null;
     if (p.done === true && n.doneAt == null) Object.assign(next, { doneAt: Date.now(), doneVersionId: rec.currentVersionId });
     else if (p.done === false) Object.assign(next, { doneAt: null, doneVersionId: null });
@@ -558,6 +560,8 @@ export const local = {
         genre: a.genre ?? b.genre,
         year: a.year ?? b.year,
         producer: a.producer ?? b.producer,
+        vocalist: a.vocalist ?? b.vocalist,
+        samples: a.samples ?? b.samples,
         updatedAt: Date.now(),
       },
     };
@@ -599,6 +603,8 @@ export const local = {
         genre: null,
         year: null,
         producer: null,
+        vocalist: null,
+        samples: null,
         parentId: null,
         suggestedParentId: null,
         createdAt: v.createdAt,

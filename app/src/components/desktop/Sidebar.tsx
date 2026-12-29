@@ -23,6 +23,7 @@ import { useDownloads } from '@/stores/downloads';
 import { useLibrary, useStemSuggestions } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
 import { openTodoCount, useTodos } from '@/stores/todos';
+import { openPointCount } from '@/lib/points';
 import { ui, useUi } from '@/stores/ui';
 import { colors, fonts, playingBg } from '@/theme';
 import { dom, dragRegion } from './dom';
@@ -77,7 +78,7 @@ export function useDestinations(onNavigate?: () => void) {
   const songs = useLibrary((s) => s.tracks);
   const tags = useLibrary((s) => s.tags);
   const collections = useLibrary((s) => s.collections);
-  const todoCount = useTodos((s) => openTodoCount(s.items));
+  const todoCount = useTodos((s) => openTodoCount(s.items)) + useLibrary(openPointCount);
   const review = useStemSuggestions().length;
 
   useEffect(() => {

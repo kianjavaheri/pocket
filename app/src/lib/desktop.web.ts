@@ -102,6 +102,12 @@ function installSmoothWindowZoom() {
   };
 }
 
+async function toggleFullscreen() {
+  const { getCurrentWindow } = await import('@tauri-apps/api/window');
+  const w = getCurrentWindow();
+  await w.setFullscreen(!(await w.isFullscreen()));
+}
+
 /** Desktop app only — in a browser, the browser's own zoom already handles these keys. */
 export function installZoomShortcuts() {
   if (!isDesktop) return () => {};
@@ -109,6 +115,12 @@ export function installZoomShortcuts() {
   const saved = Number(localStorage.getItem(ZOOM_KEY));
   if (saved && saved !== 1) void applyZoom(saved);
   const onKey = (e: KeyboardEvent) => {
+    // A browser does this by itself, a window of our own doesn't. (On a Mac it's the system's, and in the View menu.)
+    if (e.key === 'F11' && !isMac) {
+      e.preventDefault();
+      if (!e.repeat) void toggleFullscreen();
+      return;
+    }
     if (!(e.metaKey || e.ctrlKey)) return;
     const i = ZOOM_STEPS.findIndex((z) => z >= zoom - 0.001);
     if (e.key === '=' || e.key === '+') {
@@ -122,9 +134,10 @@ export function installZoomShortcuts() {
       void applyZoom(1);
     }
   };
-  window.addEventListener('keydown', onKey);
+  // Capture: text fields keep their key presses to themselves.
+  window.addEventListener('keydown', onKey, true);
   return () => {
     uninstallWindowZoom();
-    window.removeEventListener('keydown', onKey);
+    window.removeEventListener('keydown', onKey, true);
   };
 }

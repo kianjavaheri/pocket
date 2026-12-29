@@ -194,6 +194,24 @@ await api("PATCH", `/api/tracks/${other.id}`, { producer: "Jared" });
 r = await api("PATCH", `/api/tracks/${other.id}`, { versionOf: trackId });
 assert(r.json.id === trackId && r.json.producer === "Jared", "a merged song brings its producer along");
 
+// --- vocals and samples; a note can go along to another version of its song
+r = await api("PATCH", `/api/tracks/${trackId}`, { vocalist: " Nova, Remy ", samples: "Break from an old record\nRhodes loop" });
+assert(r.json.vocalist === "Nova, Remy" && r.json.samples === "Break from an old record\nRhodes loop", `vocals and samples ${r.text}`);
+r = await api("PATCH", `/api/tracks/${trackId}`, { vocalist: "" });
+assert(r.json.vocalist === null && r.json.samples, "vocalist cleared, samples stay");
+r = await api("PATCH", `/api/tracks/${trackId}`, { samples: "x".repeat(2001) });
+assert(r.status === 400, "samples have a limit");
+const [va, vb] = (await api("GET", `/api/tracks/${trackId}/versions`)).json.map((v) => v.id);
+const moving = await api("POST", "/api/notes", { trackId, body: "too loud here", atMs: 1200, versionId: va });
+assert(moving.status === 201 && moving.json.versionId === va, `note on a version ${moving.text}`);
+r = await api("PATCH", `/api/notes/${moving.json.id}`, { versionId: vb, atMs: 700 });
+assert(r.json.versionId === vb && r.json.atMs === 700, `note moved ${r.text}`);
+const strange = (await upload("a passing tune.wav", new Uint8Array(5000).fill(13), { peaks: peaksB })).track;
+r = await api("PATCH", `/api/notes/${moving.json.id}`, { versionId: strange.currentVersion.id });
+assert(r.status === 400 && r.json.error === "bad_version", `not to another song's version ${r.text}`);
+await api("DELETE", `/api/notes/${moving.json.id}`);
+await api("DELETE", `/api/tracks/${strange.id}`);
+
 // --- changing your name changes it on your songs, and only there
 r = await api("GET", "/api/me");
 const oldName = r.json.displayName;

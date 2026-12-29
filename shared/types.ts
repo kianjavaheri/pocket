@@ -165,6 +165,7 @@ export function producersOf(t: { producer?: string | null }): string[] {
 		.filter((name) => name && !seen.has(name.toLowerCase()) && seen.add(name.toLowerCase()));
 }
 /** As it's stored; null for nobody. */
+export const vocalistsOf = (t: { vocalist?: string | null }) => producersOf({ producer: t.vocalist });
 export const joinProducers = (names: string[]): string | null => producersOf({ producer: names.join(",") }).join(", ") || null;
 export const hasProducer = (t: { producer?: string | null }, name: string) => producersOf(t).some((x) => x.toLowerCase() === name.toLowerCase());
 /** How a person's own name is written in there: a comma would make two of it. */
@@ -196,6 +197,13 @@ export function notesToBullets(text: string): string[] {
 	return out.map((b) => b.replace(/\n+$/, ""));
 }
 
+/** A point that's a to-do says so in front, as in Markdown: "[ ] " while it's open, "[x] " when it's done. */
+export function readPoint(point: string): { text: string; todo: boolean; done: boolean } {
+	const m = point.match(/^\[([ xX])\] ?/);
+	return m ? { text: point.slice(m[0].length), todo: true, done: m[1] !== " " } : { text: point, todo: false, done: false };
+}
+export const writePoint = ({ text, todo, done }: { text: string; todo: boolean; done: boolean }) => (todo ? `[${done ? "x" : " "}] ${text}` : text);
+
 /** The bullets written out as text, one "- " line each. */
 export const bulletsToNotes = (bullets: string[]) => bullets.map((b) => `- ${b}`).join("\n");
 
@@ -225,6 +233,10 @@ export interface Track {
 	year: number | null;
 	/** Who produced it, several separated by commas; read `producersOf(t)`. Missing from older servers. */
 	producer?: string | null;
+	/** Who sings or raps on it, written like `producer`; read `vocalistsOf(t)`. Never on a page others see. */
+	vocalist?: string | null;
+	/** What's known about the samples in it: where they're from, whether they're cleared. */
+	samples?: string | null;
 	/** Set on stems: the song this is a part of. Stems stay out of the main track list. */
 	parentId: string | null;
 	/** Pocket thinks this may be a stem of that song and is waiting for the owner to say. */

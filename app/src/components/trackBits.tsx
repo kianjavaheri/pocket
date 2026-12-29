@@ -2,8 +2,8 @@
 import { useContext } from 'react';
 import { barAt, barStart, barText, gridOf, loopFrom, MAX_MARKER_NAME, NO_BARS, roundBpm, tempoOf, tidyMarkers } from '@shared/bars';
 import { autoStatus, type BarInfo, parseKey, shortKey, STATUS_COLORS, TRACK_STATUSES, type Track, type TrackStatus, type TrackVersion, versionFile, versionTag } from '@shared/types';
-import { ArrowLeftRight, Info, CircleDashed } from 'lucide-react-native';
-import { Platform, View } from 'react-native';
+import { ArrowLeftRight, Info, CircleDashed, Scissors } from 'lucide-react-native';
+import { ActivityIndicator, Platform, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 
 import { api, ApiError } from '@/lib/api';
@@ -15,6 +15,7 @@ import { colors, fonts, formatDuration } from '@/theme';
 import { useBarsShown } from './barsShown';
 import { OnColor, SHADE, Text, Touchable } from './primitives';
 import { StatusIcon } from './StatusIcon';
+import { trimSilence, useTrimming } from './trimming';
 
 const web = Platform.OS === 'web';
 const report = (e: unknown) => ui.toast(e instanceof ApiError ? e.message : 'Something went wrong.');
@@ -321,6 +322,24 @@ export function BarsButton({ version, size = web ? 16 : 19 }: { version?: TrackV
       <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={on ? 2.2 : 1.7} strokeLinecap="round">
         <Path d="M3 5v14M9 9.5v5M15 5v14M21 9.5v5" />
       </Svg>
+    </Touchable>
+  );
+}
+
+/** Cuts the silence off the start and end of what's shown, as a new version. */
+export function TrimButton({ track, version, size = web ? 15 : 19 }: { track: Track; version?: TrackVersion | null; size?: number }) {
+  const busy = useTrimming((s) => s.id === track.id);
+  if (!version) return null;
+  return (
+    <Touchable
+      onPress={() => void trimSilence(track, version)}
+      disabled={busy}
+      haptics
+      accessibilityLabel={busy ? 'Trimming…' : 'Trim silence'}
+      hint={busy ? 'Trimming…' : 'Cut the silence off the start and end. The original stays'}
+      hitSlop={8}
+      style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
+      {busy ? <ActivityIndicator size="small" color={colors.textDim} style={{ transform: [{ scale: size / 22 }] }} /> : <Scissors size={size} color={colors.textDim} strokeWidth={1.7} />}
     </Touchable>
   );
 }

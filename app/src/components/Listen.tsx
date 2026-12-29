@@ -18,6 +18,7 @@ import { DevicesLabel } from './Devices';
 import { DownloadButton } from './DownloadControl';
 import { useFromName } from './fromName';
 import { useGlide } from './glide';
+import { Marquee } from './Marquee';
 import { IconButton, Text, Touchable } from './primitives';
 import { producerText } from './producers';
 import { PullDown } from './PullDown';
@@ -75,42 +76,38 @@ export function Listen({ id, active, sheet, flight, onClose }: { id: string; /**
               )}
             </Text>
             {/* Only here does a swipe go to another song: below it, one that just misses the seek line would too. */}
-            <Skip skipping={skipping}>
-              <View
-                {...(web ? dom({ onPointerDown: skipping.onPointerDown }) : null)}
-                style={[{ flex: 1, minHeight: 0 }, wide && { overflow: 'hidden' }]}
-                onLayout={(e) => {
-                  const next = e.nativeEvent.layout;
-                  setBox(next);
-                  const c = placeCover(next, wide);
-                  flight.setListen({ x: PAD + next.x + c.left, y: next.y + c.top, size: c.size });
-                }}>
-                <Animated.View style={[StyleSheet.absoluteFill, landed]}>
-                  {cover.size > 0 ? (
-                    <SongRow skipping={skipping}>
-                      {(song) => (
-                        <View style={{ position: 'absolute', left: cover.left, top: cover.top }}>
-                          <SongCover id={song} size={cover.size} />
-                        </View>
-                      )}
-                    </SongRow>
-                  ) : null}
-                </Animated.View>
-              </View>
-            </Skip>
+            {/* Measured here and not inside: what listens for the swipe is a view of its own on iPhone. */}
+            <View
+              style={{ flex: 1, minHeight: 0 }}
+              onLayout={(e) => {
+                const next = e.nativeEvent.layout;
+                setBox(next);
+                const c = placeCover(next, wide);
+                flight.setListen({ x: PAD + next.x + c.left, y: next.y + c.top, size: c.size });
+              }}>
+              <Skip skipping={skipping}>
+                <View {...(web ? dom({ onPointerDown: skipping.onPointerDown }) : null)} style={[{ flex: 1, minHeight: 0 }, wide && { overflow: 'hidden' }]}>
+                  <Animated.View style={[StyleSheet.absoluteFill, landed]}>
+                    {cover.size > 0 ? (
+                      <SongRow skipping={skipping}>
+                        {(song) => (
+                          <View style={{ position: 'absolute', left: cover.left, top: cover.top }}>
+                            <SongCover id={song} size={cover.size} />
+                          </View>
+                        )}
+                      </SongRow>
+                    ) : null}
+                  </Animated.View>
+                </View>
+              </Skip>
+            </View>
           </View>
 
           <View style={wide ? { flex: 1.2, minWidth: 0, justifyContent: 'center' } : { marginTop: -cover.up, marginBottom: cover.up }}>
             <View style={styles.names}>
               <View style={{ flex: 1, minWidth: 0 }}>
-                <Text numberOfLines={1} style={styles.title}>
-                  {track.title}
-                </Text>
-                {about ? (
-                  <Text numberOfLines={1} style={styles.about}>
-                    {about}
-                  </Text>
-                ) : null}
+                <Marquee key={`t ${id}`} text={track.title} style={styles.title} active={active} />
+                {about ? <Marquee key={`a ${id}`} text={about} style={styles.about} active={active} /> : null}
               </View>
               <IconButton label="Share link" size={40} onPress={() => shareLink(track.id, track.title)}>
                 <Share size={21} color={colors.text} strokeWidth={1.7} />

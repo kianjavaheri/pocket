@@ -90,7 +90,7 @@ function songItem(t: Track, weight = 10): Item {
     about: of?.title ?? t.artist ?? undefined,
     kind: of ? 'Stem' : 'Song',
     of: of?.title,
-    words: [of?.title, t.artist, t.album, producersOf(t).join(' '), t.currentVersion && versionFile(t.currentVersion)].filter(Boolean).join(' '),
+    words: [of?.title, t.artist, t.album, producersOf(t).join(' '), t.vocalist, t.currentVersion && versionFile(t.currentVersion)].filter(Boolean).join(' '),
     weight: of ? 2 : weight,
     icon: () => <Cover title={t.title} url={t.coverUrl ?? of?.coverUrl ?? null} size={ART} radius={6} />,
     path: `/track/${t.id}`,

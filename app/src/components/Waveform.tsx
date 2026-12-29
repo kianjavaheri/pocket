@@ -1,13 +1,14 @@
-import { useMemo, useRef, useState } from 'react';
+import { memo, useMemo, useRef, useState } from 'react';
 import { type GestureResponderEvent, type LayoutChangeEvent, Platform, View } from 'react-native';
-import { GestureDetector, type LongPressGesture, usePanGesture } from 'react-native-gesture-handler';
+import { GestureDetector, type LongPressGesture, usePanGesture, usePinchGesture, useSimultaneousGestures } from 'react-native-gesture-handler';
 import Animated, { FadeIn, FadeOut, type SharedValue, useAnimatedStyle } from 'react-native-reanimated';
 
 import { colors } from '@/theme';
 import { type Grid, barStart } from '@shared/bars';
-import { SLOT, waveSlots } from '@/lib/waveSlots';
+import { SLOT, type Slots, waveSlots } from '@/lib/waveSlots';
 import { barsToShow, barStep } from './BarRuler';
 import { useSeekStyle } from './seekStyle';
+import { type Part, WHOLE } from './waveView';
 
 /** Bar lines stay this far apart. */
 const LINE_GAP = 11;
@@ -15,7 +16,8 @@ const HANDLE_HIT = 28;
 /** Height of the plain line version (mostly touch area; the line itself is 4pt). */
 const LINE_H = 32;
 const clamp01 = (f: number) => Math.min(1, Math.max(0, f));
-const native = Platform.OS !== 'web';
+const web = Platform.OS === 'web';
+const native = !web;
 
 export interface WaveMark {
   /** 0..1 */
@@ -31,6 +33,7 @@ export interface WaveMark {
  * width (lib/waveSlots.ts); falls back to a flat line when the waveform hasn't been computed yet.
  * People who turned the waveform off (Profile → Appearance) get a line with a ball instead.
  * With `loop`, the region is highlighted and two drag handles pop out; without it, nothing extra.
+ * Zoomed in (`part`, see SongWave.tsx) everything here is counted across what's shown, so some of it is below 0 or above 1.
  */
 export function Waveform({
   peaks,
@@ -44,8 +47,10 @@ export function Waveform({
   loop,
   onLoopChange,
   holdGesture,
+  part = WHOLE,
+  onZoom,
 }: {
-  peaks: number[] | null;
+  peaks: ArrayLike<number> | null;
   progress: number; // 0..1
   /** The same, gliding (glide.ts), and where the finger is while there's one: for the ball on the line. */
   at: SharedValue<number>;
@@ -62,6 +67,10 @@ export function Waveform({
   onLoopChange?: (start: number, end: number, final: boolean) => void;
   /** iPhone: a gesture on a parent that must keep running alongside this one (the sheet's "finger on the waveform" guard). */
   holdGesture?: LongPressGesture;
+  /** The part of the song that's shown; `peaks` are of all of it. */
+  part?: Part;
+  /** iPhone: two fingers. `by` times closer, around `f`; and `moved` along, in parts of the width. */
+  onZoom?: (by: number, f: number, moved: number) => void;
 }) {
   const line = useSeekStyle((s) => s.style === 'line');
   const height = line ? LINE_H : waveHeight;
@@ -85,6 +94,8 @@ export function Waveform({
   // On iPhone the waveform takes the touch natively the moment the finger moves, so the page scroll
   // (or the sheet) can't steal a scrub or a loop-handle drag halfway through. The old JS responders
   // were cancelled whenever the finger drifted a little vertically.
+  /** There was more than one finger: then none of them seeks. */
+  const several = useRef(false);
   const pan = usePanGesture({
     enabled: native && !!onSeek,
     minDistance: 0,
@@ -92,7 +103,13 @@ export function Waveform({
     shouldCancelWhenOutside: false,
     hitSlop: { top: 8, bottom: 8 },
     simultaneousWith: holdGesture,
+    onTouchesDown: (e) => {
+      if (e.numberOfTouches < 2 || touch.current.mode !== 'seek') return;
+      several.current = true;
+      preview(null);
+    },
     onBegin: (e) => {
+      several.current = false;
       const w = Math.max(1, width);
       const t = touch.current;
       t.width = w;
@@ -117,6 +134,7 @@ export function Waveform({
     },
     onUpdate: (e) => {
       const t = touch.current;
+      if (several.current) return;
       t.x = e.x;
       if (t.mode === 'seek') preview(clamp01(e.x / t.width));
       else moveHandle(e.x, false);
@@ -126,11 +144,29 @@ export function Waveform({
       if (t.mode === 'seek') {
         // A plain tap never "activates" a drag, so it arrives here as canceled: it still means "go there".
         // Only a drag the system interrupted is dropped.
-        if (!e.canceled || !t.moved) onSeek?.(clamp01(t.x / t.width));
+        if (!several.current && (!e.canceled || !t.moved)) onSeek?.(clamp01(t.x / t.width));
         preview(null);
       } else if (t.moved) moveHandle(t.x, true);
     },
   });
+
+  const pinched = useRef({ scale: 1, x: 0 });
+  const pinch = usePinchGesture({
+    enabled: native && !!onZoom,
+    runOnJS: true,
+    simultaneousWith: holdGesture,
+    onActivate: (e) => {
+      pinched.current = { scale: e.scale, x: e.focalX };
+    },
+    onUpdate: (e) => {
+      const was = pinched.current;
+      // A finger was lifted: the middle of them is somewhere else now.
+      const by = Math.abs(e.focalX - was.x) > 60 ? 0 : (was.x - e.focalX) / Math.max(1, width);
+      onZoom?.(e.scale / was.scale, clamp01(e.focalX / Math.max(1, width)), by);
+      pinched.current = { scale: e.scale, x: e.focalX };
+    },
+  });
+  const fingers = useSimultaneousGestures(pan, pinch);
 
   function moveHandle(x: number, final: boolean) {
     const t = touch.current;
@@ -144,12 +180,14 @@ export function Waveform({
   const lines = useMemo(() => (grid?.grid ? barsToShow(grid.grid, grid.duration, width, LINE_GAP).map((n) => barStart(grid.grid!, n) / grid.duration) : []), [grid, width]);
   const { pitch, slots } = useMemo(() => {
     const step = grid?.grid && barStep(grid.grid, grid.duration, width, LINE_GAP);
-    return waveSlots(peaks, width, step ? { first: grid.grid!.start / grid.duration, step: (step * grid.grid!.bar) / grid.duration } : null);
-  }, [peaks, grid, width]);
+    return waveSlots(peaks, width, step ? { first: grid.grid!.start / grid.duration, step: (step * grid.grid!.bar) / grid.duration } : null, part);
+  }, [peaks, grid, width, part]);
   /** A line goes in the gap in front of the bar that starts there. */
   const before = (line ? 0 : (pitch - SLOT) / 2) + 0.5;
 
   const shown = drag ?? progress;
+  const close = part !== WHOLE;
+  const inside = (f: number) => f >= -0.002 && f <= 1.002;
   const frac = (e: GestureResponderEvent) => clamp01((e.nativeEvent.pageX - x0.current) / Math.max(1, width));
 
   const view = (
@@ -160,52 +198,45 @@ export function Waveform({
       onMoveShouldSetResponder={() => !native && !!onSeek}
       onResponderGrant={(e) => {
         x0.current = e.nativeEvent.pageX - e.nativeEvent.locationX;
+        several.current = false;
         preview(frac(e));
       }}
-      onResponderMove={(e) => preview(frac(e))}
+      onResponderMove={(e) => {
+        // Two fingers in a phone's browser zoom (SongWave.tsx).
+        if (e.nativeEvent.touches?.length > 1) several.current = true;
+        preview(several.current ? null : frac(e));
+      }}
       onResponderRelease={(e) => {
-        onSeek?.(frac(e));
+        if (!several.current) onSeek?.(frac(e));
         preview(null);
       }}
       onResponderTerminate={() => preview(null)}>
       {/* Children ignore touches so locationX is always relative to this container. */}
       {line ? <SeekLine at={at} width={width} active={drag != null} loop={loop} /> : null}
-      <View pointerEvents="none" style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: pitch - SLOT, marginLeft: slots[0]?.x ?? 0 }}>
-        {(line ? [] : slots).map(({ x, v }, i) => {
-          const f = (x + SLOT / 2) / width;
-          const outside = loop && (f < loop.start || f > loop.end);
-          return (
-            <View
-              key={i}
-              style={{
-                width: SLOT,
-                height: Math.max(2, v * height),
-                borderRadius: SLOT / 2,
-                // Outside of the loop nothing plays: the same on both sides, whether it's been played or not.
-                backgroundColor: x / width < shown && !outside ? colors.accent : '#3A3936',
-                opacity: outside ? 0.35 : 1,
-              }}
-            />
-          );
-        })}
-      </View>
+      {line ? null : (
+        <View pointerEvents="none" style={{ flex: 1, overflow: close ? 'hidden' : 'visible' }}>
+          {/* Close up the song goes through each bar slowly enough to see: there it's filled as it plays, not one bar at a time. */}
+          <Bars slots={slots} pitch={pitch} width={width} height={height} from={loop?.start} to={loop?.end} played={close ? 0 : shown} />
+          {close && width > 0 ? <Played at={at} width={width} height={height} slots={slots} pitch={pitch} from={loop?.start} to={loop?.end} /> : null}
+        </View>
+      )}
       {lines.map((f, i) => (
         <View key={`b${i}`} pointerEvents="none" style={{ position: 'absolute', left: f * width - before, top: line ? 10 : 0, bottom: line ? 10 : 0, width: 1, backgroundColor: 'rgba(242,239,230,0.13)' }} />
       ))}
       {width > 0 && grid
-        ? grid.sections.map((s) => (
+        ? grid.sections.filter((s) => inside(s / grid.duration)).map((s) => (
             <View key={`s${s}`} pointerEvents="none" style={{ position: 'absolute', left: (s / grid.duration) * width - before - 0.25, top: line ? 4 : -4, bottom: -4, width: 1.5, backgroundColor: 'rgba(242,239,230,0.55)' }} />
           ))
         : null}
       {width > 0 &&
         marks.map((m, i) =>
-          m.end != null && m.end > m.at ? (
+          m.end != null && m.end > m.at ? m.end < 0 || m.at > 1 ? null : (
             <View
               key={`m${i}`}
               pointerEvents="none"
-              style={{ position: 'absolute', left: m.at * width, width: Math.max(6, (m.end - m.at) * width), top: line ? 1 : -10, height: 4, borderRadius: 2, backgroundColor: m.color, opacity: m.dim ? 0.35 : 0.9 }}
+              style={{ position: 'absolute', left: Math.max(0, m.at) * width, width: Math.max(6, (Math.min(1, m.end) - Math.max(0, m.at)) * width), top: line ? 1 : -10, height: 4, borderRadius: 2, backgroundColor: m.color, opacity: m.dim ? 0.35 : 0.9 }}
             />
-          ) : (
+          ) : !inside(m.at) ? null : (
             <View
               key={`m${i}`}
               pointerEvents="none"
@@ -217,15 +248,107 @@ export function Waveform({
         <>
           <View
             pointerEvents="none"
-            style={{ position: 'absolute', left: loop.start * width, width: (loop.end - loop.start) * width, top: -4, bottom: -4, borderRadius: 4, backgroundColor: 'rgba(242,239,230,0.07)' }}
+            style={{ position: 'absolute', left: clamp01(loop.start) * width, width: (clamp01(loop.end) - clamp01(loop.start)) * width, top: -4, bottom: -4, borderRadius: 4, backgroundColor: 'rgba(242,239,230,0.07)' }}
           />
-          <LoopHandle side="start" loop={loop} width={width} height={height} onChange={onLoopChange} />
-          <LoopHandle side="end" loop={loop} width={width} height={height} onChange={onLoopChange} />
+          {inside(loop.start) ? <LoopHandle side="start" loop={loop} width={width} height={height} onChange={onLoopChange} /> : null}
+          {inside(loop.end) ? <LoopHandle side="end" loop={loop} width={width} height={height} onChange={onLoopChange} /> : null}
         </>
       ) : null}
     </View>
   );
-  return native ? <GestureDetector gesture={pan}>{view}</GestureDetector> : view;
+  return native ? <GestureDetector gesture={fingers}>{view}</GestureDetector> : view;
+}
+
+/** The waveform itself. `from` and `to`: the loop. `played`: up to where it's bright. `lit`: only what plays, all of it bright. */
+const Bars = memo(function Bars({ slots, pitch, width, height, from, to, played, lit }: { slots: Slots['slots']; pitch: number; width: number; height: number; from?: number; to?: number; played: number; lit?: boolean }) {
+  return (
+    <View style={{ height, flexDirection: 'row', alignItems: 'center', gap: pitch - SLOT, marginLeft: slots[0]?.x ?? 0 }}>
+      {slots.map(({ x, v }, i) => {
+        const f = (x + SLOT / 2) / width;
+        const outside = from !== undefined && to !== undefined && (f < from || f > to);
+        return (
+          <View
+            key={i}
+            style={{
+              width: SLOT,
+              flexShrink: 0,
+              height: Math.max(2, v * height),
+              borderRadius: SLOT / 2,
+              // Outside of the loop nothing plays: the same on both sides, whether it's been played or not.
+              backgroundColor: (lit || x / width < played) && !outside ? colors.accent : '#3A3936',
+              opacity: outside ? (lit ? 0 : 0.35) : 1,
+            }}
+          />
+        );
+      })}
+    </View>
+  );
+});
+
+/** Zoomed in: the bright part and a line at its end, gliding. A window that moves over it, and what's in it the other way. */
+function Played({ at, width, height, ...bars }: { at: SharedValue<number>; width: number; height: number; slots: Slots['slots']; pitch: number; from?: number; to?: number }) {
+  const x = (f: number) => {
+    'worklet';
+    return Math.min(width, Math.max(0, f * width));
+  };
+  const open = useAnimatedStyle(() => ({ transform: [{ translateX: x(at.get()) - width }] }));
+  const back = useAnimatedStyle(() => ({ transform: [{ translateX: width - x(at.get()) }] }));
+  const line = useAnimatedStyle(() => ({ opacity: at.get() >= 0 && at.get() <= 1 ? 1 : 0, transform: [{ translateX: x(at.get()) - 0.75 }] }));
+  return (
+    <>
+      <Animated.View style={[{ position: 'absolute', left: 0, top: 0, width, height, overflow: 'hidden' }, open]}>
+        <Animated.View style={[{ width, height }, back]}>
+          <Bars {...bars} width={width} height={height} played={1} lit />
+        </Animated.View>
+      </Animated.View>
+      <Animated.View style={[{ position: 'absolute', left: 0, top: 0, bottom: 0, width: 1.5, backgroundColor: colors.accent }, line]} />
+    </>
+  );
+}
+
+const MAP_H = web ? 12 : 18;
+/** Under a waveform that's zoomed in: all of the song, and the part that's shown. Drag it to go along the song. */
+export function PartBar({ part, at, onMove, holdGesture }: { part: Part; /** Where the song is, 0 to 1 of all of it. */ at: SharedValue<number>; /** In parts of what's shown. */ onMove: (by: number) => void; holdGesture?: LongPressGesture }) {
+  const [width, setWidth] = useState(0);
+  const [held, setHeld] = useState(false);
+  const last = useRef(0);
+  const x0 = useRef(0);
+  const span = part.to - part.from;
+  /** Beside it: it comes to the finger first. */
+  const down = (x: number) => {
+    setHeld(true);
+    last.current = x;
+    const f = x / Math.max(1, width);
+    if (f < part.from || f > part.to) onMove((f - (part.from + part.to) / 2) / span);
+  };
+  const move = (x: number) => {
+    onMove((x - last.current) / Math.max(1, width) / span);
+    last.current = x;
+  };
+  const pan = usePanGesture({ enabled: native, minDistance: 0, runOnJS: true, shouldCancelWhenOutside: false, simultaneousWith: holdGesture, onBegin: (e) => down(e.x), onUpdate: (e) => move(e.x), onFinalize: () => setHeld(false) });
+  const head = useAnimatedStyle(() => ({ transform: [{ translateX: at.get() * width - 1 }] }));
+  const bar = (
+    <View
+      accessibilityLabel="The part of the song that’s shown. Drag to move along it"
+      onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
+      onStartShouldSetResponder={() => web}
+      onMoveShouldSetResponder={() => web}
+      onResponderTerminationRequest={() => false}
+      onResponderGrant={(e) => {
+        x0.current = e.nativeEvent.pageX - e.nativeEvent.locationX;
+        down(e.nativeEvent.locationX);
+      }}
+      onResponderMove={(e) => move(e.nativeEvent.pageX - x0.current)}
+      onResponderRelease={() => setHeld(false)}
+      onResponderTerminate={() => setHeld(false)}
+      style={[{ height: MAP_H, justifyContent: 'center', marginTop: web ? 4 : 2 }, web && ({ touchAction: 'none', cursor: held ? 'grabbing' : 'grab' } as object)]}>
+      <View pointerEvents="none" style={{ height: 4, borderRadius: 2, backgroundColor: '#222124', overflow: 'hidden' }}>
+        <View style={{ position: 'absolute', top: 0, bottom: 0, left: part.from * width, width: Math.max(14, span * width), borderRadius: 2, backgroundColor: held ? '#7C7A75' : '#55534F' }} />
+        <Animated.View style={[{ position: 'absolute', top: 0, bottom: 0, left: 0, width: 2, backgroundColor: colors.accent }, head]} />
+      </View>
+    </View>
+  );
+  return native ? <GestureDetector gesture={pan}>{bar}</GestureDetector> : bar;
 }
 
 /** The plain version: a thin line with a ball at the playhead, which grows under a finger. */

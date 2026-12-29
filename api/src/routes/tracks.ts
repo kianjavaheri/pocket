@@ -431,6 +431,8 @@ tracks.patch("/:id", async (c) => {
 			album: details,
 			genre: details,
 			producer: details,
+			vocalist: details,
+			samples: z.string().trim().max(2000).nullable().optional(),
 			year: z.number().int().min(1000).max(9999).nullable().optional(),
 			/** A status, or "auto" to hand it back to Pocket. */
 			status: z.enum(["idea", "wip", "mixing", "refining", "done", "auto"]).optional(),
@@ -477,7 +479,7 @@ tracks.patch("/:id", async (c) => {
 		stmts.push(DB.prepare("UPDATE tracks SET notes = ?, notes_bullets = ? WHERE id = ?").bind(input.notesText ?? text, input.notesBullets ?? bullets, t.id));
 	}
 	if (input.notesStyle) stmts.push(DB.prepare("UPDATE tracks SET notes_style = ? WHERE id = ?").bind(input.notesStyle, t.id));
-	for (const field of ["artist", "album", "genre", "year", "producer"] as const) {
+	for (const field of ["artist", "album", "genre", "year", "producer", "vocalist", "samples"] as const) {
 		const value = input[field];
 		if (value === undefined) continue;
 		stmts.push(DB.prepare(`UPDATE tracks SET ${field} = ? WHERE id = ?`).bind(value === "" ? null : value, t.id));

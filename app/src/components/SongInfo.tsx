@@ -1,4 +1,4 @@
-// Song details: cover, title, artist, producer, album, genre, year. For one song or many at once.
+// Song details: cover, title, artist, producer, vocals, album, genre, year. For one song or many at once.
 // They show on the lock screen and car displays, and are written into downloaded MP3 and WAV files.
 import { joinProducers, type Track } from '@shared/types';
 import { ImageIcon, Trash2 } from 'lucide-react-native';
@@ -20,11 +20,12 @@ const web = Platform.OS === 'web';
 const report = (e: unknown) => ui.toast(e instanceof ApiError ? e.message : 'Something went wrong.');
 const songs = (n: number) => `${n} ${n === 1 ? 'song' : 'songs'}`;
 
-type Key = 'title' | 'artist' | 'album' | 'genre' | 'year' | 'producer';
+type Key = 'title' | 'artist' | 'album' | 'genre' | 'year' | 'producer' | 'vocalist';
 const FIELDS: { key: Key; label: string; placeholder: string }[] = [
   { key: 'title', label: 'Title', placeholder: 'Song name' },
   { key: 'artist', label: 'Artist', placeholder: 'Who made it' },
   { key: 'producer', label: 'Producer', placeholder: 'Who produced it (commas for more)' },
+  { key: 'vocalist', label: 'Vocals', placeholder: 'Who sings or raps on it' },
   { key: 'album', label: 'Album', placeholder: 'Album, EP or pack' },
   { key: 'genre', label: 'Genre', placeholder: 'e.g. Trap, R&B' },
   { key: 'year', label: 'Year', placeholder: String(new Date().getFullYear()) },
@@ -110,12 +111,12 @@ function SongInfo({ ids }: { ids: string[] }) {
 
   const save = async () => {
     if (!yearOk || !titleOk) return;
-    const patch: Pick<TrackPatch, 'title' | 'artist' | 'album' | 'genre' | 'year' | 'producer'> = {};
+    const patch: Pick<TrackPatch, 'title' | 'artist' | 'album' | 'genre' | 'year' | 'producer' | 'vocalist'> = {};
     for (const k of touched) {
       const v = values[k]?.trim() ?? '';
       if (k === 'year') patch.year = v ? Number(v) : null;
       else if (k === 'title') patch.title = v;
-      else if (k === 'producer') patch.producer = joinProducers([v]);
+      else if (k === 'producer' || k === 'vocalist') patch[k] = joinProducers([v]);
       else patch[k] = v || null;
     }
     if (!Object.keys(patch).length) return ui.dismiss();
@@ -219,7 +220,7 @@ function SongInfo({ ids }: { ids: string[] }) {
         </View>
 
         <Text variant="caption" style={{ marginTop: 14, fontSize: web ? 12 : 13, lineHeight: web ? 17 : 18 }}>
-          Shown on the lock screen and in the car, and saved into downloaded MP3 and WAV files. The producer is only shown in Pocket.
+          Shown on the lock screen and in the car, and saved into downloaded MP3 and WAV files. The producer and vocals are only shown in Pocket.
         </Text>
       </SheetScroll>
 

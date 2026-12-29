@@ -316,6 +316,8 @@ export const useUploads = create<UploadsState>((set, get) => {
             genre: t.genre,
             year: t.year,
             producer: t.producer,
+            vocalist: t.vocalist,
+            samples: t.samples,
           });
           const versions = await api.versions(cloudId);
           const byId = new Map(versions.map((v) => [v.id, v]));

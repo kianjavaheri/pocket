@@ -1,16 +1,16 @@
 import { barAt, barText, gridOf, mapTime, snapLoop } from '@shared/bars';
-import { type Note, type NoteKind, producersOf, type Track, type TrackVersion, versionFile, versionTag, versionTitle } from '@shared/types';
+import { type Note, type NoteKind, producersOf, type Track, type TrackVersion, versionFile, versionTag, versionTitle, vocalistsOf } from '@shared/types';
 import { router, useLocalSearchParams } from 'expo-router';
 import { ArrowUpRight, CalendarDays, Check, ChevronDown, ChevronUp, CloudDownload, Layers, Link2, ListFilter, ListTodo, MessageCircle, Metronome, MessageSquarePlus, MoreHorizontal, Pause, Pencil, Play, Plus, Share, SkipBack, SkipForward, Tag as TagIcon, Trash2, Upload } from 'lucide-react-native';
 import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Keyboard, Platform, ScrollView, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, Keyboard, Platform, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
 import { GestureDetector, type LongPressGesture, ScrollView as GHScrollView } from 'react-native-gesture-handler';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { openStemActions, openTagPicker, openTrackActions, renameTrack, saveTrackTitle, shareLink, uploadNewVersion, withStems } from '@/components/actions';
+import { Credits, VocalistPill } from '@/components/Credits';
 import { Chip } from '@/components/Chip';
-import { BarRuler } from '@/components/BarRuler';
 import { useBarsShown } from '@/components/barsShown';
 import { DownloadButton } from '@/components/DownloadControl';
 import { useGlide } from '@/components/glide';
@@ -21,17 +21,21 @@ import { type SheetDrive, useSheetDismiss } from '@/components/sheetDismiss';
 import { ShuffleButton } from '@/components/ShuffleButton';
 import { COVER_RADIUS, REVIEW_COVER_TOP, reviewCoverSize, type SongFlight, useLanded } from '@/components/SongFlight';
 import { ProducerPill } from '@/components/ProducerPill';
-import { openProducers, producerText } from '@/components/producers';
+import { openProducers, openVocalists, producerText } from '@/components/producers';
 import { openCoverMenu, openSongInfo, useCoverBusy } from '@/components/SongInfo';
 import { dom } from '@/components/desktop/dom';
+import { PageScroll } from '@/components/desktop/PageScroll';
 import { over, useCoverColor } from '@/components/desktop/coverColor';
 import { closeTrackTab, followTrackInActiveTab, useTabs } from '@/components/desktop/tabs';
 import { Button, Field, IconButton, OnColor, SHADE, Text, Touchable } from '@/components/primitives';
 import { openRenameVersion } from '@/components/RenameVersion';
 import { openTrack, playStems, splitVersion } from '@/components/stems';
-import { ABPill, BarsButton, InfoButton, LoopButton, openTempoKeyMenu, StatusPill, TempoKey } from '@/components/trackBits';
+import { ABPill, BarsButton, InfoButton, LoopButton, openTempoKeyMenu, StatusPill, TempoKey, TrimButton } from '@/components/trackBits';
+import { useTrimming } from '@/components/trimming';
 import { KEPT, toastDeleted } from '@/components/trash';
-import { type WaveMark, Waveform } from '@/components/Waveform';
+import { SongWave, ZoomButton } from '@/components/SongWave';
+import type { WaveMark } from '@/components/Waveform';
+import { useWaveView } from '@/components/waveView';
 import { api, ApiError } from '@/lib/api';
 import { isPhoneBrowser } from '@/lib/device';
 import { fillBars } from '@/lib/fileBars';
@@ -147,6 +151,7 @@ function useTrack(id: string, onDeleted?: () => void, quiet?: boolean) {
   const versionCount = track?.versionCount;
   const currentId = track?.currentVersion?.id;
   const liveTick = useLive((s) => s.tick); // another device changed something
+  const trimmed = useTrimming((s) => s.moved);
   useEffect(() => {
     if (!id) return;
     let alive = true;
@@ -160,7 +165,7 @@ function useTrack(id: string, onDeleted?: () => void, quiet?: boolean) {
     return () => {
       alive = false;
     };
-  }, [id, versionCount, currentId, liveTick]);
+  }, [id, versionCount, currentId, liveTick, trimmed]);
 
   // Offline (or still loading): at least the version we know about.
   const versions = allVersions.length || !track?.currentVersion ? allVersions : [track.currentVersion];
@@ -574,12 +579,19 @@ function MobileTrack(
               </Text>
             </Touchable>
           ) : null}
+          {track.vocalist ? (
+            <Touchable onPress={() => openVocalists(track)} accessibilityLabel={`Vocals by ${track.vocalist}. Change`} hitSlop={6}>
+              <Text numberOfLines={1} style={{ fontSize: 14, color: colors.textDim, marginTop: -4 }}>
+                Vocals by {vocalistsOf(track).join(', ')}
+              </Text>
+            </Touchable>
+          ) : null}
           <View style={styles.subline}>
             {track.parentId ? <StemOf track={track} /> : <StatusPill track={track} />}
             {track.versionCount > 1 ? (
               <View style={styles.subline}>
                 <Text variant="caption" style={{ fontSize: 14 }}>
-                  {playingVersion?.label || `v${playingVersion?.versionNumber} of ${track.versionCount}`}
+                  {playingVersion?.label || (playingVersion && playingVersion.versionNumber > track.versionCount ? `v${playingVersion.versionNumber}` : `v${playingVersion?.versionNumber} of ${track.versionCount}`)}
                 </Text>
                 <ABPill partner={d.abPartner} onPress={() => d.abPartner && d.playVersion(d.abPartner)} />
               </View>
@@ -627,7 +639,7 @@ function MobileTrack(
         onGestureUpdate_CAN_CAUSE_INFINITE_RERENDER={dismiss.enabled ? dismiss.onScrollGesture : undefined}>
         {header}
 
-        <MobileSeek d={d} hold={dismiss.hold} />
+        <MobileSeek key={track.id} d={d} hold={dismiss.hold} />
 
         <View style={styles.mControls}>
           <IconButton label="Add note at playhead" onPress={addNote} size={44}>
@@ -693,6 +705,10 @@ function MobileTrack(
               ))}
             </Section>
 
+          <Section title="Credits">
+            <Credits track={track} />
+          </Section>
+
           <Section title="Versions" action={{ label: 'Upload new', onPress: () => uploadNewVersion(track) }}>
             {versions.map((v) => (
               <VersionRow key={v.id} v={v} track={track} notes={d.notesOn(v)} playingId={item?.version.id} onPress={() => d.playVersion(v)} onMenu={() => d.versionMenu(v)} />
@@ -723,33 +739,35 @@ function MobileTrack(
     const position = usePosition(d);
     const [scrub, setScrub] = useState<number | null>(null);
     const at = useGlide({ position, duration, running: d.playing && !d.buffering && !d.quiet, until: d.loop?.end, held: scrub });
+    const view = useWaveView({ position, duration, version: playingVersion, held: scrub !== null });
     return (
       <View style={{ marginTop: 22 }}>
-        {/* A finger on the waveform scrubs or drags the loop; it never pulls the sheet. */}
-        <GestureDetector gesture={hold}>
-          <View>
-            <Waveform
-              height={56}
-              peaks={playingVersion?.peaks ?? null}
-              progress={duration ? position / duration : 0}
-              at={at}
-              onSeek={d.seek}
-              onScrub={setScrub}
-              marks={d.marks}
-              bars={d.bars}
-              loop={d.loopFrac}
-              onLoopChange={d.onLoopChange}
-              holdGesture={hold}
-            />
-          </View>
-        </GestureDetector>
-        <BarRuler grid={d.bars.grid} sections={playingVersion?.bars?.markers ?? []} duration={duration} onSeek={d.seek} />
+        <SongWave
+          view={view}
+          height={56}
+          peaks={playingVersion?.peaks ?? null}
+          position={position}
+          duration={duration}
+          at={at}
+          onSeek={d.seek}
+          onScrub={setScrub}
+          marks={d.marks}
+          bars={d.bars}
+          sections={playingVersion?.bars?.markers ?? []}
+          loop={d.loopFrac}
+          onLoopChange={d.onLoopChange}
+          hold={hold}
+          // A finger on the waveform scrubs or drags the loop; it never pulls the sheet.
+          guard={(inside) => <GestureDetector gesture={hold}>{inside}</GestureDetector>}
+        />
         <View style={styles.times}>
           <Text style={[styles.time, scrub != null && { color: colors.text }]}>{formatDuration((scrub != null ? scrub * duration : position) * 1000)}</Text>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 18 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 15 }}>
             <ShuffleButton size={32} iconSize={16} />
             <LoopButton trackId={track.id} position={position} duration={duration} version={playingVersion} size={16} />
             <BarsButton version={playingVersion} size={17} />
+            <TrimButton track={track} version={playingVersion} size={16} />
+            <ZoomButton view={view} size={16} />
             <InfoButton version={playingVersion} size={16} />
           </View>
           <Text style={styles.time}>{formatDuration(duration * 1000)}</Text>
@@ -782,6 +800,7 @@ function MobileTrack(
     const position = usePosition(d);
     const [scrub, setScrub] = useState<number | null>(null);
     const at = useGlide({ position, duration, running: d.playing && !d.buffering && !d.quiet, until: d.loop?.end, held: scrub });
+    const view = useWaveView({ position, duration, version: playingVersion, held: scrub !== null });
     return (
       <View>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12, minHeight: 20 }}>
@@ -803,6 +822,9 @@ function MobileTrack(
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 24, marginRight: 8 }}>
             <LoopButton trackId={d.onId} position={position} duration={duration} version={playingVersion} />
             <BarsButton version={playingVersion} />
+            {/* (Not while a stem is on: without its silence it wouldn't line up with the song any more.) */}
+            {d.stem ? null : <TrimButton track={track} version={playingVersion} />}
+            <ZoomButton view={view} />
           </View>
           <InfoButton version={playingVersion} />
           <Text style={[styles.time, { color: colors.textDim, marginLeft: 8 }]}>
@@ -810,19 +832,21 @@ function MobileTrack(
             {formatDuration((scrub != null ? scrub * duration : position) * 1000)} / {formatDuration(duration * 1000)}
           </Text>
         </View>
-        <Waveform
+        <SongWave
+          view={view}
           height={88}
           peaks={playingVersion?.peaks ?? null}
-          progress={duration ? position / duration : 0}
+          position={position}
+          duration={duration}
           at={at}
           onSeek={d.seek}
           onScrub={setScrub}
           marks={d.marks}
           bars={d.bars}
+          sections={playingVersion?.bars?.markers ?? []}
           loop={d.loopFrac}
           onLoopChange={d.onLoopChange}
         />
-        <BarRuler grid={d.bars.grid} sections={playingVersion?.bars?.markers ?? []} duration={duration} onSeek={d.seek} />
       </View>
     );
   }
@@ -845,7 +869,7 @@ function MobileTrack(
     const ic = { size: 14, color: colors.text, strokeWidth: 1.8 };
 
     return (
-      <ScrollView style={styles.screen} contentContainerStyle={{ paddingBottom: 36 }} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
+      <PageScroll style={styles.screen} contentContainerStyle={{ paddingBottom: 36 }} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
         <Band color={tinted ? color : null} from={0.62} to={0.27} pad={pad} style={{ paddingTop: tinted ? 28 : 20, paddingBottom: tinted ? 24 : 0 }}>
           <View style={[styles.hero, small && { flexDirection: 'column', alignItems: 'flex-start', gap: 16 }]}>
             <Touchable
@@ -871,6 +895,7 @@ function MobileTrack(
                     <ProducerPill track={track} max={260} />
                   </Touchable>
                 ) : null}
+                <VocalistPill track={track} max={260} />
                 <View style={[styles.metaDot, { backgroundColor: soft }]} />
                 <View style={styles.metaItem}>
                   <CalendarDays size={13} color={soft} strokeWidth={1.8} />
@@ -906,7 +931,7 @@ function MobileTrack(
                 <Button variant="secondary" title={small ? 'Version' : 'New version'} hint="Upload a newer export of this song" icon={<Upload {...ic} />} onPress={() => void uploadNewVersion(track)} />
                 <Button variant="secondary" title="Tags" hint="Add or remove tags" icon={<TagIcon {...ic} />} onPress={() => openTagPicker(track)} />
                 {isLocalId(track.id) ? <DownloadButton track={track} size={20} /> : null}
-                <IconButton label="More" onPress={() => openTrackActions(track)} size={30}>
+                <IconButton label="More" plain onPress={() => openTrackActions(track)} size={30}>
                   <MoreHorizontal size={16} color={dim} />
                 </IconButton>
               </View>
@@ -965,9 +990,15 @@ function MobileTrack(
               <StemsSection song={track} onPlay={d.playStem} />
             </View>
           </View>
+          <View style={{ marginTop: 36 }}>
+            <View style={styles.cellHead}>
+              <Text style={styles.colTitle}>Credits</Text>
+            </View>
+            <Credits track={track} />
+          </View>
         </View>
       )}
-    </ScrollView>
+    </PageScroll>
   );
 }
 
@@ -1009,6 +1040,9 @@ function SongGrid({ d, width }: { d: TrackData; width: number }) {
       <View style={cols ? { width: files } : styles.cellStacked}>
         <SongVersions d={d} width={files} />
         <SongStems d={d} width={files} />
+        <View style={styles.rule} />
+        <PartHead title="Credits" />
+        <Credits track={track} />
       </View>
     </View>
   );

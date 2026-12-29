@@ -12,6 +12,7 @@ import { PageTitle } from '@/components/PageTitle';
 import { Text, Touchable } from '@/components/primitives';
 import { openTrackSheet } from '@/components/TrackSheet';
 import { api } from '@/lib/api';
+import { pointsOf, setPointDone, type TodoPoint } from '@/lib/points';
 import { useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
 import { usePullToRefresh } from '@/components/pullToRefresh';
@@ -31,10 +32,13 @@ export default function TodoScreen() {
   const pull = usePullToRefresh(() => useTodos.getState().refresh());
   /** When this list was opened. Songs finished before that sink to the end; one you finish now stays put. */
   const [openedAt, setOpenedAt] = useState(() => Date.now());
+  /** Points finished since then. */
+  const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
 
   useFocusEffect(
     useCallback(() => {
       setOpenedAt(Date.now());
+      setTicked(new Set());
       void useTodos.getState().refresh();
     }, []),
   );
@@ -47,15 +51,20 @@ export default function TodoScreen() {
 
   const byId = new Map([...songs, ...stems].map((t) => [t.id, t]));
   const here = items.filter((n) => byId.has(n.trackId));
-  const open = here.filter((n) => n.doneAt == null);
+  // Points from songs' general notes. One ticked here stays, crossed out, until you leave: then it's only in the song.
+  const points = [...byId.values()].flatMap((t) => pointsOf(t).filter((p) => !p.done || ticked.has(p.key)));
+  const open = here.filter((n) => n.doneAt == null).length + points.filter((p) => !p.done).length;
 
-  const groups = new Map<string, Note[]>();
-  for (const n of here) groups.set(n.trackId, [...(groups.get(n.trackId) ?? []), n]);
+  const groups = new Map<string, { notes: Note[]; points: TodoPoint[] }>();
+  const group = (id: string) => groups.get(id) ?? groups.set(id, { notes: [], points: [] }).get(id)!;
+  for (const n of here) group(n.trackId).notes.push(n);
+  for (const p of points) group(p.trackId).points.push(p);
   const ordered = [...groups.entries()]
-    .map(([id, notes]) => ({
+    .map(([id, g]) => ({
       track: byId.get(id)!,
-      notes: notes.sort((a, b) => a.atMs - b.atMs),
-      finished: notes.every((n) => n.doneAt != null && n.doneAt < openedAt),
+      notes: g.notes.sort((a, b) => a.atMs - b.atMs),
+      points: g.points,
+      finished: !g.points.length && g.notes.every((n) => n.doneAt != null && n.doneAt < openedAt),
     }))
     .sort((a, b) => Number(a.finished) - Number(b.finished) || b.track.updatedAt - a.track.updatedAt);
 
@@ -84,16 +93,16 @@ export default function TodoScreen() {
       <ScrollView
         contentContainerStyle={web ? { padding: 36, paddingTop: 28, maxWidth: 760, width: '100%', alignSelf: 'center' } : { paddingTop: insets.top + 6, paddingHorizontal: 16, paddingBottom: bottom }}
         refreshControl={web ? undefined : <RefreshControl {...pull} tintColor={colors.textDim} />}>
-        <PageTitle title="To-do" count={open.length || undefined} back />
+        <PageTitle title="To-do" count={open || undefined} back />
 
         {loaded && !ordered.length ? (
           <View style={{ paddingVertical: 48, alignItems: 'center', gap: 6 }}>
             <Text variant="heading">All clear</Text>
-            <Text variant="caption">Notes you mark as a to-do show up here.</Text>
+            <Text variant="caption">Notes and bullet points you mark as a to-do show up here.</Text>
           </View>
         ) : null}
 
-        {ordered.map(({ track, notes }) => (
+        {ordered.map(({ track, notes, points }) => (
           <View key={track.id} style={{ marginBottom: web ? 18 : 16 }}>
             <Touchable onPress={() => openTrack(track)} style={styles.groupHead} accessibilityLabel={`Open ${track.title}`}>
               <Cover title={track.title} url={track.coverUrl} size={web ? 24 : 28} radius={5} />
@@ -104,6 +113,18 @@ export default function TodoScreen() {
             </Touchable>
             {notes.map((n) => (
               <TodoRow key={n.id} note={n} track={track} from={versions[track.id]?.find((v) => v.id === n.versionId)} />
+            ))}
+            {points.map((p) => (
+              <Touchable key={p.key} onPress={() => openTrack(track)} hint="Open the song" style={styles.row}>
+                <Tick
+                  done={p.done}
+                  onPress={() => {
+                    setTicked((s) => new Set(s).add(p.key));
+                    void setPointDone(track, p, !p.done);
+                  }}
+                />
+                <Text style={[styles.body, { flex: 1, minWidth: 0 }, p.done && styles.done]}>{p.text}</Text>
+              </Touchable>
             ))}
           </View>
         ))}
@@ -120,23 +141,29 @@ function TodoRow({ note, track, from }: { note: Note; track: Track; from?: Track
   const version = older ? from : track.currentVersion;
   const grid = gridOf(version);
   const done = note.doneAt != null;
-  const size = web ? 15 : 20;
   const time = grid
     ? barText(grid, note.atMs / 1000, note.endMs != null ? note.endMs / 1000 : null)
     : note.endMs != null ? `${formatDuration(note.atMs)}–${formatDuration(note.endMs)}` : formatDuration(note.atMs);
   const extra = [older ? `On ${from ? versionTag(from) : 'an older version'}` : null, note.authorName].filter(Boolean).join(' · ');
   return (
     <Touchable onPress={() => playAt(track, note, version ?? undefined)} onLongPress={() => openTrack(track)} hint="Play from here" style={styles.row}>
-      <Touchable onPress={() => void useTodos.getState().setDone(note, !done)} haptics hitSlop={{ top: 5, bottom: 5, left: 14, right: 10 }} accessibilityLabel={done ? 'Mark as not done' : 'Mark as done'} style={{ marginTop: web ? 1 : 0 }}>
-        <View style={[styles.check, { width: size, height: size, borderRadius: size / 2 }, done && { backgroundColor: colors.textFaint, borderColor: colors.textFaint }]}>
-          {done ? <Check size={size - 7} color={colors.bg} strokeWidth={3} /> : null}
-        </View>
-      </Touchable>
+      <Tick done={done} onPress={() => void useTodos.getState().setDone(note, !done)} />
       <View style={{ flex: 1, minWidth: 0 }}>
-        <Text style={[styles.body, done && { color: colors.textFaint, textDecorationLine: 'line-through' }]}>{note.body}</Text>
+        <Text style={[styles.body, done && styles.done]}>{note.body}</Text>
         {extra ? <Text style={styles.meta}>{extra}</Text> : null}
       </View>
       <Text style={styles.time}>{time}</Text>
+    </Touchable>
+  );
+}
+
+function Tick({ done, onPress }: { done: boolean; onPress: () => void }) {
+  const size = web ? 15 : 20;
+  return (
+    <Touchable onPress={onPress} haptics hitSlop={{ top: 5, bottom: 5, left: 14, right: 10 }} accessibilityLabel={done ? 'Mark as not done' : 'Mark as done'} style={{ marginTop: web ? 1 : 0 }}>
+      <View style={[styles.check, { width: size, height: size, borderRadius: size / 2 }, done && { backgroundColor: colors.textFaint, borderColor: colors.textFaint }]}>
+        {done ? <Check size={size - 7} color={colors.bg} strokeWidth={3} /> : null}
+      </View>
     </Touchable>
   );
 }
@@ -165,6 +192,7 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', gap: web ? 10 : 12, paddingVertical: web ? 4 : 5, paddingLeft: web ? 7 : 4 },
   check: { borderWidth: 1.5, borderColor: TODO_COLOR, alignItems: 'center', justifyContent: 'center' },
   body: { fontSize: web ? 13 : 15, lineHeight: web ? 18 : 20, color: colors.text },
+  done: { color: colors.textFaint, textDecorationLine: 'line-through' },
   meta: { fontSize: web ? 11 : 12.5, color: colors.textFaint, marginTop: 1 },
   time: { fontSize: web ? 11.5 : 13, lineHeight: web ? 18 : 20, color: colors.textFaint, fontVariant: ['tabular-nums'] },
 });

@@ -47,6 +47,9 @@ export interface TrackPatch {
   year?: number | null;
   /** Names separated by commas. */
   producer?: string | null;
+  /** The same. */
+  vocalist?: string | null;
+  samples?: string | null;
 }
 
 export const API_URL = (process.env.EXPO_PUBLIC_API_URL ?? 'https://pocket.kianjavaheri911.workers.dev').replace(/\/$/, '');

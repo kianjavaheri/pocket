@@ -5,6 +5,7 @@ import { setWidgetData } from '../../modules/pocket-shared';
 import { useLibrary } from '@/stores/library';
 import { openTodoCount, useTodos } from '@/stores/todos';
 import { monogram } from '@/theme';
+import { openPointCount } from './points';
 
 /** Newest export first: when the current version landed, not when notes/status last changed. */
 export const exportedAt = (t: Track) => t.currentVersion?.createdAt ?? t.createdAt;
@@ -20,7 +21,7 @@ function snapshot() {
       const { letter, tint } = monogram(t.title);
       return { id: t.id, title: t.title, letter, tint, version: t.currentVersion!.versionNumber, at: exportedAt(t) };
     });
-  return { tracks, todos: openTodoCount(useTodos.getState().items) };
+  return { tracks, todos: openTodoCount(useTodos.getState().items) + openPointCount(useLibrary.getState()) };
 }
 
 /**

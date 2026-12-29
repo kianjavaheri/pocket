@@ -98,6 +98,7 @@ export function IconButton({
   size = web ? 28 : 40,
   active,
   hideTitle,
+  plain,
 }: {
   children: ReactNode;
   onPress: () => void;
@@ -110,6 +111,8 @@ export function IconButton({
   size?: number;
   active?: boolean;
   hideTitle?: boolean;
+  /** Nothing appears behind it when it's pointed at; only the pointer changes. */
+  plain?: boolean;
 }) {
   return (
     <Pressable
@@ -121,8 +124,8 @@ export function IconButton({
       hitSlop={web ? 2 : 8}
       style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
         { width: size, height: size, alignItems: 'center', justifyContent: 'center', borderRadius: web ? 6 : size / 2 },
-        web && ({ cursor: 'default' } as ViewStyle),
-        web && (hovered || active) ? { backgroundColor: colors.surfaceHigh } : null,
+        web && ({ cursor: plain ? 'pointer' : 'default' } as ViewStyle),
+        web && !plain && (hovered || active) ? { backgroundColor: colors.surfaceHigh } : null,
         { opacity: pressed ? 0.6 : 1 },
       ]}>
       {children}

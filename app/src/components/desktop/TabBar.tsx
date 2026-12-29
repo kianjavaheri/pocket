@@ -707,8 +707,11 @@ function GroupNameField({ group }: { group: TabGroup }) {
   const finish = (save: boolean) => {
     if (done.current) return;
     done.current = true;
-    if (save) updateGroup(group.id, { name: name.trim() });
+    const next = save ? name.trim() : group.name;
     editGroupName(null);
+    // No name and nothing in it: it's as if it was never made.
+    if (!next && !useTabs.getState().tabs.some((t) => t.groupId === group.id)) deleteGroup(group.id);
+    else if (save) updateGroup(group.id, { name: next });
   };
   return (
     <TextInput

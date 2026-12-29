@@ -239,6 +239,8 @@ notes.patch("/:id", async (c) => {
 	const input = await body(
 		c,
 		z.object({
+			/** Along to another version of the same song (one made from the one it was on). */
+			versionId: z.string().optional(),
 			body: z.string().trim().min(1).max(2000).optional(),
 			atMs: z.number().int().min(0).optional(),
 			endMs,
@@ -249,6 +251,11 @@ notes.patch("/:id", async (c) => {
 	const row = await c.env.DB.prepare("SELECT * FROM notes WHERE id = ? AND user_id = ?").bind(c.req.param("id"), c.get("userId")).first<NoteRow>();
 	if (!row) fail(404, "not_found", "Note not found.");
 	const next: NoteRow = { ...row, body: input.body ?? row.body, at_ms: input.atMs ?? row.at_ms, kind: input.kind ?? row.kind };
+	if (input.versionId && input.versionId !== row.version_id) {
+		const v = await c.env.DB.prepare("SELECT id FROM track_versions WHERE id = ? AND track_id = ? AND user_id = ?").bind(input.versionId, row.track_id, c.get("userId")).first();
+		if (!v) fail(400, "bad_version", "That isn't a version of this song.");
+		next.version_id = input.versionId;
+	}
 	if (input.endMs !== undefined) next.end_ms = input.endMs;
 	if (next.end_ms != null && next.end_ms <= next.at_ms) next.end_ms = null;
 	if (input.done === true && !row.done_at) {
@@ -259,8 +266,8 @@ notes.patch("/:id", async (c) => {
 		next.done_at = null;
 		next.done_version_id = null;
 	}
-	await c.env.DB.prepare("UPDATE notes SET body = ?, at_ms = ?, end_ms = ?, kind = ?, done_at = ?, done_version_id = ? WHERE id = ?")
-		.bind(next.body, next.at_ms, next.end_ms, next.kind, next.done_at, next.done_version_id, row.id)
+	await c.env.DB.prepare("UPDATE notes SET body = ?, at_ms = ?, end_ms = ?, kind = ?, done_at = ?, done_version_id = ?, version_id = ? WHERE id = ?")
+		.bind(next.body, next.at_ms, next.end_ms, next.kind, next.done_at, next.done_version_id, next.version_id, row.id)
 		.run();
 	return c.json(toNote(next));
 });

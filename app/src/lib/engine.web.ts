@@ -51,8 +51,18 @@ let loads = 0;
  */
 let keys: HTMLAudioElement | null = null;
 let keysCheck: ReturnType<typeof setTimeout> | null = null;
+/** Pocket wants the silence on. After sleep, the Mac's web view starts it again by itself. */
+let keysHeld = false;
 /** What the computer was last told about where the song is. */
 let told: { at: number; wall: number } | null = null;
+
+/**
+ * The Mac's web view presses pause when the computer goes to sleep, and play again when it wakes up. Music shouldn't
+ * start by itself then. So: when a pause stopped the music (as `sleptClock`), and if the computer slept since, that play is ignored.
+ */
+let stopped: number | null = null;
+/** Only moves while a Mac sleeps: its wall clock goes on, and `performance` stands still. Other browsers don't press keys. */
+const sleptClock = () => (globalThis.navigator?.vendor?.startsWith('Apple') ? Date.now() - performance.now() : 0);
 
 const ended: (() => void)[] = [];
 const remote: ((e: RemoteCommand) => void)[] = [];
@@ -144,7 +154,9 @@ function holdKeys() {
   if (!keys) {
     keys = new Audio(silentFile());
     keys.loop = true;
+    keys.addEventListener('play', () => !keysHeld && restKeys());
   }
+  keysHeld = true;
   if (keys.paused) void keys.play().catch(() => {}); // Before the first click a browser says no.
   if (keysCheck) clearTimeout(keysCheck);
   // Nothing came of it (cancelled, couldn't be loaded), or the music ended.
@@ -155,12 +167,19 @@ function holdKeys() {
   }, 2000);
 }
 
-/** Paused: the keys stay with Pocket until something else plays. */
+/**
+ * Paused: the keys stay with Pocket until something else plays. The Mac's web view must hear it from here, before the
+ * element stops, and as a change from playing to paused: otherwise it takes the music for still playing, and presses play
+ * when the computer wakes up.
+ */
 function restKeys() {
   if (keysCheck) clearTimeout(keysCheck);
   keysCheck = null;
-  keys?.pause();
+  keysHeld = false;
+  const ms = keys && (globalThis.navigator as Navigator | undefined)?.mediaSession;
+  if (ms) ms.playbackState = 'playing';
   tell();
+  keys?.pause();
 }
 
 /** For the song's time in the computer's own controls: the element's is that of the silence. */
@@ -207,6 +226,9 @@ function decode(src: EngineSource): Promise<AudioBuffer> {
   buffers.set(src.id, entry);
   return entry.promise;
 }
+
+/** The sound of a song, from memory if it's there. */
+export const decoded = (src: EngineSource) => decode(src);
 
 /** Where playback is now, folding the loop back in once the source has wrapped. */
 function position(): number {
@@ -284,8 +306,16 @@ function setMediaSession(meta: { title: string; artist: string; album: string; a
       ms.setActionHandler(action, handler);
     } catch {}
   };
-  set('play', () => send('play'));
-  set('pause', () => send('pause'));
+  set('play', () => {
+    const woke = !playing && stopped !== null && sleptClock() - stopped > 1000;
+    stopped = null;
+    if (woke) restKeys();
+    else send('play');
+  });
+  set('pause', () => {
+    stopped = playing ? sleptClock() : null;
+    send('pause');
+  });
   set('nexttrack', canNext ? () => send('next') : null);
   set('previoustrack', canPrevious ? () => send('previous') : null);
   set('seekto', (d) => send('seek', d.seekTime));

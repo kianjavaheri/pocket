@@ -1,5 +1,5 @@
-import { bulletsToNotes, generalNotes, notesToBullets, type NotesStyle, type Track } from '@shared/types';
-import { AlignLeft, List, X } from 'lucide-react-native';
+import { bulletsToNotes, generalNotes, notesToBullets, type NotesStyle, readPoint, type Track, writePoint } from '@shared/types';
+import { AlignLeft, Check, List, ListTodo, X } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
 import { AppState, Platform, StyleSheet, TextInput, View } from 'react-native';
 
@@ -18,6 +18,8 @@ const SAVE_AFTER_MS = 700;
  */
 const START = '\u200B';
 const report = (e: unknown) => ui.toast(e instanceof ApiError ? e.message : 'Could not save notes.');
+/** As in the to-do list and on timestamped notes. */
+const TODO_COLOR = '#F2B880';
 const PLACEHOLDER = 'Lyrics, mix to-dos, ideas… anything not tied to a moment in the track.';
 
 type Written = { text: string; bullets: string; style: NotesStyle };
@@ -243,6 +245,7 @@ type InputRef = React.ComponentRef<typeof TextInput>;
  * The bullet list, just text on the page. There's always a gray "ghost" point at the end: click it
  * and it becomes a real (white) point you're typing in, with a new ghost below. Enter starts a new
  * point, Backspace on an empty one removes it, and each point has an × to delete it (iPhone: the one you're in).
+ * Beside the × it can be made a to-do: it gets a box to tick instead of its dot, and is on the to-do list.
  */
 function BulletEditor({ text, onChange, onLeave, reveal, plain }: { plain?: boolean; text: string; onChange: (v: string, kind: EditKind) => void; onLeave: () => void; reveal?: Reveal }) {
   const parse = (t: string) => notesToBullets(t);
@@ -280,7 +283,7 @@ function BulletEditor({ text, onChange, onLeave, reveal, plain }: { plain?: bool
         const el = box.current as unknown as HTMLElement | null;
         if (el?.contains(document.activeElement)) return;
       } else if (refs.current.some((r) => r?.isFocused())) return;
-      const kept = bullets.filter((b) => b.trim() !== '' || b.includes('\n'));
+      const kept = bullets.filter((b) => readPoint(b).text.trim() !== '' || b.includes('\n'));
       if (kept.length !== bullets.length) {
         setBullets(kept);
         const t = bulletsToNotes(kept);
@@ -295,9 +298,18 @@ function BulletEditor({ text, onChange, onLeave, reveal, plain }: { plain?: bool
   };
   const addAfter = (i: number) => {
     focusAt.current = i + 1;
-    write([...bullets.slice(0, i + 1), '', ...bullets.slice(i + 1)], 'action');
+    // After a to-do comes another one.
+    const next = writePoint({ text: '', todo: readPoint(bullets[i]!).todo, done: false });
+    write([...bullets.slice(0, i + 1), next, ...bullets.slice(i + 1)], 'action');
   };
+  const put = (i: number, point: string, kind: EditKind) =>
+    write(
+      bullets.map((x, j) => (j === i ? point : x)),
+      kind,
+    );
   const dropEmpty = (i: number) => {
+    // An empty to-do is a plain point first.
+    if (readPoint(bullets[i]!).todo) return put(i, '', 'action');
     const to = i > 0 ? i - 1 : bullets.length > 1 ? 0 : null;
     // iPhone: over to the other point first, or the keyboard starts to leave.
     if (!web && to !== null) refs.current[to]?.focus();
@@ -310,13 +322,20 @@ function BulletEditor({ text, onChange, onLeave, reveal, plain }: { plain?: bool
 
   return (
     <View ref={box} style={[styles.list, plain && { minHeight: 0 }]}>
-      {bullets.map((b, i) => (
+      {bullets.map((raw, i) => {
+        const point = readPoint(raw);
+        const b = point.text;
+        return (
         <BulletRow
           key={i}
           inputRef={(r) => {
             refs.current[i] = r;
           }}
           value={b}
+          todo={point.todo}
+          done={point.done}
+          onTodo={() => put(i, writePoint({ text: b, todo: !point.todo, done: false }), 'action')}
+          onDone={() => put(i, writePoint({ text: b, todo: true, done: !point.done }), 'action')}
           onFocusRow={() => refs.current[i]?.focus()}
           onDelete={() => {
             focusAt.current = null;
@@ -325,12 +344,7 @@ function BulletEditor({ text, onChange, onLeave, reveal, plain }: { plain?: bool
               'action',
             );
           }}
-          onChangeText={(v) =>
-            write(
-              bullets.map((x, j) => (j === i ? v : x)),
-              'type',
-            )
-          }
+          onChangeText={(v) => put(i, writePoint({ ...point, text: v }), 'type')}
           onBlur={leave}
           // iPhone. Return on an empty point is how you finish, like in any list there.
           onReturn={() => (b.trim() ? addAfter(i) : refs.current[i]?.blur())}
@@ -352,18 +366,23 @@ function BulletEditor({ text, onChange, onLeave, reveal, plain }: { plain?: bool
             }
           }}
         />
-      ))}
+        );
+      })}
       <GhostRow first={!bullets.length} onPress={startNew} />
     </View>
   );
 }
 
-/** Room for the × at the end of a point. */
+/** Room for each of the two buttons at the end of a point. */
 const DELETE = web ? 22 : 30;
 
 function BulletRow({
   inputRef,
   value,
+  todo,
+  done,
+  onTodo,
+  onDone,
   onFocusRow,
   onDelete,
   onReturn,
@@ -373,6 +392,10 @@ function BulletRow({
 }: {
   inputRef: (r: InputRef | null) => void;
   value: string;
+  todo: boolean;
+  done: boolean;
+  onTodo: () => void;
+  onDone: () => void;
   onFocusRow: () => void;
   onDelete: () => void;
   onReturn: () => void;
@@ -387,15 +410,21 @@ function BulletRow({
         onMouseEnter: () => setHover(true),
         onMouseLeave: () => setHover(false),
         // The whole row is the text box: clicking beside the words still puts the cursor there.
+        // (Its buttons leave the cursor where it is.)
         onMouseDown: (e: MouseEvent) => {
-          if ((e.target as HTMLElement).tagName !== 'TEXTAREA' && !(e.target as HTMLElement).closest('button, [role="button"]')) {
-            e.preventDefault();
-            onFocusRow();
-          }
+          if ((e.target as HTMLElement).tagName === 'TEXTAREA') return;
+          e.preventDefault();
+          if (!(e.target as HTMLElement).closest('button, [role="button"], [role="checkbox"]')) onFocusRow();
         },
       })}
       style={[styles.bulletRow, styles.editRow, { cursor: focused ? 'text' : ('default' as 'auto') } as object, hover && { backgroundColor: colors.hover }]}>
-      <View style={[styles.dot, styles.dotOn]} />
+      {todo ? (
+        <Touchable onPress={onDone} haptics hitSlop={8} accessibilityRole="checkbox" accessibilityState={{ checked: done }} accessibilityLabel={done ? 'Mark as not done' : 'Mark as done'} style={styles.tick}>
+          <View style={[styles.box, done && { backgroundColor: colors.textFaint, borderColor: colors.textFaint }]}>{done ? <Check size={web ? 8 : 11} color={colors.bg} strokeWidth={3.4} /> : null}</View>
+        </Touchable>
+      ) : (
+        <View style={[styles.dot, styles.dotOn]} />
+      )}
       <TextInput
         ref={inputRef}
         {...(web
@@ -425,10 +454,14 @@ function BulletRow({
         }}
         style={[
           styles.bulletInput,
+          done && { color: colors.textFaint, textDecorationLine: 'line-through' },
           web && ({ outlineStyle: 'none', fieldSizing: 'content', caretColor: colors.text, resize: 'none', cursor: focused ? 'text' : 'default' } as object),
         ]}
       />
-      <View pointerEvents={web || focused ? 'auto' : 'none'} style={{ width: DELETE, marginVertical: web ? 0 : -4, opacity: hover || focused ? 1 : 0 }}>
+      <View pointerEvents={web || focused ? 'auto' : 'none'} style={{ flexDirection: 'row', width: DELETE * 2, marginVertical: web ? 0 : -4, opacity: hover || focused ? 1 : 0 }}>
+        <IconButton label={todo ? 'Not a to-do' : 'Make it a to-do'} size={DELETE} onPress={onTodo}>
+          <ListTodo size={web ? 13 : 17} color={todo ? TODO_COLOR : colors.textDim} strokeWidth={2} />
+        </IconButton>
         <IconButton label="Delete this point" size={DELETE} onPress={onDelete}>
           <X size={web ? 12 : 16} color={colors.textDim} strokeWidth={2.2} />
         </IconButton>
@@ -495,6 +528,9 @@ const styles = StyleSheet.create({
   editRow: { alignItems: 'center', minHeight: web ? 30 : 38, paddingLeft: 10, paddingRight: 4, paddingVertical: web ? 5 : 8, borderRadius: 6 },
   dotOn: { backgroundColor: colors.text, marginTop: 0, alignSelf: 'flex-start', top: web ? 7 : 8.5 },
   ghostText: { flex: 1, fontSize: web ? 13 : 15, lineHeight: web ? 19 : 22 },
+  /** Takes as much room as the dot, so the words stay in line. */
+  tick: { width: 5, alignSelf: 'flex-start', alignItems: 'center', overflow: 'visible', top: 2.5, left: web ? -2 : -4 },
+  box: { width: web ? 14 : 18, height: web ? 14 : 18, borderRadius: 9, borderWidth: 1.5, borderColor: TODO_COLOR, alignItems: 'center', justifyContent: 'center' },
   bulletRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 9 },
   dot: { width: 5, height: 5, borderRadius: 2.5, backgroundColor: colors.textDim, marginTop: 7.5 },
   bulletInput: { flex: 1, minWidth: 0, color: colors.text, fontFamily: fonts.regular, fontSize: web ? 13 : 15, lineHeight: web ? 19 : 22, padding: 0, paddingTop: 0, paddingBottom: 0, minHeight: web ? 19 : 22, borderWidth: 0 },

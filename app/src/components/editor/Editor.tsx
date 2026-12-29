@@ -156,7 +156,7 @@ function onKey(e: KeyboardEvent, view: Timeline | null): boolean {
     if (!edit.clips.length || e.shiftKey) return false;
     if (key === 'e') return (exportByKey(), true);
     if (key === 'a') return (useEditor.setState({ sel: edit.clips.map((c) => c.id) }), true);
-    if (key === 'd' || key === 'b') return (duplicate(), true);
+    if (key === 'd') return (duplicate(), true);
     if (key === 'c') return copy();
     if (key === 'x') return copy() && (remove(), true);
     if (key === 'v') return (paste(position()), true);

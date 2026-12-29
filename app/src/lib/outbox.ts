@@ -8,7 +8,8 @@ import type { TrackPatch } from './api';
 import { ApiError } from './apiError';
 import { mergeText } from './mergeText';
 
-export type NotePatch = { body?: string; atMs?: number; endMs?: number | null; kind?: NoteKind; done?: boolean };
+/** `versionId`: it goes along to another version of the song. */
+export type NotePatch = { versionId?: string; body?: string; atMs?: number; endMs?: number | null; kind?: NoteKind; done?: boolean };
 export type NewNote = { trackId: string; versionId: string | null; atMs: number; endMs?: number | null; kind?: NoteKind; body: string };
 /** What the owner types in; null clears it back to detected (names: to its number and its file's name). */
 export type VersionEdit = { bpm?: number | null; key?: string | null; bars?: BarInfo | null; label?: string | null; name?: string | null };
@@ -88,7 +89,7 @@ const withTags = (now: string[], base: string[] | undefined, mine: string[]) =>
 function patchTrack(t: Track, op: Extract<Op, { kind: 'track' }>): Track {
   const { status, tagIds, title, ...rest } = op.patch;
   const next = { ...t, ...rest, ...(title ? { title } : {}) };
-  for (const k of ['artist', 'album', 'genre', 'producer'] as const) if (next[k] === '') next[k] = null;
+  for (const k of ['artist', 'album', 'genre', 'producer', 'vocalist', 'samples'] as const) if (next[k] === '') next[k] = null;
   if (tagIds) next.tagIds = withTags(t.tagIds, op.base.tagIds, tagIds);
   const had = generalNotes(t);
   if (op.patch.notesText !== undefined) next.notesText = mergeText(op.base.notesText ?? had.text, op.patch.notesText, had.text);
@@ -111,7 +112,7 @@ function showVersion(v: TrackVersion): TrackVersion {
   return ops.reduce((x, op) => (op.kind === 'version' && op.versionId === v.id ? patchVersion(x, op.patch) : x), v);
 }
 function patchNote(n: Note, p: NotePatch, at: number): Note {
-  const next = { ...n, body: p.body?.trim() || n.body, atMs: p.atMs ?? n.atMs, endMs: p.endMs !== undefined ? p.endMs : n.endMs, kind: p.kind ?? n.kind };
+  const next = { ...n, versionId: p.versionId ?? n.versionId, body: p.body?.trim() || n.body, atMs: p.atMs ?? n.atMs, endMs: p.endMs !== undefined ? p.endMs : n.endMs, kind: p.kind ?? n.kind };
   if (next.endMs != null && next.endMs <= next.atMs) next.endMs = null;
   if (p.done === true) next.doneAt = n.doneAt ?? at;
   else if (p.done === false) Object.assign(next, { doneAt: null, doneVersionId: null });

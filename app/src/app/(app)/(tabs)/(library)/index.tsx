@@ -1,4 +1,5 @@
-import { type Track } from '@shared/types';
+import { inkOn } from '@shared/design';
+import { STATUS_COLORS, type Track, TRACK_STATUSES, type TrackStatus } from '@shared/types';
 import { router } from 'expo-router';
 import { ArrowUpDown, CheckCheck, CircleArrowDown, CircleCheck, Cloud, ListTodo, Search, Tag as TagIcon, UserRound } from 'lucide-react-native';
 import { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
@@ -11,6 +12,7 @@ import { useBottomChrome } from '@/components/bottomChrome';
 import { IconButton, Text, Touchable } from '@/components/primitives';
 import { SELECT_BAR_H, SelectActions, SelectHeader, SelectionContext, useSelection } from '@/components/SelectMode';
 import { usePullToRefresh } from '@/components/pullToRefresh';
+import { StatusIcon } from '@/components/StatusIcon';
 import { ShuffleButton } from '@/components/ShuffleButton';
 import { TrackRow } from '@/components/TrackRow';
 import { openTrackSheet } from '@/components/TrackSheet';
@@ -39,6 +41,7 @@ export default function Library() {
   const tag = tags.find((t) => t.id === pickedTag);
   const tagFilter = tag?.id ?? null;
   const [filter, setFilter] = useState<Filter>('all');
+  const [status, setStatus] = useState<TrackStatus | null>(null);
   const { sort, set: setSort } = useSort();
   const [bpm, setBpm] = useState<BpmRange | null>(null);
   const [musicalKey, setMusicalKey] = useState<KeyFilter | null>(null);
@@ -51,7 +54,7 @@ export default function Library() {
   const deferredQuery = useDeferredValue(query);
   const bottom = useBottomChrome();
 
-  const visible = useVisibleTracks({ query: deferredQuery, tagFilter, filter, sort, bpm, musicalKey, producer });
+  const visible = useVisibleTracks({ query: deferredQuery, tagFilter, filter, sort, bpm, musicalKey, producer, status });
   const visibleIds = useMemo(() => visible.map((t) => t.id), [visible]);
   const sel = useSelection(visibleIds);
 
@@ -64,7 +67,7 @@ export default function Library() {
     setSearching(false);
   };
 
-  const filtering = !!(tagFilter || filter !== 'all' || bpm || musicalKey || producer !== null);
+  const filtering = !!(tagFilter || filter !== 'all' || bpm || musicalKey || producer !== null || status);
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
@@ -134,9 +137,17 @@ export default function Library() {
               setBpm(null);
               setMusicalKey(null);
               setProducer(null);
+              setStatus(null);
             }}
           />
           {offlineSupported ? <WhereToggle filter={filter} onChange={setFilter} /> : null}
+          <Pill
+            label={status ? TRACK_STATUSES.find((s) => s.id === status)?.label : 'Status'}
+            status={status}
+            color={status ? STATUS_COLORS[status] : undefined}
+            active={!!status}
+            onPress={() => openStatusFilter(status, setStatus)}
+          />
           {hasTempoKey || bpm || musicalKey ? (
             <>
               <Pill label={bpm ? bpmLabel(bpm) : 'BPM'} active={!!bpm} onPress={() => openBpmFilter(bpm, setBpm)} />
@@ -155,7 +166,7 @@ export default function Library() {
           {tags.length > TAGS_OUT ? (
             <Pill
               icon={tag ? undefined : TagIcon}
-              dot={tag?.color}
+              color={tag?.color}
               label={tag?.name ?? 'Tags'}
               active={!!tag}
               onPress={() => openTagFilter(tagFilter, setTagFilter)}
@@ -166,7 +177,7 @@ export default function Library() {
               <Pill
                 key={t.id}
                 label={t.name}
-                dot={t.color}
+                color={t.color}
                 active={tagFilter === t.id}
                 onPress={() => setTagFilter(tagFilter === t.id ? null : t.id)}
                 onLongPress={() => openTagActions(t.id)}
@@ -264,6 +275,23 @@ function openTagFilter(current: string | null, onChange: (id: string | null) => 
   });
 }
 
+function openStatusFilter(current: TrackStatus | null, onChange: (status: TrackStatus | null) => void) {
+  const { tracks } = useLibrary.getState();
+  ui.actions({
+    title: 'Status',
+    actions: [
+      { label: 'All songs', selected: !current, onPress: () => onChange(null) },
+      ...TRACK_STATUSES.map(({ id, label }, i) => ({
+        label: `${label} · ${tracks.filter((t) => t.status === id).length}`,
+        icon: <StatusIcon status={id} size={19} strokeWidth={1.8} />,
+        separatorBefore: !i,
+        selected: current === id,
+        onPress: () => onChange(id),
+      })),
+    ],
+  });
+}
+
 const WHERE = [
   { id: 'offline', icon: CircleArrowDown },
   { id: 'cloud', icon: Cloud },
@@ -292,9 +320,9 @@ function WhereToggle({ filter, onChange }: { filter: Filter; onChange: (f: Filte
   );
 }
 
-/** Without a `label` it's just the icon, and `hint` is what it's called. */
-function Pill({ label, hint, icon: Icon, dot, active, muted, onPress, onLongPress }: { label?: string; hint?: string; icon?: typeof Cloud; dot?: string; active?: boolean; muted?: boolean; onPress: () => void; onLongPress?: () => void }) {
-  const ink = active ? colors.accentText : muted ? colors.textDim : colors.text;
+/** Without a `label` it's just the icon, and `hint` is what it's called. `color`: a dot, and all of it while it's the filter. */
+function Pill({ label, hint, icon: Icon, status, color, active, muted, onPress, onLongPress }: { label?: string; hint?: string; icon?: typeof Cloud; status?: TrackStatus | null; color?: string; active?: boolean; muted?: boolean; onPress: () => void; onLongPress?: () => void }) {
+  const ink = active ? (color ? inkOn(color) : colors.accentText) : muted ? colors.textDim : colors.text;
   return (
     <Touchable
       onPress={onPress}
@@ -302,8 +330,9 @@ function Pill({ label, hint, icon: Icon, dot, active, muted, onPress, onLongPres
       haptics
       accessibilityLabel={label ?? hint}
       accessibilityState={{ selected: !!active }}
-      style={[styles.pill, !label && { paddingHorizontal: 11 }, active && { backgroundColor: colors.text }]}>
-      {dot ? <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: dot }} /> : null}
+      style={[styles.pill, !label && { paddingHorizontal: 11 }, active && { backgroundColor: color ?? colors.text }]}>
+      {color && !active ? <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: color }} /> : null}
+      {status ? <StatusIcon status={status} size={14} color={ink} strokeWidth={2.2} /> : null}
       {Icon ? <Icon size={label ? 14 : 16} color={ink} strokeWidth={2} /> : null}
       {label ? (
         <Text numberOfLines={1} style={{ maxWidth: 150, fontFamily: fonts.medium, fontSize: 13, color: ink }}>

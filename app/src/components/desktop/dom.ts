@@ -42,6 +42,10 @@ export function installScrollbarStyle() {
     *:hover::-webkit-scrollbar-thumb { background-color: rgba(255, 255, 255, 0.13); }
     ::-webkit-scrollbar-thumb:hover { background-color: rgba(255, 255, 255, 0.24); }
     ::-webkit-scrollbar-thumb:active { background-color: rgba(255, 255, 255, 0.3); }
+    [data-page-thumb]::after { content: ''; position: absolute; top: 0; bottom: 0; left: 4px; right: 4px; border-radius: 2px; }
+    [data-page-scroll]:hover > [data-page-thumb]::after { background-color: rgba(255, 255, 255, 0.2); }
+    [data-page-thumb]:hover::after { background-color: rgba(255, 255, 255, 0.34) !important; }
+    [data-page-thumb]:active::after { background-color: rgba(255, 255, 255, 0.44) !important; }
   `;
   document.head.appendChild(style);
 }

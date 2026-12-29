@@ -146,13 +146,13 @@ sortValue.statusDesc = sortValue.status;
 sortValue.bpmDesc = sortValue.bpm;
 sortValue.keyDesc = sortValue.key;
 
-/** Search (title and producer), tag, download-state, tempo, key, producer and status filters, then sort. */
+/** Search (title, producer and vocalist), tag, download-state, tempo, key, producer and status filters, then sort. */
 export function filterTracks(tracks: Track[], o: ListOptions, files: Record<string, string> = {}): Track[] {
   const q = (o.query ?? '').trim().toLowerCase();
   const list = tracks.filter((t) => {
     if (o.tagFilter && !t.tagIds.includes(o.tagFilter)) return false;
     if (o.status && t.status !== o.status) return false;
-    if (q && !t.title.toLowerCase().includes(q) && !t.producer?.toLowerCase().includes(q)) return false;
+    if (q && !t.title.toLowerCase().includes(q) && !t.producer?.toLowerCase().includes(q) && !t.vocalist?.toLowerCase().includes(q)) return false;
     if (o.producer != null && (o.producer ? !hasProducer(t, o.producer) : !!t.producer)) return false;
     if (o.bpm && !matchesBpm(t, o.bpm)) return false;
     if (o.musicalKey && !matchesKey(t, o.musicalKey)) return false;

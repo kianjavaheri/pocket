@@ -57,13 +57,24 @@ panel on the right that pushes the page aside (`desktop/QueuePanel.tsx`; in a na
 (`QueueSheet.tsx`, from Listen). A swipe to the right on a song adds it (`SwipeToQueue.tsx`). It works on whichever device is playing.
 
 **Seek lines.** The player reports where it is five times a second. `glide.ts` moves the ball evenly in between, on every screen that
-has one.
+has one. A song that's just starting is waited for, and small differences are made up on the way instead of jumping back.
+
+**The waveform up close.** On a song's page the waveform zooms (`SongWave.tsx`, `waveView.ts`): the button, a pinch, or ⌘ and the wheel.
+A slim bar below moves the part that shows, and the view follows the song. The finer bars come from the sound itself (`lib/detail.ts`).
+
+**Trim silence.** The scissors on a song's page cut the silence off both ends (`trimSilence.ts`, `trimming.ts`). It's saved as a new version, the
+original stays, and the notes move along. Undo takes the version away again.
+
+**Credits.** `tracks.vocalist` (several names separated by commas) and `tracks.samples` (free text), migration 0018. Shown on the song's page only
+(`Credits.tsx`), not in the library's columns; search finds the vocalist.
+
+**Long titles.** In Listen a title or line that doesn't fit slides back and forth (`Marquee.tsx`), and stands still with Reduce Motion on.
 
 **Selecting songs.** Rows look up for themselves whether they're ticked (`SelectionContext` in `SelectMode.tsx`), so starting to select
 doesn't draw the whole list again. The circles are there at once; only the bar with the actions moves.
 
-**Putting things away.** ⌘B or ⌘\ (Ctrl on Windows) folds the sidebar into a slim rail of icons (`desktop/SidebarRail.tsx`). With clips on the
-editor's track ⌘B duplicates there instead, as in FL Studio. ⇧⌘B hides the tab bar; pointing at the middle of the top edge brings out a
+**Putting things away.** ⌘B or ⌘\ (Ctrl on Windows) folds the sidebar into a slim rail of icons (`desktop/SidebarRail.tsx`), in the
+editor too (duplicating is ⌘D there). F11 makes the window fill the screen on Windows. ⇧⌘B hides the tab bar; pointing at the middle of the top edge brings out a
 handle to get it back (`desktop/TabsHandle.tsx`). The closed queue is a strip as wide as that rail but in the page's own color, with an arrow
 that opens it (`desktop/QueueSide.tsx`); pointing at it lets the queue look out a little, over the page. A small window has no strip,
 only the button in the live bar. ⌥⌘B (Ctrl+Alt+B) opens and closes the queue too, and its inner edge can be dragged like the sidebar's.
@@ -75,6 +86,7 @@ are buttons, with the file that's on below the versions, until "Details" makes t
 
 **Play keys on the keyboard.** Computers only hand them to something that plays an audio element, and Web Audio isn't one. So
 `engine.web.ts` lets a silent element play along. The desktop app also takes the keys when it comes to the front with a song on.
+When a Mac wakes up, its web view presses play by itself; `restKeys` and `stopped` in there keep the music paused then.
 
 **Tooltips.** Every button on the computer has one, except tags and collections. `Touchable` and `IconButton` show their label;
 `hint` says something else, and an empty `hint` shows none. The longer texts are in `desktop/hints.ts`.
@@ -145,7 +157,8 @@ shared/   Dependency-free TS shared by api/ and app/: wire types, design tokens,
   On phones it's only shown in the song itself. Changing your display name changes it on your songs (`api/src/lib/producers.ts`;
   `stores/ownName.ts` for songs kept on one device; migration 0015 did it for names changed before that).
 - **Song notes**: text and bullet points are two separate things (`notesText`, `notesBullets`); `notesStyle` is which
-  one shows. The bullet list is the same editor on the computer and the iPhone. The old `notes` field is still sent and accepted for app builds from before the split.
+  one shows. The bullet list is the same editor on the computer and the iPhone. A bullet point can be a to-do: it's then stored with
+  `[ ] ` or `[x] ` in front (`readPoint`, `writePoint` in `shared/types.ts`) and shows on the To-do page too. The old `notes` field is still sent and accepted for app builds from before the split.
 - **Share links**: `/s/<token>` is a standalone player page; links can be revoked.
 
 ## Develop

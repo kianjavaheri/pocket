@@ -14,8 +14,11 @@ export interface Slots {
   slots: { x: number; v: number }[];
 }
 
-/** `lines`: where the first line is and how far they're apart, as parts of the width. */
-export function waveSlots(peaks: number[] | null, width: number, lines?: { first: number; step: number } | null): Slots {
+/**
+ * `lines`: where the first line is and how far they're apart, as parts of the width. `part`: which part of the
+ * summary is shown (zoomed in); the bars then belong to a place in the song, so they don't flicker as it moves.
+ */
+export function waveSlots(peaks: ArrayLike<number> | null, width: number, lines?: { first: number; step: number } | null, part = { from: 0, to: 1 }): Slots {
   if (!(width > SLOT)) return { pitch: PITCH, slots: [] };
   let pitch: number;
   let x = 0;
@@ -25,18 +28,23 @@ export function waveSlots(peaks: number[] | null, width: number, lines?: { first
     x = (((lines.first * width) % pitch) + pitch) % pitch;
     // One more in front of the first line, where it fits.
     if (x > pitch - 0.5) x -= pitch;
+  } else if (part.to - part.from < 1) {
+    pitch = PITCH;
+    x = (((-part.from / (part.to - part.from)) * width) % pitch) + pitch;
+    if (x > pitch - 0.5) x -= pitch;
   } else {
     // From edge to edge.
     pitch = (width - SLOT) / Math.max(1, Math.round((width - SLOT) / PITCH));
   }
   const n = peaks?.length ?? 0;
   const slots: Slots['slots'] = [];
+  const index = (at: number) => Math.floor((part.from + (at / width) * (part.to - part.from)) * n + ROUND);
   for (; x + SLOT <= width + 0.75; x += pitch) {
     let v = 0.08;
     if (peaks && n) {
       // A piece of the summary that a line runs through belongs to what's behind the line.
-      const a = Math.min(n - 1, Math.max(0, Math.floor((x / width) * n + ROUND)));
-      const b = Math.max(a + 1, Math.min(n, Math.floor(((x + pitch) / width) * n + ROUND)));
+      const a = Math.min(n - 1, Math.max(0, index(x)));
+      const b = Math.max(a + 1, Math.min(n, index(x + pitch)));
       v = 0.06;
       for (let i = a; i < b; i++) v = Math.max(v, peaks[i] ?? 0);
     }

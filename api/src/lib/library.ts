@@ -51,6 +51,8 @@ export interface TrackRow {
 	genre?: string | null;
 	year?: number | null;
 	producer?: string | null;
+	vocalist?: string | null;
+	samples?: string | null;
 	status: TrackStatus;
 	status_auto: number;
 	parent_id: string | null;
@@ -143,6 +145,8 @@ export async function loadTracks(ctx: Ctx, userId: string, trackId?: string): Pr
 				genre: t.genre ?? null,
 				year: t.year ?? null,
 				producer: t.producer ?? null,
+				vocalist: t.vocalist ?? null,
+				samples: t.samples ?? null,
 				parentId: t.parent_id ?? null,
 				// A suggestion pointing at a song that's gone (or now a stem) is stale.
 				suggestedParentId: t.suggestion_ok ? t.suggested_parent_id : null,

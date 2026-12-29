@@ -51,17 +51,19 @@ const awake = async (s, poll = false) => {
   await settle();
 };
 /** Asleep: only the computer's clock moves; timers and audio stand still. */
-const asleep = (s) => { now += s * 1000; };
+let sleptMs = 0;
+const asleep = (s) => { now += s * 1000; sleptMs += s * 1000; };
 const open = () => contexts.filter((c) => c.state !== 'closed').length;
 const at = async () => Math.round((await engine.status()).position);
 const press = async (n) => { engine.unlock(); engine.pause(); await engine.load({ id: n, url: n, filename: n }, 0, null); engine.play(); };
 
 // The silent element that gets Pocket the play keys, and what the computer is told.
 const elements = [];
-globalThis.Audio = class { constructor() { this.paused = true; elements.push(this); } async play() { this.paused = false; } pause() { this.paused = true; } };
+globalThis.Audio = class { constructor() { this.paused = true; elements.push(this); } addEventListener(_, fn) { this.started = fn; } async play() { this.paused = false; this.started?.(); } pause() { this.told = session.playbackState; this.paused = true; } };
 globalThis.MediaMetadata = class { constructor(m) { Object.assign(this, m); } };
 const session = { metadata: null, handlers: {}, setActionHandler(a, h) { this.handlers[a] = h; }, setPositionState(p) { this.at = p; } };
-Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { mediaSession: session } });
+Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { mediaSession: session, vendor: 'Apple Computer, Inc.' } });
+Object.defineProperty(globalThis, 'performance', { configurable: true, value: { now: () => now - sleptMs } }); // Stands still while a Mac sleeps.
 const back = {};
 globalThis.window = { addEventListener: (type, fn) => void (back[type] = fn), matchMedia: () => ({ matches: false }), screen: { width: 1440, height: 900 } };
 
@@ -134,6 +136,24 @@ is('loading ahead leaves the speakers closed', [open(), decodes - before], [0, 1
   is('rests with the song', [el.paused, session.playbackState], [true, 'paused']);
   session.handlers.play(); session.handlers.nexttrack(); session.handlers.previoustrack();
   is('keys come through', heard, ['play', 'next', 'previous']);
+  is('told before the silence stops', el.told, 'paused');
+
+  // The Mac's web view presses pause when the computer goes to sleep, and play when it wakes up.
+  engine.onRemote(({ command }) => (command === 'play' ? engine.play() : command === 'pause' && engine.pause()));
+  const plays = () => heard.filter((c) => c === 'play').length;
+  heard.length = 0;
+  engine.play();
+  session.handlers.pause(); asleep(600); session.handlers.play();
+  is('waking up: stays paused', [plays(), el.paused, session.playbackState], [0, true, 'paused']);
+  session.handlers.play();
+  is('the play key after that', [plays(), el.paused], [1, false]);
+  session.handlers.pause(); await awake(5); session.handlers.play();
+  is('pause and play without sleeping', [plays(), el.paused], [2, false]);
+  session.handlers.pause(); await awake(5); session.handlers.pause(); asleep(600); session.handlers.play();
+  is('paused before sleeping: the play key works', [plays(), el.paused], [3, false]);
+  engine.pause();
+  void el.play();
+  is('the silence started by the web view stops again', el.paused, true);
   back.focus();
   is('to the front: takes the keys', el.paused, false);
   await awake(1);

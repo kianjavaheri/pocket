@@ -306,8 +306,7 @@ function useShortcuts(sidebar: () => void) {
         }
         return;
       }
-      // Before the page's own keys: on Windows ⌘B's in the editor looks the same. (By its place on the keyboard: with
-      // Option down a Mac says it's another letter. AltGr is for typing.)
+      // By its place on the keyboard: with Option down a Mac says it's another letter. AltGr is for typing.
       if (mod && e.altKey && !e.shiftKey && (key === 'b' || e.code === 'KeyB') && !e.getModifierState('AltGraph')) {
         e.preventDefault();
         if (!isPhoneBrowser && !e.repeat) toggleQueue();

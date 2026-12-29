@@ -24,7 +24,9 @@ export async function patchAll(ids: string[], patch: (t: Track) => { optimistic:
   });
   if (failed) ui.toast(failed instanceof ApiError ? failed.message : 'Something went wrong.');
   else if (results.some((r, i) => r.status === 'fulfilled' && jobs[i]!.p.body.producer && r.value.producer === undefined)) ui.toast(NO_PRODUCERS);
+  else if (results.some((r, i) => r.status === 'fulfilled' && ((jobs[i]!.p.body.vocalist && r.value.vocalist === undefined) || (jobs[i]!.p.body.samples && r.value.samples === undefined)))) ui.toast(NO_CREDITS);
 }
 
 /** An older server drops what it doesn't know. */
+const NO_CREDITS = 'Pocket’s server has to be updated before it can keep this.';
 export const NO_PRODUCERS = 'Pocket’s server has to be updated before it can keep producers.';
