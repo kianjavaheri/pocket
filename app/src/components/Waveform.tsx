@@ -3,10 +3,11 @@ import { type GestureResponderEvent, type LayoutChangeEvent, Platform, View } fr
 import { GestureDetector, type LongPressGesture, usePanGesture, usePinchGesture, useSimultaneousGestures } from 'react-native-gesture-handler';
 import Animated, { FadeIn, FadeOut, type SharedValue, useAnimatedStyle } from 'react-native-reanimated';
 
-import { colors } from '@/theme';
+import { colors, fonts } from '@/theme';
 import { type Grid, barStart } from '@shared/bars';
 import { SLOT, type Slots, waveSlots } from '@/lib/waveSlots';
 import { barsToShow, barStep } from './BarRuler';
+import { Text } from './primitives';
 import { useSeekStyle } from './seekStyle';
 import { type Part, WHOLE } from './waveView';
 
@@ -53,6 +54,8 @@ export function Waveform({
   bars: grid,
   loop,
   onLoopChange,
+  one,
+  onOne,
   holdGesture,
   part = WHOLE,
   onZoom,
@@ -73,6 +76,9 @@ export function Waveform({
   loop?: { start: number; end: number } | null;
   /** `free`: Alt is held. */
   onLoopChange?: (start: number, end: number, final: boolean, free: boolean) => void;
+  /** The line that says where bar 1 starts, while that's being set. */
+  one?: number | null;
+  onOne?: (f: number) => void;
   /** iPhone: a gesture on a parent that must keep running alongside this one (the sheet's "finger on the waveform" guard). */
   holdGesture?: LongPressGesture;
   /** The part of the song that's shown; `peaks` are of all of it. */
@@ -90,7 +96,7 @@ export function Waveform({
     onScrub?.(f);
   };
   /** iPhone: what the current touch is doing, decided where it lands. */
-  const touch = useRef<{ mode: 'seek' | 'start' | 'end'; grab: number; x: number; moved: boolean; width: number; loop: { start: number; end: number } | null }>({
+  const touch = useRef<{ mode: 'seek' | 'start' | 'end' | 'one'; grab: number; x: number; moved: boolean; width: number; loop: { start: number; end: number } | null }>({
     mode: 'seek',
     grab: 0,
     x: 0,
@@ -125,6 +131,11 @@ export function Waveform({
       t.moved = false;
       t.loop = loop ?? null;
       t.mode = 'seek';
+      if (one != null && onOne && Math.abs(e.x - one * w) <= HANDLE_HIT / 2) {
+        t.mode = 'one';
+        t.grab = e.x - one * w;
+        return;
+      }
       if (loop && onLoopChange) {
         const ds = Math.abs(e.x - loop.start * w);
         const de = Math.abs(e.x - loop.end * w);
@@ -145,6 +156,7 @@ export function Waveform({
       if (several.current) return;
       t.x = e.x;
       if (t.mode === 'seek') preview(clamp01(e.x / t.width));
+      else if (t.mode === 'one') onOne?.(clamp01((e.x - t.grab) / t.width));
       else moveHandle(e.x, false);
     },
     onFinalize: (e) => {
@@ -154,7 +166,7 @@ export function Waveform({
         // Only a drag the system interrupted is dropped.
         if (!several.current && (!e.canceled || !t.moved)) onSeek?.(clamp01(t.x / t.width));
         preview(null);
-      } else if (t.moved) moveHandle(t.x, true);
+      } else if (t.mode !== 'one' && t.moved) moveHandle(t.x, true);
     },
   });
 
@@ -186,10 +198,12 @@ export function Waveform({
   }
 
   const lines = useMemo(() => (grid?.grid ? barsToShow(grid.grid, grid.duration, width, LINE_GAP).map((n) => barStart(grid.grid!, n) / grid.duration) : []), [grid, width]);
+  const setting = one != null;
   const { pitch, slots } = useMemo(() => {
-    const step = grid?.grid && barStep(grid.grid, grid.duration, width, LINE_GAP);
+    // (While the bars are being moved the sound stays as it's drawn.)
+    const step = !setting && grid?.grid && barStep(grid.grid, grid.duration, width, LINE_GAP);
     return waveSlots(peaks, width, step ? { first: grid.grid!.start / grid.duration, step: (step * grid.grid!.bar) / grid.duration } : null, part);
-  }, [peaks, grid, width, part]);
+  }, [peaks, grid, width, part, setting]);
   /** A line goes in the gap in front of the bar that starts there. */
   const before = (line ? 0 : (pitch - SLOT) / 2) + 0.5;
 
@@ -252,6 +266,7 @@ export function Waveform({
             />
           ),
         )}
+      {width > 0 && one != null && inside(one) ? <OneHandle at={one} width={width} height={height} onMove={onOne} /> : null}
       {width > 0 && loop ? (
         <>
           <View
@@ -378,6 +393,29 @@ function SeekLine({ at, width, active, loop }: { at: SharedValue<number>; width:
           <Animated.View style={[{ position: 'absolute', left: -ball / 2, top: (LINE_H - ball) / 2, width: ball, height: ball, borderRadius: ball / 2, backgroundColor: colors.accent }, place]} />
         </>
       ) : null}
+    </View>
+  );
+}
+
+/** Where bar 1 starts. It moves as far as the pointer does, wherever it was taken hold of. */
+function OneHandle({ at, width, height, onMove }: { at: number; width: number; height: number; onMove?: (f: number) => void }) {
+  const from = useRef({ x: 0, at: 0 });
+  return (
+    <View
+      accessibilityLabel="Bar 1. Drag it to where the first bar starts"
+      pointerEvents={native ? 'none' : 'auto'}
+      onStartShouldSetResponder={() => true}
+      onMoveShouldSetResponder={() => true}
+      onResponderTerminationRequest={() => false}
+      onResponderGrant={(e) => {
+        from.current = { x: e.nativeEvent.pageX, at };
+      }}
+      onResponderMove={(e) => onMove?.(clamp01(from.current.at + (e.nativeEvent.pageX - from.current.x) / width))}
+      style={[{ position: 'absolute', left: at * width - HANDLE_HIT / 2, width: HANDLE_HIT, top: -10, height: height + 14, alignItems: 'center', zIndex: 3 }, web && ({ cursor: 'ew-resize' } as object)]}>
+      <View pointerEvents="none" style={{ width: 2, flex: 1, borderRadius: 1, backgroundColor: colors.on }} />
+      <View pointerEvents="none" style={{ position: 'absolute', top: 0, left: HANDLE_HIT / 2 - 1, height: 16, minWidth: 16, paddingHorizontal: 5, borderRadius: 4, borderTopLeftRadius: 0, borderBottomLeftRadius: 0, backgroundColor: colors.on, alignItems: 'center', justifyContent: 'center' }}>
+        <Text style={{ fontFamily: fonts.semibold, fontSize: 11, lineHeight: 14, color: colors.accentText }}>1</Text>
+      </View>
     </View>
   );
 }

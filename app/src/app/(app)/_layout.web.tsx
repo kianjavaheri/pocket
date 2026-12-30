@@ -121,9 +121,9 @@ function DesktopShell() {
                 <PanelLeft size={isPhoneBrowser ? 20 : 15} color={colors.textDim} strokeWidth={1.8} />
               </IconButton>
               {!atHome && back ? (
-                <Touchable onPress={tabBack} style={styles.back}>
+                <Touchable onPress={tabBack} accessibilityLabel="Back" style={styles.back}>
                   <ChevronLeft size={16} color={colors.textDim} />
-                  <Text variant="caption">Back</Text>
+                  {sheet && trackId && width < 370 ? null : <Text variant="caption">Back</Text>}
                 </Touchable>
               ) : null}
               {sheet && trackId ? (

@@ -372,13 +372,13 @@ function Table({ place, title, icon, subtitle, tracks: given, personal, manual, 
             ]}
           />
         ) : (
-          <View style={styles.toolbar}>
+          <View style={[styles.toolbar, { flexWrap: 'wrap' }, width < 360 && { columnGap: 2 }]}>
             <Pressable onPress={playAll} disabled={!visible.length} accessibilityLabel="Play" {...dom({ title: 'Play these songs' })} style={[styles.play, !visible.length && { opacity: 0.4 }]}>
               <Play size={15} color={colors.accentText} fill={colors.accentText} strokeWidth={0} style={{ marginLeft: 2 }} />
             </Pressable>
             <ShuffleButton />
             {/* A magnifying glass that grows into the search field, taking the free space. */}
-            <View style={[styles.search, { flexGrow: searching ? 1 : 0 }]}>
+            <View style={[styles.search, searching && { flexGrow: 1, minWidth: 132 }]}>
               <Field
                 ref={searchRef}
                 value={query}
@@ -618,8 +618,8 @@ const Row = memo(function Row({
   const type = fileType(track);
   const people = producersOf(track);
   // The name comes first: tags get what these leave.
-  const prodMax = isPhoneBrowser || cols.producer || !people.length || titleRoom < 130 ? 0 : tight ? 84 : Math.min(190, Math.round(titleRoom * 0.4));
-  const askHere = cols.ask && !cols.producer && !people.length;
+  const prodMax = isPhoneBrowser || cols.producer || !people.length || titleRoom < 180 ? 0 : tight ? 84 : Math.min(190, Math.round(titleRoom * 0.4));
+  const askHere = cols.ask && !cols.producer && !people.length && titleRoom >= 140;
   const prodWidth = askHere ? 40 : prodMax && Math.min(prodMax, 24 + (tight ? 0 : 30) + people.join(', ').length * 6) + 10;
 
   const it = useMemo(() => rowOf(list, index), [list, index]);
@@ -775,9 +775,10 @@ function RowTags({ ids, room, max, onPick }: { ids: string[]; room: number; max:
   let used = 0;
   for (const t of tags) {
     used += Math.min(max, 28 + t.name.length * 6.5) + 6;
-    if (shown && used + (shown + 1 < tags.length ? 20 : 0) > room) break;
+    if (used + (shown + 1 < tags.length ? 20 : 0) > room) break;
     shown++;
   }
+  if (!shown) return null;
   return (
     <View {...({ dataSet: { hint: tags.map((t) => t.name).join(', ') } } as object)} style={styles.tags}>
       {tags.slice(0, shown).map((t) => (

@@ -17,6 +17,8 @@ import { useBarsShown } from '@/components/barsShown';
 import { DownloadButton } from '@/components/DownloadControl';
 import { MatchPill } from '@/components/LevelMatch';
 import { useGlide } from '@/components/glide';
+import { barsFrom, cancelBarOne, moveBarOne, useBarOne } from '@/components/barOne';
+import { BarOneStrip } from '@/components/BarOneStrip';
 import { GeneralNotes } from '@/components/GeneralNotes';
 import { Avatar, Cover } from '@/components/Cover';
 import { DialogHost, Toast } from '@/components/Sheet';
@@ -36,7 +38,7 @@ import { Button, Field, IconButton, OnColor, SHADE, Text, Touchable, useToolInk 
 import { openRenameVersion } from '@/components/RenameVersion';
 import { type SongStem, useOpenVersion, useStemFiles, useStemsAt } from '@/components/songStems';
 import { openTrack, playStems, splitVersion } from '@/components/stems';
-import { AddBarsButton, BarsButton, InfoButton, LoopButton, openTempoKeyMenu, StatusPill, TempoKey, TrimButton } from '@/components/trackBits';
+import { AddBarsButton, BarsButton, InfoButton, LoopButton, MoveBarsButton, openTempoKeyMenu, StatusPill, TempoKey, TrimButton } from '@/components/trackBits';
 import { useTrimming } from '@/components/trimming';
 import { KEPT, toastDeleted } from '@/components/trash';
 import type { MarkerTools } from '@/components/BarRuler';
@@ -568,6 +570,20 @@ function useTrack(id: string, onDeleted?: () => void, quiet?: boolean) {
   };
 }
 
+/** Where bar 1 is being put, in seconds; null when that's not going on. */
+function useBarOneHere(version: TrackVersion | undefined) {
+  const id = version?.id ?? null;
+  useEffect(() => {
+    useBarOne.setState({ shown: id });
+    return () => {
+      const s = useBarOne.getState();
+      if (s.shown === id) useBarOne.setState({ shown: null });
+      if (s.id === id) cancelBarOne();
+    };
+  }, [id]);
+  return useBarOne((s) => (s.id && s.id === id ? s.at : null));
+}
+
 /** For what has to follow the song. `quiet`: out of sight. */
 const usePosition = ({ onId, quiet }: TrackData) => usePlayer((s) => (!quiet && s.queue[s.index]?.trackId === onId ? s.position : 0));
 
@@ -829,9 +845,12 @@ function MobileTrack(
     const position = usePosition(d);
     const [scrub, setScrub] = useState<number | null>(null);
     const at = useGlide({ position, duration, running: d.playing && !d.buffering && !d.quiet, until: d.loop?.end, held: scrub });
-    const view = useWaveView({ position, duration, version: playingVersion, held: scrub !== null });
+    const one = useBarOneHere(playingVersion);
+    const view = useWaveView({ position, duration, version: playingVersion, held: scrub !== null, pinned: one != null });
+    const bars = one != null && playingVersion ? { ...d.bars, grid: barsFrom(playingVersion, one) } : d.bars;
     return (
       <View style={{ marginTop: 22 }}>
+        {one != null && playingVersion && duration ? <BarOneStrip trackId={d.onId} version={playingVersion} position={position} duration={duration} view={view} onChanged={d.onVersionChanged} onSeek={d.seek} /> : null}
         <SongWave
           view={view}
           height={56}
@@ -842,10 +861,12 @@ function MobileTrack(
           onSeek={d.seek}
           onScrub={setScrub}
           marks={d.marks}
-          bars={d.bars}
+          bars={bars}
+          one={one != null && duration ? one / duration : null}
+          onOne={(f) => moveBarOne(f * duration)}
           sections={d.markers}
           markers={d.markerTools}
-          loop={d.loopFrac}
+          loop={one != null ? null : d.loopFrac}
           onLoopChange={d.onLoopChange}
           hold={hold}
           // A finger on the waveform scrubs or drags the loop; it never pulls the sheet.
@@ -894,7 +915,9 @@ function MobileTrack(
     const position = usePosition(d);
     const [scrub, setScrub] = useState<number | null>(null);
     const at = useGlide({ position, duration, running: d.playing && !d.buffering && !d.quiet, until: d.loop?.end, held: scrub });
-    const view = useWaveView({ position, duration, version: playingVersion, held: scrub !== null });
+    const one = useBarOneHere(playingVersion);
+    const view = useWaveView({ position, duration, version: playingVersion, held: scrub !== null, pinned: one != null });
+    const bars = one != null && playingVersion ? { ...d.bars, grid: barsFrom(playingVersion, one) } : d.bars;
     return (
       <View>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 10, rowGap: 8, marginBottom: 14, minHeight: 22 }}>
@@ -903,6 +926,7 @@ function MobileTrack(
           {track.versionCount > 1 ? <MatchPill track={track} ab={d.ab} /> : null}
           <View style={styles.tools}>
             <BarsButton version={playingVersion} />
+            <MoveBarsButton version={playingVersion} />
             <AddBarsButton trackId={d.onId} version={playingVersion} onChanged={d.onVersionChanged} />
             <MarkerButton onPress={d.addMarker} />
             {/* (Not while a stem is on: without its silence it wouldn't line up with the song any more.) */}
@@ -928,11 +952,12 @@ function MobileTrack(
             ) : null}
             <InfoButton version={playingVersion} />
             <Text style={[styles.time, { color: ink, marginLeft: 4 }]}>
-              {d.bars.grid ? `Bar ${barAt(d.bars.grid, scrub != null ? scrub * duration : position)}  ·  ` : ''}
+              {bars.grid ? `Bar ${barAt(bars.grid, scrub != null ? scrub * duration : position)}  ·  ` : ''}
               {formatDuration((scrub != null ? scrub * duration : position) * 1000)} / {formatDuration(duration * 1000)}
             </Text>
           </View>
         </View>
+        {one != null && playingVersion && duration ? <BarOneStrip trackId={d.onId} version={playingVersion} position={position} duration={duration} view={view} onChanged={d.onVersionChanged} onSeek={d.seek} /> : null}
         <SongWave
           view={view}
           height={88}
@@ -943,10 +968,12 @@ function MobileTrack(
           onSeek={d.seek}
           onScrub={setScrub}
           marks={d.marks}
-          bars={d.bars}
+          bars={bars}
+          one={one != null && duration ? one / duration : null}
+          onOne={(f) => moveBarOne(f * duration)}
           sections={d.markers}
           markers={d.markerTools}
-          loop={d.loopFrac}
+          loop={one != null ? null : d.loopFrac}
           onLoopChange={d.onLoopChange}
         />
       </View>

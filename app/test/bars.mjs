@@ -145,5 +145,16 @@ is('105.5 stays 211', B.measuredBpm(211), 211);
   is('no width yet', waveSlots(kicks(4), 0).slots.length, 0);
 }
 
+{
+  // Where the sound starts, a thousand measurements a second.
+  const song = (silence, { hiss = 0, rise = 0 } = {}) => Array.from({ length: 3000 }, (_, i) => (i < silence ? hiss : rise && i < silence + rise ? (i - silence + 1) / rise : i % 7 ? 0.6 : 1));
+  is('from the first moment', B.soundStart(song(0), 1000), 0);
+  is('after 124 ms of silence', B.soundStart(song(124), 1000), 0.124);
+  is('hiss before it is not the song', B.soundStart(song(124, { hiss: 0.0015 }), 1000), 0.124);
+  is('something that comes up starts where it comes up', B.soundStart(song(124, { rise: 200 }), 1000), 0.124);
+  is('a quiet song counts by its own loudest moment', B.soundStart(song(80).map((x) => x * 0.02), 1000), 0.08);
+  is('silent all the way', [B.soundStart(Array(50).fill(0), 1000), B.soundStart([], 1000)], [null, null]);
+}
+
 console.log(`${pass} passed${fail ? `, ${fail} failed` : ''}`);
 process.exit(fail ? 1 : 0);

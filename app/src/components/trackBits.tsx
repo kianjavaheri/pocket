@@ -2,7 +2,7 @@
 import { useContext } from 'react';
 import { barAt, barStart, barText, gridOf, loopFrom, MAX_MARKER_NAME, NO_BARS, roundBpm, tempoOf, tidyMarkers } from '@shared/bars';
 import { autoStatus, type BarInfo, parseKey, shortKey, STATUS_COLORS, TRACK_STATUSES, type Track, type TrackStatus, type TrackVersion, versionFile } from '@shared/types';
-import { Info, Plus, RotateCw, Scissors } from 'lucide-react-native';
+import { Info, MoveHorizontal, Plus, RotateCw, Scissors } from 'lucide-react-native';
 import { ActivityIndicator, Platform, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 
@@ -14,6 +14,7 @@ import { trackById, useLibrary } from '@/stores/library';
 import { keepVersion, persistVersionPatch, usePlayer } from '@/stores/player';
 import { type MenuDialog, ui } from '@/stores/ui';
 import { colors, fonts, formatDuration } from '@/theme';
+import { cancelBarOne, openBarOne, useBarOne } from './barOne';
 import { useBarsShown } from './barsShown';
 import { OnColor, SHADE, Text, Touchable, useToolInk } from './primitives';
 import { StatusIcon } from './StatusIcon';
@@ -143,10 +144,12 @@ export function openTempoKeyMenu(trackId: string, v: TrackVersion, onChanged?: (
         },
       },
       {
-        label: grid ? 'Move bar 1' : 'Set where bar 1 starts',
+        label: grid ? 'Change where bar 1 starts' : 'Set where bar 1 starts',
         separatorBefore: true,
         onPress: async () => {
           if (!bpm) return ui.toast('Set the BPM first.');
+          // On the waveform, when that's there.
+          if (useBarOne.getState().shown === v.id) return openBarOne(v);
           const n = await askStart(bars.startMs != null ? bars.startMs / 1000 : 0);
           if (n === null) return;
           void saveBars({ startMs: Math.round(n * 1000) });
@@ -304,6 +307,8 @@ export function BarsButton({ version, size = web ? 16 : 19 }: { version?: TrackV
   const color = on ? colors.on : ink;
   return (
     <Touchable
+      // iPhone: no room for MoveBarsButton there.
+      onLongPress={web ? undefined : () => version && openBarOne(version)}
       onPress={toggle}
       haptics
       accessibilityLabel={on ? 'Hide bar lines' : 'Show bar lines'}
@@ -320,7 +325,20 @@ export function BarsButton({ version, size = web ? 16 : 19 }: { version?: TrackV
   );
 }
 
-/** For a file that doesn't say where its bars are: only that is asked, and then BarsButton takes its place. */
+/** Beside it: puts bar 1 somewhere else. */
+export function MoveBarsButton({ version, size = web ? 16 : 19 }: { version?: TrackVersion | null; size?: number }) {
+  const on = useBarsShown((s) => s.on);
+  const busy = useBarOne((s) => !!s.id && s.id === version?.id);
+  const ink = useToolInk();
+  if (!version || !on || !gridOf(version)) return null;
+  return (
+    <Touchable onPress={() => (busy ? cancelBarOne() : openBarOne(version))} haptics accessibilityLabel="Change where the bars start" accessibilityState={{ selected: busy }} hitSlop={8}>
+      <MoveHorizontal size={size} color={busy ? colors.on : ink} strokeWidth={1.9} />
+    </Touchable>
+  );
+}
+
+/** For a file that doesn't say where its bars are: that's set on the waveform, and then BarsButton takes its place. */
 export function AddBarsButton({ trackId, version, onChanged }: { trackId: string; version?: TrackVersion | null; onChanged?: (v: TrackVersion) => void }) {
   const ink = useToolInk();
   if (!version || gridOf(version)) return null;
@@ -339,8 +357,6 @@ async function addBars(trackId: string, version: TrackVersion, onChanged?: (v: T
     else ui.toast('Could not save.');
     return next;
   };
-  const player = usePlayer.getState();
-  const here = player.queue[player.index]?.version.id === version.id ? player.position : 0;
   let v = version;
   if (!tempoOf(v)) {
     const bpm = await askBpm('');
@@ -348,25 +364,7 @@ async function addBars(trackId: string, version: TrackVersion, onChanged?: (v: T
     if (!next) return;
     v = next;
   }
-  const from = (seconds: number) => {
-    if (!useBarsShown.getState().on) useBarsShown.getState().toggle();
-    void save({ bars: { ...(v.bars ?? NO_BARS), startMs: Math.round(seconds * 1000), manual: true } });
-  };
-  ui.actions({
-    title: 'Where does bar 1 start?',
-    subtitle: `The bars are counted at ${tempoOf(v)} BPM`,
-    actions: [
-      { label: 'At the very beginning', onPress: () => from(0) },
-      ...(here >= 0.05 ? [{ label: `At the playhead (${here.toFixed(2)} s)`, onPress: () => from(here) }] : []),
-      {
-        label: 'At another moment…',
-        onPress: async () => {
-          const at = await askStart(0);
-          if (at !== null) from(at);
-        },
-      },
-    ],
-  });
+  openBarOne(v);
 }
 
 /** Null: nothing (usable) was typed. */

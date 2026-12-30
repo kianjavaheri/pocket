@@ -162,7 +162,8 @@ footer { margin-top: 150px; border-top: 1px solid var(--line); color: var(--dim)
   .card-text { padding-right: 22px; }
   .card-clip { aspect-ratio: 1; }
   .card-clip video { width: 100%; object-fit: cover; object-position: var(--x, 50%) 0; }
-  .split { grid-template-columns: 1fr; justify-items: center; }
+  .split { grid-template-columns: minmax(0, 1fr); justify-items: center; }
+  .split .phone { max-width: 100%; }
   .grid { grid-template-columns: 1fr; }
   .foot { flex-direction: column; gap: 18px; }
 }

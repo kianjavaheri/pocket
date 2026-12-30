@@ -163,6 +163,22 @@ export function tempoOf(v: Timed | null | undefined): number | null {
 	return exact ?? v.bpm;
 }
 
+/**
+ * When the sound starts, in seconds; null: it never does. `loud`: how loud each bit of it is, `perSecond` of them.
+ * Hiss and what an encoder leaves in the silence before it don't count: it has to reach a hundredth of the loudest moment
+ * (-40 dB). From there it goes back to where that sound came up.
+ */
+export function soundStart(loud: ArrayLike<number>, perSecond: number): number | null {
+	let top = 0;
+	for (let i = 0; i < loud.length; i++) if (loud[i]! > top) top = loud[i]!;
+	if (!top) return null;
+	let i = 0;
+	while (loud[i]! < top * 0.01) i++;
+	const back = Math.max(0, i - Math.round(perSecond * 0.02));
+	while (i > back && loud[i - 1]! > top * 0.002) i--;
+	return i / perSecond;
+}
+
 /** This close before a bar line counts as on it. */
 const NEAR = 0.03;
 

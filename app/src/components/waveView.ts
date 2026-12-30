@@ -65,14 +65,14 @@ const outside = (s: Strip, p: Part) => {
 export type WaveView = ReturnType<typeof useWaveView>;
 
 /** Kept while versions of the song are compared. `held`: a finger is on it. */
-export function useWaveView({ position, duration, version, held }: { position: number; duration: number; version?: TrackVersion | null; held: boolean }) {
+export function useWaveView({ position, duration, version, held, pinned }: { position: number; duration: number; version?: TrackVersion | null; held: boolean; /** Not along with the song, for now. */ pinned?: boolean }) {
   const [part, setPart] = useState(WHOLE);
   const [peaks, setPeaks] = useState<{ id: string; peaks: Float32Array } | null>(null);
   // Drawn as a line there's nothing to see closer.
   const can = useSeekStyle((s) => s.style !== 'line') && duration > CLOSEST * 1.5;
   const on = can && part !== WHOLE;
   const wants = useWaveFollow((s) => s.on);
-  const follow = on && wants;
+  const follow = on && wants && !pinned;
   /** An end of the loop is being dragged. */
   const [gripped, grip] = useState(false);
   const still = held || gripped;
@@ -127,6 +127,12 @@ export function useWaveView({ position, duration, version, held }: { position: n
       if (follow) useWaveFollow.getState().set(false);
       setPart((p) => (p === WHOLE ? p : moved(p, by)));
     },
+    /** As close as it goes, to where `f` (0 to 1 of the song) can be seen; where it is, if it's that close already. */
+    closeTo: (f: number) => {
+      const span = Math.min(1, CLOSEST / Math.max(duration, 0.001));
+      if (can) setPart((p) => (p !== WHOLE && f >= p.from && f <= p.to ? p : place(f - span * 0.2, span)));
+    },
+    whole: () => setPart(WHOLE),
     /** In, around where the song is, or all the way out. */
     toggle: () => setPart(on ? WHOLE : place(position / duration - 0.5 / STEP_IN, zoomed(WHOLE, STEP_IN, 0, duration).to)),
   };

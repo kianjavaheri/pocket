@@ -29,6 +29,8 @@ export function SongWave({
   sections,
   loop,
   onLoopChange,
+  one,
+  onOne,
   markers,
   onSeek,
   onScrub,
@@ -47,6 +49,9 @@ export function SongWave({
   loop: { start: number; end: number } | null;
   /** `free`: Alt is held, so it goes anywhere. */
   onLoopChange: (start: number, end: number, final: boolean, free: boolean) => void;
+  /** While bar 1 is being put in its place: where that is, 0 to 1. */
+  one?: number | null;
+  onOne?: (f: number) => void;
   /** What can be done with the sections' names. */
   markers?: MarkerTools;
   onSeek: (f: number) => void;
@@ -159,6 +164,8 @@ export function SongWave({
               grip(!final);
               onLoopChange(out(start), out(end), final, free);
             }}
+            one={one == null ? null : into(one)}
+            onOne={onOne && ((f) => onOne(out(f)))}
             holdGesture={hold}
           />
           </Moving>
