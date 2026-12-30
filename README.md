@@ -72,6 +72,13 @@ While zoomed in, Follow keeps the playhead in view. Loop ends snap to bars when 
 its own). "Show your comments" (off by default) also shows what other listeners wrote and open to-dos. Comments can be answered from both sides
 (`notes.parent_id`, `components/replies.tsx`).
 
+**The share page.** It credits the producers and artist from the song's info; whoever made the link is only named at the top as
+"Shared by", with the day the link was made and how long it still works. It has the app's Bars switch (off: everything in
+minutes), the bar in the time, zoom (button, pinch, Ctrl or ⌘ and scroll; close up it measures the audio itself, for songs
+under 15 minutes) and a volume slider, which iPhones hide because a page can't set the volume there. "Show version number" in
+the share menu (`shares.show_version`) puts "v2" beside the title. Visitors write timestamped comments and general notes
+(`notes.general`, migration 0026); in the app the general ones are under the song's own General notes, whatever version is on.
+
 **Save to a folder.** For a song without a file on this computer, its page has "Save to (folder)" (`saveToFolder.tsx`): the folder chosen with the small
 button beside it, else the first watched one (`targetOf` in `lib/folderSongs.web.ts`). It can be any folder; files outside the watched ones are remembered per song.
 

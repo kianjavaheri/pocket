@@ -140,12 +140,14 @@ function TodoRow({ note, track, from }: { note: Note; track: Track; from?: Track
   const version = older ? from : track.currentVersion;
   const grid = gridOf(version);
   const done = note.doneAt != null;
-  const time = grid
+  const time = note.general
+    ? ''
+    : grid
     ? barText(grid, note.atMs / 1000, note.endMs != null ? note.endMs / 1000 : null)
     : note.endMs != null ? `${formatDuration(note.atMs)}–${formatDuration(note.endMs)}` : formatDuration(note.atMs);
   const extra = [older ? `On ${from ? versionTag(from) : 'an older version'}` : null, note.authorName].filter(Boolean).join(' · ');
   return (
-    <Touchable onPress={() => playAt(track, note, version ?? undefined)} onLongPress={() => openSong(track)} hint="Play from here" style={styles.row}>
+    <Touchable onPress={() => (note.general ? openSong(track) : playAt(track, note, version ?? undefined))} onLongPress={() => openSong(track)} hint={note.general ? 'Open the song' : 'Play from here'} style={styles.row}>
       <Tick done={done} onPress={() => void useTodos.getState().setDone(note, !done)} />
       <View style={{ flex: 1, minWidth: 0 }}>
         <Text style={[styles.body, done && styles.done]}>{note.body}</Text>

@@ -154,6 +154,10 @@ export function parseKey(input: string): string | null {
 const SHARP_OF: Record<string, string> = { Db: "C#", Eb: "D#", Gb: "F#", Ab: "G#", Bb: "A#", "C#": "C#", "D#": "D#", "F#": "F#", "G#": "G#", "A#": "A#" };
 const FLAT_OF: Record<string, string> = { "C#": "Db", "D#": "Eb", "F#": "Gb", "G#": "Ab", "A#": "Bb" };
 
+/** Who it's by, from Song info. Not when that's who produced it: the name is there already. */
+export const artistOf = (t: { artist?: string | null; producer?: string | null }) =>
+	t.artist && t.artist.trim().toLowerCase() !== producersOf(t).join(", ").toLowerCase() ? t.artist : null;
+
 /** "F# minor" → "F#m/Gbm", "Bb major" → "A#/Bb", "A major" → "A" (compact, how producers write it). */
 export function shortKey(key: string | null | undefined): string {
 	if (!key) return "";
@@ -377,6 +381,8 @@ export interface Note {
 	authorName: string | null;
 	/** An answer to this comment. Never to another answer: those are all in one row under it. */
 	parentId?: string | null;
+	/** About the whole song, not a moment in it (`atMs` says nothing then). Only people with a link write these. */
+	general?: boolean;
 	createdAt: number;
 }
 
@@ -392,6 +398,8 @@ export interface Share {
 	allowComments: boolean;
 	/** People with the link see what's written on the song: the owner's notes and each other's comments. */
 	showNotes: boolean;
+	/** The page says which version it plays. */
+	showVersion: boolean;
 	/** An A/B link: the two versions it compares. */
 	ab: [string, string] | null;
 	createdAt: number;
@@ -405,6 +413,7 @@ export interface ShareSettings {
 	allowDownload?: boolean;
 	allowComments?: boolean;
 	showNotes?: boolean;
+	showVersion?: boolean;
 }
 
 /** Audio facts a client measured while decoding. */
@@ -484,7 +493,11 @@ export interface MediaUrl {
 export interface PublicShare {
 	kind: "track" | "pack";
 	title: string;
+	/** Who made the link. That needn't be who made the music: see `producer`. */
 	ownerName: string;
+	createdAt: number;
+	/** Null: it never expires. */
+	expiresAt: number | null;
 	allowComments: boolean;
 	/** What the owner and others wrote is there to read. */
 	showNotes: boolean;
@@ -494,6 +507,11 @@ export interface PublicShare {
 		id: string;
 		versionId: string;
 		title: string;
+		artist: string | null;
+		/** Read `producersOf(t)`. */
+		producer: string | null;
+		/** "v2". Null unless the owner shows it. */
+		version: string | null;
 		/** A/B: what it's called there. "v2", "Drums". */
 		name: string;
 		bpm: number | null;
@@ -514,9 +532,12 @@ export interface PublicShare {
 export interface PublicNote {
 	id: string;
 	parentId: string | null;
+	trackId: string;
 	versionId: string;
 	atMs: number;
 	endMs: number | null;
+	/** About the whole song. */
+	general: boolean;
 	body: string;
 	/** Null: the owner of the song. */
 	author: string | null;

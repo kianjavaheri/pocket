@@ -74,6 +74,23 @@ assert((await pub(link.token, "notes", { mine: [] })).json.filter((x) => x.paren
 await api("DELETE", `/api/notes/${zack}`, undefined, me);
 assert((await seen()) === "I like it,my own", `deleted with its answers: ${await seen()}`);
 
+// --- about the whole song, and what the page says about the link
+const whole = await pub(link.token, "comments", { trackId: song.id, general: true, atMs: 700, name: "Ann", body: "great mood" });
+assert(whole.status === 201, "a general note");
+r = (await pub(link.token, "notes", { mine: [] })).json;
+assert(r.find((x) => x.body === "great mood").general === true && r.find((x) => x.body === "great mood").atMs === 0 && r.find((x) => x.body === "my own").general === false, "it has no moment");
+r = await api("POST", "/api/notes", { trackId: song.id, atMs: 0, body: "cheers", parentId: whole.json.id }, me);
+assert(r.json.general === true, "and neither has the answer");
+assert((await api("GET", "/api/notes/comments", undefined, me)).json.items.find((x) => x.body === "great mood").general === true, "the owner sees which kind it is");
+await api("PATCH", `/api/tracks/${song.id}`, { producer: "Tsubi, Ann" }, me);
+r = (await api("GET", `/api/public/shares/${link.token}`)).json;
+assert(r.tracks[0].producer === "Tsubi, Ann" && r.tracks[0].version === null && r.tracks[0].name === "News" && r.createdAt === link.createdAt && r.expiresAt === null, `who made it, and no version: ${JSON.stringify(r.tracks[0].version)}`);
+const html = () => fetch(`${BASE}/s/${link.token}`).then((x) => x.text());
+assert(/Produced by <b>Tsubi, Ann<\/b>/.test(await html()) && !(await html()).includes('class="ver"'), "the page credits the producers");
+assert(link.showVersion === false && (await api("PATCH", `/api/shares/${link.token}`, { showVersion: true, expiresInMs: 3600_000 }, me)).json.showVersion, "the version can be shown");
+r = (await api("GET", `/api/public/shares/${link.token}`)).json;
+assert(r.tracks[0].version === "v1" && r.expiresAt > Date.now() && (await html()).includes('<span class="ver">v1</span>'), "and then it is");
+
 // --- an A/B link
 const up2 = (await api("POST", "/api/uploads", { filename: "News.wav", sizeBytes: 90, mime: "audio/wav" }, me)).json;
 const part2 = await (await fetch(`${BASE}/api/uploads/${up2.versionId}/parts/1`, { method: "PUT", headers: { authorization: `Bearer ${me}` }, body: new Uint8Array(90).fill(3) })).json();
@@ -90,6 +107,7 @@ const both = (await api("GET", `/api/public/shares/${ab.token}`)).json;
 assert(both.ab && both.tracks.map((t) => t.versionId).join() === pair.join() && both.tracks.map((t) => t.name).join() === "v2,v1", `A and B: ${both.tracks.map((t) => t.name)}`);
 const onB = await pub(ab.token, "comments", { trackId: song.id, versionId: up.versionId, atMs: 100, name: "Ann", body: "B wins" });
 assert((await pub(ab.token, "notes", { mine: [onB.json.id] })).json[0].versionId === up.versionId, "a comment is about the one that was on");
+assert((await pub(ab.token, "notes", { mine: [whole.json.id] })).json.some((x) => x.body === "great mood"), "a general note stays when there's a new version");
 assert((await fetch(`${BASE}/s/${ab.token}`).then((x) => x.text())).includes('aria-label="Which one you hear"'), "the page has the switch");
 await api("DELETE", `/api/shares/${ab.token}`, undefined, me);
 assert((await api("GET", `/api/public/shares/${ab.token}`)).status === 404 && (await api("GET", `/api/public/shares/${link.token}`)).status === 200, "turning one off leaves the other");

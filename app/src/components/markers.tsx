@@ -2,7 +2,7 @@
 // playlist markers are the same thing, and switching versions keeps to them.
 import { barText, type Grid, mapTime, MAX_MARKER_NAME, NO_BARS, tidyMarkers, type Timed } from '@shared/bars';
 import { type SongMarker, type TrackVersion, versionTag } from '@shared/types';
-import { Flag, Pencil, Trash2 } from 'lucide-react-native';
+import { Bookmark, Pencil, Trash2 } from 'lucide-react-native';
 import { useState } from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
 
@@ -50,7 +50,7 @@ export function openMarkerMenu(m: Marked, marker: SongMarker, here: () => number
           if (name && name !== marker.name) void saveMarkers(m, [...rest(), { ...marker, name: name.slice(0, MAX_MARKER_NAME) }]);
         },
       },
-      { label: `Move to the playhead, ${placeOf(m, here())}`, icon: <Flag {...ic} />, onPress: () => moveMarker(m, marker, here()) },
+      { label: `Move to the playhead, ${placeOf(m, here())}`, icon: <Bookmark {...ic} />, onPress: () => moveMarker(m, marker, here()) },
       { label: 'Delete', icon: <Trash2 {...ic} color={colors.danger} />, destructive: true, separatorBefore: true, onPress: () => void saveMarkers(m, rest()) },
     ],
   });
@@ -109,7 +109,7 @@ export function MarkerButton({ onPress, size = web ? 15 : 19 }: { onPress: () =>
   const ink = useToolInk();
   return (
     <Touchable onPress={onPress} haptics accessibilityLabel="Add a marker" hint="Add a marker at the playhead, like Verse 1 or Chorus  M" hitSlop={8}>
-      <Flag size={size} color={ink} strokeWidth={1.9} />
+      <Bookmark size={size} color={ink} strokeWidth={1.9} />
     </Touchable>
   );
 }

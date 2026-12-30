@@ -20,6 +20,7 @@ type ShareRow = {
 	allow_download: number;
 	allow_comments: number;
 	show_notes: number;
+	show_version: number;
 	/** An A/B link: the versions in A and in B. */
 	ab_a: string | null;
 	ab_b: string | null;
@@ -36,6 +37,7 @@ const toShare = (origin: string, s: ShareRow): Share => ({
 	allowDownload: !!s.allow_download,
 	allowComments: s.allow_comments !== 0,
 	showNotes: !!s.show_notes,
+	showVersion: !!s.show_version,
 	ab: s.ab_a && s.ab_b ? [s.ab_a, s.ab_b] : null,
 	createdAt: s.created_at,
 });
@@ -52,6 +54,7 @@ const settings = z.object({
 	allowDownload: z.boolean().optional(),
 	allowComments: z.boolean().optional(),
 	showNotes: z.boolean().optional(),
+	showVersion: z.boolean().optional(),
 });
 
 /** Apply settings to a row (hashing a new password). */
@@ -62,6 +65,7 @@ async function applySettings(row: ShareRow, input: z.infer<typeof settings>): Pr
 	if (input.allowDownload !== undefined) next.allow_download = input.allowDownload ? 1 : 0;
 	if (input.allowComments !== undefined) next.allow_comments = input.allowComments ? 1 : 0;
 	if (input.showNotes !== undefined) next.show_notes = input.showNotes ? 1 : 0;
+	if (input.showVersion !== undefined) next.show_version = input.showVersion ? 1 : 0;
 	return next;
 }
 
@@ -69,9 +73,9 @@ async function applySettings(row: ShareRow, input: z.infer<typeof settings>): Pr
 const saveSettings = (db: D1Database, r: ShareRow) =>
 	db
 		.prepare(
-			"UPDATE shares SET expires_at = ?, password_hash = ?, allow_download = ?, allow_comments = ?, show_notes = ? WHERE user_id = ? AND kind = ? AND target_id = ? AND ab_a IS ? AND ab_b IS ? AND revoked_at IS NULL AND (token = ? OR expires_at IS NULL OR expires_at > ?)",
+			"UPDATE shares SET expires_at = ?, password_hash = ?, allow_download = ?, allow_comments = ?, show_notes = ?, show_version = ? WHERE user_id = ? AND kind = ? AND target_id = ? AND ab_a IS ? AND ab_b IS ? AND revoked_at IS NULL AND (token = ? OR expires_at IS NULL OR expires_at > ?)",
 		)
-		.bind(r.expires_at, r.password_hash, r.allow_download, r.allow_comments, r.show_notes, r.user_id, r.kind, r.target_id, r.ab_a, r.ab_b, r.token, now())
+		.bind(r.expires_at, r.password_hash, r.allow_download, r.allow_comments, r.show_notes, r.show_version, r.user_id, r.kind, r.target_id, r.ab_a, r.ab_b, r.token, now())
 		.run();
 
 const isLive = (s: ShareRow) => !s.revoked_at && (s.expires_at == null || s.expires_at > now());
@@ -124,14 +128,15 @@ shares.post("/", async (c) => {
 		allow_download: 0,
 		allow_comments: 1,
 		show_notes: 0,
+		show_version: 0,
 		ab_a: a,
 		ab_b: b,
 	};
 	const row = await applySettings(base, input);
 	await c.env.DB.prepare(
-		"INSERT INTO shares (token, user_id, kind, target_id, created_at, expires_at, password_hash, allow_download, allow_comments, show_notes, ab_a, ab_b) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		"INSERT INTO shares (token, user_id, kind, target_id, created_at, expires_at, password_hash, allow_download, allow_comments, show_notes, show_version, ab_a, ab_b) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 	)
-		.bind(row.token, row.user_id, row.kind, row.target_id, row.created_at, row.expires_at, row.password_hash, row.allow_download, row.allow_comments, row.show_notes, row.ab_a, row.ab_b)
+		.bind(row.token, row.user_id, row.kind, row.target_id, row.created_at, row.expires_at, row.password_hash, row.allow_download, row.allow_comments, row.show_notes, row.show_version, row.ab_a, row.ab_b)
 		.run();
 	return c.json(toShare(originOf(c.req.raw), row), 201);
 });
@@ -234,6 +239,8 @@ export async function resolveShare(env: Env, origin: string, token: string, key?
 			kind: s.kind,
 			title,
 			ownerName: owner?.display_name ?? "",
+			createdAt: s.created_at,
+			expiresAt: s.expires_at ?? null,
 			allowComments: s.allow_comments !== 0,
 			showNotes: !!s.show_notes,
 			ab: !!s.ab_a,
@@ -244,7 +251,11 @@ export async function resolveShare(env: Env, origin: string, token: string, key?
 						id: t.id,
 						versionId: v.id,
 						title: t.title,
-						name,
+						artist: t.artist,
+						producer: t.producer ?? null,
+						version: s.show_version && !s.ab_a ? versionTag(v) : null,
+						// Which version it is stays between us, unless it's to be shown.
+						name: s.ab_a ? name : t.title,
 						bpm: v.bpm,
 						key: v.key,
 						bars: v.bars ?? null,
@@ -313,8 +324,8 @@ publicShares.post("/:token/notes", async (c) => {
 	const input = await body(c, z.object({ mine: z.array(z.string().max(60)).max(200) }));
 	const s = await openShare(c);
 	const versions = await versionsOf(c.env, s);
-	const { results } = await c.env.DB.prepare("SELECT * FROM notes WHERE user_id = ? AND version_id IN (SELECT value FROM json_each(?)) ORDER BY at_ms, created_at LIMIT 2000")
-		.bind(s.user_id, JSON.stringify(versions.map((v) => v.id)))
+	const { results } = await c.env.DB.prepare("SELECT * FROM notes WHERE user_id = ?1 AND (version_id IN (SELECT value FROM json_each(?2)) OR (general = 1 AND track_id IN (SELECT value FROM json_each(?3)))) ORDER BY at_ms, created_at LIMIT 2000")
+		.bind(s.user_id, JSON.stringify(versions.map((v) => v.id)), JSON.stringify(versions.map((v) => v.track_id)))
 		.all<NoteRow>();
 	const mine = new Set(input.mine);
 	// A to-do that's checked off is no news to anyone.
@@ -326,9 +337,11 @@ publicShares.post("/:token/notes", async (c) => {
 			(n): PublicNote => ({
 				id: n.id,
 				parentId: n.parent_id ?? null,
+				trackId: n.track_id,
 				versionId: n.version_id!,
 				atMs: n.at_ms,
 				endMs: n.end_ms ?? null,
+				general: !!n.general,
 				body: n.body,
 				author: n.author_name ?? null,
 				createdAt: n.created_at,
@@ -345,7 +358,9 @@ publicShares.post("/:token/comments", async (c) => {
 			trackId: z.string(),
 			/** Which of the two, on an A/B link. */
 			versionId: z.string().optional(),
-			atMs: z.number().int().min(0),
+			atMs: z.number().int().min(0).default(0),
+			/** About the whole song. */
+			general: z.boolean().optional(),
 			endMs: z.number().int().min(0).nullable().optional(),
 			name: z.string().trim().min(1).max(60),
 			body: z.string().trim().min(1).max(1000),
@@ -360,7 +375,7 @@ publicShares.post("/:token/comments", async (c) => {
 	if (!on) fail(404, "not_found", "Track not found.");
 	const parent = input.parentId ? await threadOf(c.env.DB, s.user_id, input.parentId) : null;
 	// Without the owner's notes on show, only what a listener wrote can be answered.
-	const visible = parent && versions.some((v) => v.id === parent.version_id) && (s.show_notes || parent.author_name);
+	const visible = parent && versions.some((v) => v.id === parent.version_id || (parent.general && v.track_id === parent.track_id)) && (s.show_notes || parent.author_name);
 	if (input.parentId && !visible) fail(404, "not_found", "That comment was deleted.");
 	// Keep a public form from flooding someone's notes.
 	const recent = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM notes WHERE share_token = ? AND created_at > ?")
@@ -368,11 +383,15 @@ publicShares.post("/:token/comments", async (c) => {
 		.first<{ n: number }>();
 	if ((recent?.n ?? 0) >= 60) fail(429, "slow_down", "Too many comments. Try again later.");
 	const id = newId();
-	const at = parent ?? { track_id: on.track_id, version_id: on.id, at_ms: input.atMs, end_ms: input.endMs != null && input.endMs > input.atMs ? input.endMs : null };
+	const at =
+		parent ??
+		(input.general
+			? { track_id: on.track_id, version_id: on.id, at_ms: 0, end_ms: null, general: 1 }
+			: { track_id: on.track_id, version_id: on.id, at_ms: input.atMs, end_ms: input.endMs != null && input.endMs > input.atMs ? input.endMs : null, general: 0 });
 	await c.env.DB.prepare(
-		"INSERT INTO notes (id, track_id, version_id, user_id, kind, at_ms, end_ms, body, author_name, share_token, parent_id, created_at) VALUES (?, ?, ?, ?, 'comment', ?, ?, ?, ?, ?, ?, ?)",
+		"INSERT INTO notes (id, track_id, version_id, user_id, kind, at_ms, end_ms, body, author_name, share_token, parent_id, general, created_at) VALUES (?, ?, ?, ?, 'comment', ?, ?, ?, ?, ?, ?, ?, ?)",
 	)
-		.bind(id, at.track_id, at.version_id, s.user_id, at.at_ms, at.end_ms, input.body, input.name, s.token, parent?.id ?? null, now())
+		.bind(id, at.track_id, at.version_id, s.user_id, at.at_ms, at.end_ms, input.body, input.name, s.token, parent?.id ?? null, at.general ?? 0, now())
 		.run();
 	const hub = hubFor(c.executionCtx, s.user_id);
 	c.executionCtx.waitUntil(hub.notify("", "notes").then(() => hub.comment({ id, trackId: at.track_id, title: on.title, name: input.name, text: input.body.slice(0, 300) })));

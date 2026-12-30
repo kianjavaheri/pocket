@@ -29,6 +29,20 @@
 		},
 	};
 
+	// ------------------------------------------------------------ the link: since when, and how long still
+
+	const sent = () => {
+		const day = new Date(D.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+		const left = D.expiresAt == null ? null : D.expiresAt - Date.now();
+		const some = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
+		const min = Math.ceil(left / 60000);
+		const until = left <= 0 ? "The link has expired" : `Expires in ${min < 60 ? `${min} min` : min < 48 * 60 ? some(Math.round(min / 60), "hour") : some(Math.round(min / 1440), "day")}`;
+		$("sent").textContent = ` on ${day}${left == null ? "" : ` · ${until}`}`;
+		$("sent").title = D.expiresAt == null ? "" : new Date(D.expiresAt).toLocaleString();
+	};
+	sent();
+	setInterval(sent, 30000);
+
 	// ------------------------------------------------------------ playing
 
 	let cur = 0;
@@ -72,15 +86,23 @@
 			if (t != null) seek(t);
 			if (playing || t == null) play();
 			document.querySelectorAll(".row").forEach((r, j) => r.classList.toggle("on", j === i));
-			$("ti").textContent = T[i].title;
+			title();
 			$("art").replaceWith(Object.assign(document.querySelectorAll(".row .art")[i].cloneNode(true), { id: "art" }));
 			tint();
 		}
 		const dl = $("dl");
 		if (dl) dl.href = T[i].downloadUrl;
-		ruler();
-		show();
+		look(D.ab ? from : 0, D.ab ? span : 1);
+		if (overall && about == null) overall.text.placeholder = hint();
 	}
+	const title = () => {
+		if (!D.pack) return;
+		const t = T[cur];
+		$("ti").replaceChildren(t.title);
+		if (t.version) $("ti").append(make("span", "ver", t.version));
+		if (t.by) $("ti").append(make("small", "", t.by));
+	};
+	title();
 	for (const a of players) {
 		a.onplay = a.onpause = () => {
 			const quiet = on().paused;
@@ -101,7 +123,8 @@
 	document.querySelectorAll(".row").forEach((r, i) => (r.onclick = () => (i === cur ? toggle() : hear(i))));
 	document.querySelectorAll(".ab button").forEach((b, i) => (b.onclick = () => hear(i)));
 	addEventListener("keydown", (e) => {
-		if (e.metaKey || e.ctrlKey || e.altKey || e.target.closest?.("input")) return;
+		const field = e.target.closest?.("input");
+		if (e.metaKey || e.ctrlKey || e.altKey || (field && (field.type !== "range" || e.code !== "Space"))) return;
 		if (e.code === "Space") toggle();
 		else if (e.key === "ArrowLeft") seek(on().currentTime - 5);
 		else if (e.key === "ArrowRight") seek(on().currentTime + 5);
@@ -109,6 +132,38 @@
 		else return;
 		e.preventDefault();
 	});
+
+	// An iPhone doesn't let a page change the volume: its own buttons do that.
+	const test = new Audio();
+	test.volume = 0.5;
+	const canVolume = test.volume === 0.5;
+	let vol = Math.min(1, Math.max(0, Number(store.get("pocket.volume") ?? 1) || 0)) || 1;
+	let muted = false;
+	/** Matching turns one of an A/B link's two down. */
+	const quieter = [1, 1];
+	const level = $("level");
+	const loudness = () => {
+		const v = muted ? 0 : vol;
+		players.forEach((a, i) => (a.volume = v * quieter[i]));
+		level.value = v;
+		level.style.setProperty("--at", `${v * 100}%`);
+		$("mute").innerHTML = !v ? D.icons.mute : v < 0.5 ? D.icons.soft : D.icons.loud;
+		$("mute").setAttribute("aria-label", v ? "Mute" : "Unmute");
+		$("mute").title = v ? "Mute" : "Unmute";
+	};
+	level.oninput = () => {
+		// All the way down is quiet, and the speaker brings back what it was.
+		muted = !Number(level.value);
+		if (!muted) vol = Number(level.value);
+		store.set("pocket.volume", vol);
+		loudness();
+	};
+	$("mute").onclick = () => {
+		muted = !muted;
+		loudness();
+	};
+	$("vol").hidden = !canVolume;
+	loudness();
 
 	// Matching the volume is only ever done when it's asked for, and says what it did.
 	const match = $("match");
@@ -119,24 +174,109 @@
 		let matched = false;
 		match.onclick = () => {
 			matched = !matched;
-			players[loud].volume = matched ? 10 ** (-off / 20) : 1;
+			quieter[loud] = matched ? 10 ** (-off / 20) : 1;
+			loudness();
 			match.setAttribute("aria-pressed", String(matched));
 			match.textContent = !matched ? "Match volume" : off < 0.1 ? "Volume matched: they’re equally loud" : `Volume matched · ${"AB"[loud]} −${off.toFixed(1)} dB`;
 		};
-		// An iPhone doesn't let a page change the volume.
-		const test = new Audio();
-		test.volume = 0.5;
-		match.hidden = test.volume !== 0.5;
+		match.hidden = !canVolume;
 	}
 
 	// ------------------------------------------------------------ the waveform
 
 	const wf = $("wf");
+	const map = $("map");
 	let drag = null;
 	let hover = null;
 	let notes = [];
+
+	/** Bar lines and numbers, as in the app: without them everything is in minutes. */
+	let barsOn = store.get("pocket.bars") !== "0";
+	const grid = (t = T[cur]) => (barsOn ? t.grid : null);
+	/** (As in shared/bars.ts: this close before a line counts as on it.) */
+	const NEAR = 0.03;
+	const barAt = (g, s) => Math.floor((s - g.start + NEAR) / g.bar) + 1;
+	/** "bar 22" or "0:39", or from one to another. */
+	const place = (t, from, to) => {
+		const g = grid(t);
+		if (!g) return fmt(from) + (to == null ? "" : `–${fmt(to)}`);
+		const a = barAt(g, from);
+		const b = to == null ? a : Math.max(a, Math.ceil((to - g.start - NEAR) / g.bar));
+		return b > a ? `bars ${a}–${b}` : `bar ${a}`;
+	};
+	$("bars").onclick = () => {
+		barsOn = !barsOn;
+		store.set("pocket.bars", barsOn ? "1" : "0");
+		ruler();
+		paint();
+		show();
+	};
+
+	/** The part of the song that's shown, 0 to 1. */
+	let from = 0;
+	let span = 1;
+	const CLOSEST = 3; // seconds
+	const out = (f) => from + f * span;
+	const look = (f, s) => {
+		span = s > 0.995 ? 1 : s;
+		from = Math.min(1 - span, Math.max(0, f));
+		const on = span < 1;
+		$("zoom").setAttribute("aria-pressed", String(on));
+		$("zoom").innerHTML = `${on ? D.icons.zoomOut : D.icons.zoomIn}<span>${on ? `${(1 / span).toFixed(1).replace(/\.0$/, "")}×` : "Zoom"}</span>`;
+		$("zoom").title = on ? "Show the whole song" : "Zoom in. Or pinch, or hold Ctrl or ⌘ and scroll";
+		map.hidden = !on;
+		if (on) closer(T[cur]);
+		ruler();
+		show();
+	};
+	/** `by` times closer, with what's at `f` (0 to 1 across what's shown) staying where it is. */
+	const zoom = (by, f) => {
+		if (dur() < CLOSEST * 1.5) return;
+		const s = Math.min(1, Math.max(CLOSEST / dur(), span / by));
+		look(from + (span - s) * f, s);
+	};
+	const slide = (by) => span < 1 && look(from + by * span, span);
+	$("zoom").onclick = () => (span < 1 ? look(0, 1) : look((on().currentTime || 0) / (dur() || 1) - 0.125, Math.min(1, Math.max(0.25, CLOSEST / (dur() || 1)))));
+
+	/**
+	 * Close up, the 200 points that come with a song are too few: then the sound itself is measured, once, a hundred times a
+	 * second. Not for very long ones, which wouldn't fit in a phone's memory.
+	 */
+	async function closer(t) {
+		if (t.fine !== undefined || dur() > 900) return;
+		t.fine = null;
+		try {
+			const file = await (await fetch(t.streamUrl)).arrayBuffer();
+			const audio = await new OfflineAudioContext(1, 1, 22050).decodeAudioData(file);
+			const step = audio.sampleRate / 100;
+			const fine = new Float32Array(Math.ceil(audio.length / step));
+			let top = 1e-6;
+			for (let c = 0; c < Math.min(2, audio.numberOfChannels); c++) {
+				const x = audio.getChannelData(c);
+				for (let b = 0; b < fine.length; b++) {
+					for (let i = Math.floor(b * step), end = Math.min(x.length, Math.floor((b + 1) * step)); i < end; i++) fine[b] = Math.max(fine[b], Math.abs(x[i]));
+					top = Math.max(top, fine[b]);
+				}
+			}
+			t.fine = fine.map((v) => v / top);
+			draw();
+		} catch {
+			// The summary will do.
+		}
+	}
+
+	let before = 0;
 	function show() {
-		$("tm").textContent = `${fmt(drag != null ? drag * dur() : on().currentTime)} / ${fmt(dur())}`;
+		const at = drag != null ? drag * dur() : on().currentTime;
+		// Zoomed in it goes along with the song, a page at a time; not after someone who's looking somewhere else.
+		if (span < 1 && drag == null && dur()) {
+			const [now, was] = [at / dur(), before / dur()];
+			const seen = (f) => f >= from - 1e-4 && f <= from + span;
+			const jumped = Math.abs(at - before) > 1.2;
+			before = at;
+			if (!seen(now) && (jumped || seen(was))) return look(now - span * (jumped ? 0.3 : 0.06), span);
+		} else before = at;
+		$("tm").textContent = `${grid() ? `Bar ${barAt(grid(), at)}  ·  ` : ""}${fmt(at)} / ${fmt(dur())}`;
 		draw();
 		spot();
 	}
@@ -150,44 +290,57 @@
 		const t = T[cur];
 		const long = dur();
 		const mid = (h - 10) / 2;
-		if (t.grid && long) {
+		const x = (f) => ((f - from) / span) * w;
+		if (grid() && long) {
 			c.fillStyle = "rgba(255,255,255,.09)";
-			for (const n of bars(t, long, w, 16)) c.fillRect(Math.round(((t.grid.start + (n - 1) * t.grid.bar) / long) * w), 0, 1, h - 10);
+			for (const n of bars(t, long, w, 16)) c.fillRect(Math.round(x((t.grid.start + (n - 1) * t.grid.bar) / long)), 0, 1, h - 10);
 		}
-		const p = t.peaks?.length ? t.peaks : Array.from({ length: 120 }, () => 0.12);
-		const n = Math.max(1, Math.floor(w / 4.5));
+		const p = span < 1 && t.fine ? t.fine : t.peaks?.length ? t.peaks : Array.from({ length: 120 }, () => 0.12);
 		const at = drag ?? (long ? on().currentTime / long : 0);
-		for (let i = 0; i < n; i++) {
+		// Every line stands for a fixed bit of the song, so they stay the same while it moves along.
+		const all = Math.max(1, Math.floor(w / 4.5 / span));
+		for (let i = Math.max(0, Math.floor(from * all) - 1); i < all; i++) {
+			const left = x(i / all);
+			if (left > w) break;
 			// The loudest of what this line stands for.
 			let v = 0;
-			for (let k = Math.floor((i / n) * p.length); k < Math.max(Math.floor((i / n) * p.length) + 1, Math.floor(((i + 1) / n) * p.length)); k++) v = Math.max(v, p[k] || 0);
+			for (let k = Math.floor((i / all) * p.length); k < Math.max(Math.floor((i / all) * p.length) + 1, Math.floor(((i + 1) / all) * p.length)); k++) v = Math.max(v, p[k] || 0);
 			const tall = Math.max(3, v * (h - 12));
-			c.fillStyle = i / n < at ? "#F2EFE6" : hover != null && i / n < hover ? "rgba(255,255,255,.42)" : "rgba(255,255,255,.26)";
+			c.fillStyle = i / all < at ? "#F2EFE6" : hover != null && i / all < out(hover) ? "rgba(255,255,255,.42)" : "rgba(255,255,255,.26)";
 			c.beginPath();
-			c.roundRect(i * 4.5, mid - tall / 2, 2.6, tall, 1.3);
+			c.roundRect(left, mid - tall / 2, 2.6, tall, 1.3);
 			c.fill();
 		}
 		if (!long) return;
+		if (span < 1) {
+			const [part, head] = map.children;
+			part.style.left = `${from * 100}%`;
+			part.style.width = `max(14px, ${span * 100}%)`;
+			head.style.left = `${at * 100}%`;
+		}
 		c.fillStyle = "#F5B946";
 		for (const m of notes) {
-			if (m.parentId || m.versionId !== t.versionId) continue;
-			const x = Math.min(w - 3, Math.max(3, (m.atMs / 1000 / long) * w));
-			if (m.endMs) {
+			if (m.parentId || m.general || m.versionId !== t.versionId) continue;
+			const [a, b] = [x(m.atMs / 1000 / long), m.endMs ? x(m.endMs / 1000 / long) : null];
+			if ((b ?? a) < -3 || a > w + 3) continue;
+			const dot = span < 1 ? a : Math.min(w - 3, Math.max(3, a));
+			if (b != null) {
 				c.globalAlpha = 0.45;
-				c.fillRect(x, h - 4.25, Math.max(0, (m.endMs / 1000 / long) * w - x), 2.5);
+				c.fillRect(dot, h - 4.25, Math.max(0, b - dot), 2.5);
 				c.globalAlpha = 1;
 			}
 			c.beginPath();
-			c.arc(x, h - 3, 3, 0, 7);
+			c.arc(dot, h - 3, 3, 0, 7);
 			c.fill();
 		}
 	}
-	/** The bars to draw, thinned out so they're `gap` apart: 1, 5, 9… */
+	/** The bars to draw, thinned out so they're `gap` apart: 1, 5, 9… Only those that are shown. */
 	function bars({ grid }, long, w, gap) {
-		const step = [1, 2, 4, 8, 16, 32, 64, 128].find((s) => (s * grid.bar * w) / long >= gap);
-		const out = [];
-		if (step) for (let n = Math.ceil((-grid.start - 0.001) / grid.bar / step) * step + 1; grid.start + (n - 1) * grid.bar <= long; n += step) out.push(n);
-		return out;
+		const step = [1, 2, 4, 8, 16, 32, 64, 128].find((s) => (s * grid.bar * w) / (long * span) >= gap);
+		const [a, b] = [Math.max(0, from * long), Math.min(long, (from + span) * long)];
+		const list = [];
+		if (step) for (let n = Math.ceil((a - grid.start - 0.001) / grid.bar / step) * step + 1; grid.start + (n - 1) * grid.bar <= b; n += step) list.push(n);
+		return list;
 	}
 	function ruler() {
 		const t = T[cur];
@@ -195,56 +348,122 @@
 		const w = wf.clientWidth;
 		const parts = $("parts");
 		const nums = $("nums");
+		$("bars").hidden = !t.grid;
+		$("bars").setAttribute("aria-pressed", String(barsOn));
 		parts.replaceChildren();
 		nums.replaceChildren();
 		if (!long) return;
+		const x = (s) => ((s / long - from) / span) * w;
 		const named = (t.markers ?? []).filter((m) => m.name && m.atMs / 1000 < long);
 		named.forEach((m, i) => {
-			const left = (m.atMs / 1000 / long) * w;
-			const room = (i + 1 < named.length ? (named[i + 1].atMs / 1000 / long) * w : w) - left - 6;
+			// The one that's playing at the left edge keeps its name there.
+			const left = Math.max(0, x(m.atMs / 1000));
+			const room = Math.min(w, i + 1 < named.length ? x(named[i + 1].atMs / 1000) : w) - left - 6;
 			if (room < 18) return;
 			const b = make("button", "", m.name);
 			b.style.cssText = `left:${left}px;max-width:${room}px`;
 			b.onclick = () => seek(m.atMs / 1000);
 			parts.append(b);
 		});
-		if (!t.grid) return;
+		if (!grid()) return;
 		for (const n of bars(t, long, w, 44)) {
-			const left = ((t.grid.start + (n - 1) * t.grid.bar) / long) * w;
+			const left = x(t.grid.start + (n - 1) * t.grid.bar);
 			if (left > w - 14) continue;
-			const s = make("span", "", n);
-			s.style.left = `${left}px`;
-			nums.append(s);
+			const e = make("span", "", n);
+			e.style.left = `${left}px`;
+			nums.append(e);
 		}
 	}
-	const frac = (e) => {
-		const r = wf.getBoundingClientRect();
+	const fracOf = (e, box = wf) => {
+		const r = box.getBoundingClientRect();
 		return Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+	};
+	// One finger (or the mouse) goes somewhere in the song, two zoom.
+	const down = new Map();
+	let two = null;
+	const pair = () => {
+		const [a, b] = [...down.values()];
+		return { apart: Math.max(12, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)), clientX: (a.clientX + b.clientX) / 2 };
 	};
 	wf.onpointerdown = (e) => {
 		if (e.button) return;
 		wf.setPointerCapture(e.pointerId);
-		drag = frac(e);
+		down.set(e.pointerId, e);
+		if (down.size === 2) {
+			drag = null;
+			two = pair();
+		} else if (down.size === 1) drag = out(fracOf(e));
 		show();
 	};
 	wf.onpointermove = (e) => {
-		hover = e.pointerType === "mouse" ? frac(e) : null;
-		if (drag != null) drag = frac(e);
+		hover = e.pointerType === "mouse" ? fracOf(e) : null;
+		if (down.has(e.pointerId)) down.set(e.pointerId, e);
+		if (two && down.size === 2) {
+			const now = pair();
+			zoom(now.apart / two.apart, fracOf(now));
+			slide((two.clientX - now.clientX) / wf.clientWidth);
+			two = now;
+			return;
+		}
+		if (drag != null) drag = out(fracOf(e));
 		show();
 	};
 	wf.onpointerleave = () => {
 		hover = null;
 		draw();
 	};
-	wf.onpointercancel = () => {
-		drag = null;
-		show();
-	};
-	wf.onpointerup = (e) => {
+	wf.onpointercancel = wf.onpointerup = (e) => {
+		down.delete(e.pointerId);
+		if (!down.size) two = null;
 		if (drag == null) return;
 		drag = null;
-		seek(frac(e) * dur());
+		if (e.type === "pointerup") seek(out(fracOf(e)) * dur());
+		else show();
 	};
+	const box = wf.parentElement;
+	box.addEventListener(
+		"wheel",
+		(e) => {
+			const px = e.deltaMode === 1 ? 16 : 1;
+			if (e.ctrlKey || e.metaKey) {
+				e.preventDefault();
+				// A trackpad sends many small steps, a wheel a few big ones.
+				const by = Math.max(-60, Math.min(60, e.deltaY * px));
+				zoom(Math.exp(-by * (Math.abs(by) < 20 ? 0.012 : 0.006)), fracOf(e));
+			} else if (span < 1 && (Math.abs(e.deltaX) > Math.abs(e.deltaY) || e.shiftKey)) {
+				e.preventDefault();
+				slide(((e.deltaX || e.deltaY) * px) / wf.clientWidth);
+			}
+		},
+		{ passive: false },
+	);
+	// Safari has events of its own for two fingers on a trackpad. (On a screen the ones above do it.)
+	let scale = 1;
+	box.addEventListener("gesturestart", (e) => {
+		e.preventDefault();
+		scale = 1;
+	});
+	box.addEventListener("gesturechange", (e) => {
+		e.preventDefault();
+		if (down.size) return;
+		zoom(e.scale / scale, fracOf(e));
+		scale = e.scale;
+	});
+	let grabbed = null;
+	map.onpointerdown = (e) => {
+		if (e.button) return;
+		map.setPointerCapture(e.pointerId);
+		grabbed = fracOf(e, map);
+		// Beside it: it comes to the finger first.
+		if (grabbed < from || grabbed > from + span) look(grabbed - span / 2, span);
+	};
+	map.onpointermove = (e) => {
+		if (grabbed == null) return;
+		const f = fracOf(e, map);
+		look(from + f - grabbed, span);
+		grabbed = f;
+	};
+	map.onpointerup = map.onpointercancel = () => (grabbed = null);
 	new ResizeObserver(() => {
 		ruler();
 		draw();
@@ -377,7 +596,7 @@
 	/** The moment it's about: when you started writing. */
 	let held = null;
 	const spot = () => {
-		at.textContent = fmt(held ? held.t : on().currentTime);
+		at.textContent = held ? place(T[held.i], held.t) : place(T[cur], on().currentTime);
 	};
 	const signed = () => {
 		const as = $("as");
@@ -395,6 +614,28 @@
 		};
 		as.append(b);
 	};
+	/** General notes: about the song that was on when you started writing. */
+	let about = null;
+	const hint = () => (D.pack ? `Anything about “${T[about ?? cur].title}”` : "Anything about the whole song");
+	const overall = $("gwrite")
+		? writer({
+				hint: hint(),
+				button: "Send",
+				send: async (body, name) => {
+					const t = T[about ?? cur];
+					const r = await post("comments", { trackId: t.id, versionId: t.versionId, general: true, name, body });
+					about = null;
+					return r;
+				},
+			})
+		: null;
+	if (overall) {
+		overall.text.addEventListener("input", () => {
+			about = overall.text.value ? (about ?? cur) : null;
+			overall.text.placeholder = hint();
+		});
+		$("gwrite").append(overall.box);
+	}
 	if ($("write")) {
 		const w = writer({
 			hint: "Comment on this moment",
@@ -425,13 +666,15 @@
 		if (n.author == null) head.append(make("small", "", "Owner"));
 		if (!root) {
 			const i = T.findIndex((t) => t.versionId === n.versionId);
-			const b = make("button", "spot", (D.ab ? `${"AB"[i]} · ` : T.length > 1 ? `${T[i].title} · ` : "") + fmt(n.atMs / 1000) + (n.endMs ? `–${fmt(n.endMs / 1000)}` : ""));
-			b.title = "Play from here";
-			b.onclick = () => {
-				hear(i, n.atMs / 1000);
-				play();
-			};
-			head.append(b);
+			if (!n.general) {
+				const b = make("button", "spot", (D.ab ? `${"AB"[i]} · ` : D.pack ? `${T[i].title} · ` : "") + place(T[i], n.atMs / 1000, n.endMs ? n.endMs / 1000 : null));
+				b.title = "Play from here";
+				b.onclick = () => {
+					hear(i, n.atMs / 1000);
+					play();
+				};
+				head.append(b);
+			} else if (D.pack) head.append(make("span", "on", T.find((t) => t.id === n.trackId)?.title ?? ""));
 		}
 		head.append(make("time", "", ago(n.createdAt)));
 		right.append(head, make("div", "said", n.body));
@@ -440,20 +683,31 @@
 			b.onclick = () => {
 				answering = answering === n.id ? null : n.id;
 				paint();
-				list.querySelector(".answers .write input")?.focus();
+				replyBox()?.focus();
 			};
 			right.append(b);
 		}
 		e.append(face(name), right);
 		return e;
 	}
+	const whole = $("gnotes");
+	const replyBox = () => document.querySelector(".answers .write input");
 	function paint() {
-		const typed = list.querySelector(".answers .write input")?.value;
-		const roots = notes.filter((n) => !n.parentId);
-		$("count").textContent = notes.length || "";
-		$("none").hidden = !!notes.length;
-		list.replaceChildren(
-			...roots.map((n) => {
+		if (!list) return;
+		const typed = replyBox()?.value;
+		const [here, general] = [notes.filter((n) => !n.general), notes.filter((n) => n.general)];
+		$("count").textContent = here.length || "";
+		$("gcount").textContent = general.length || "";
+		$("none").hidden = !!here.length;
+		$("general").hidden = !D.comments && !general.length;
+		list.replaceChildren(...threads(here, typed));
+		whole.replaceChildren(...threads(general, typed));
+		draw();
+	}
+	const threads = (some, typed) =>
+		some
+			.filter((n) => !n.parentId)
+			.map((n) => {
 				const th = make("div", "thread");
 				th.append(one(n, null));
 				const under = make("div", "answers");
@@ -463,7 +717,7 @@
 						hint: `Reply to ${n.author ?? D.owner}`,
 						button: "Reply",
 						send: async (body, name) => {
-							const r = await post("comments", { trackId: T[cur].id, atMs: n.atMs, name, body, parentId: n.id });
+							const r = await post("comments", { trackId: n.trackId, atMs: n.atMs, name, body, parentId: n.id });
 							answering = null;
 							return r;
 						},
@@ -476,10 +730,7 @@
 				}
 				if (under.childElementCount) th.append(under);
 				return th;
-			}),
-		);
-		draw();
-	}
+			});
 	let shown = "";
 	async function load() {
 		if (!list) return;
@@ -492,15 +743,16 @@
 		shown = now;
 		// Songs one after the other, in the order they're in.
 		const order = new Map(T.map((t, i) => [t.versionId, D.ab ? 0 : i]));
-		notes.sort((a, b) => order.get(a.versionId) - order.get(b.versionId) || a.atMs - b.atMs);
-		const busy = list.contains(document.activeElement);
+		const nth = (n) => order.get(n.versionId) ?? 0;
+		notes.sort((a, b) => nth(a) - nth(b) || a.atMs - b.atMs || a.createdAt - b.createdAt);
+		const busy = !!replyBox() && document.activeElement === replyBox();
 		paint();
-		if (busy) list.querySelector(".answers .write input")?.focus();
+		if (busy) replyBox()?.focus();
 	}
 	if (list) {
 		load();
 		addEventListener("focus", load);
 		setInterval(() => document.visibilityState === "visible" && load(), 30000);
 	}
-	show();
+	look(0, 1);
 })();

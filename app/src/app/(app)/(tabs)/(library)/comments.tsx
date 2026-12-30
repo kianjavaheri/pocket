@@ -7,7 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useBottomChrome } from '@/components/bottomChrome';
 import { Cover } from '@/components/Cover';
-import { playAt } from '@/components/noteJump';
+import { openSong, playAt } from '@/components/noteJump';
 import { PageTitle } from '@/components/PageTitle';
 import { Text, Touchable } from '@/components/primitives';
 import { reply, ReplyButton } from '@/components/replies';
@@ -69,15 +69,16 @@ export default function CommentsScreen() {
 function Row({ note, track, fresh }: { note: Note; track: Track; fresh: boolean }) {
   const old = !!note.versionId && note.versionId !== track.currentVersion?.id;
   const grid = old ? null : gridOf(track.currentVersion);
-  const at = grid ? barText(grid, note.atMs / 1000, note.endMs != null ? note.endMs / 1000 : null) : formatDuration(note.atMs);
+  const at = note.general ? 'About the whole song' : grid ? barText(grid, note.atMs / 1000, note.endMs != null ? note.endMs / 1000 : null) : formatDuration(note.atMs);
   const open = async () => {
+    if (note.general) return openSong(track);
     // On the version they heard.
     const version = old ? (await api.versions(track.id).catch(() => [])).find((v) => v.id === note.versionId) : undefined;
     if (!track.currentVersion) return ui.toast('This song has no file.');
     playAt(track, note, version ?? track.currentVersion);
   };
   return (
-    <Touchable onPress={() => void open()} hint="Play from here" style={styles.row}>
+    <Touchable onPress={() => void open()} hint={note.general ? 'Open the song' : 'Play from here'} style={styles.row}>
       <Cover title={track.title} url={track.coverUrl} size={web ? 34 : 42} radius={6} />
       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
         <Text numberOfLines={1} style={styles.head}>

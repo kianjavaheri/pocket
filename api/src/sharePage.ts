@@ -1,6 +1,6 @@
 import { gridOf, mapTime, stretch } from "../../shared/bars.ts";
 import { colors, coverBg, formatDuration, monogram, tints } from "../../shared/design.ts";
-import { type PublicShare, shortKey } from "../../shared/types.ts";
+import { artistOf, producersOf, type PublicShare, shortKey } from "../../shared/types.ts";
 import css from "./share/page.css?raw";
 import script from "./share/page.js?raw";
 
@@ -40,6 +40,16 @@ const PLAY = icon("M7 4.5v15l13-7.5z");
 const PAUSE = icon("M6 4h4.5v16H6zM13.5 4H18v16h-4.5z");
 const DOWN = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/></svg>`;
 
+const line = (d: string) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
+/** The ones in the app: its ruler, and lucide's zoom and volume. */
+const BARS = line("M2.5 6h19M4 6v13M12 6v13M20 6v13M8 6v6M16 6v6");
+const ZOOM_IN = line("M19 11a8 8 0 1 1-16 0a8 8 0 0 1 16 0M21 21l-4.35-4.35M11 8v6M8 11h6");
+const ZOOM_OUT = line("M19 11a8 8 0 1 1-16 0a8 8 0 0 1 16 0M21 21l-4.35-4.35M8 11h6");
+const SPEAKER = "M11 5 6 9H2v6h4l5 4z";
+const LOUD = line(`${SPEAKER}M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14`);
+const SOFT = line(`${SPEAKER}M15.5 8.5a5 5 0 0 1 0 7`);
+const MUTE = line(`${SPEAKER}M22 9l-6 6M16 9l6 6`);
+
 type Song = PublicShare["tracks"][number];
 const MAP_STEP = 0.25;
 /** Where every moment of one song is in the other one. The page gets it as a list, so there's one place that knows how. */
@@ -68,14 +78,21 @@ ${p.wrong ? `<div class="err" role="alert">That password isn’t right.</div>` :
 		const m = monogram(t.title);
 		return `<div class="art mono"${id} style="color:${m.tint};background:${coverBg(m.tint)}">${esc(m.letter)}</div>`;
 	};
+	/** Who made it. Whoever sent the link is only named as that. */
+	const madeBy = (t: Song) => {
+		const producers = producersOf(t).join(", ");
+		return [artistOf(t), producers ? `Produced by ${producers}` : ""].filter(Boolean).join(" · ");
+	};
+	const named = (label: string, name: string) => `${label} <b>${esc(name)}</b>`;
 	const facts = [
-		`by <b>${esc(share.ownerName)}</b>`,
+		...(list ? [] : [artistOf(first) ? named("By", artistOf(first)!) : "", producersOf(first).length ? named("Produced by", producersOf(first).join(", ")) : ""]),
 		...(list
 			? [`${share.tracks.length} songs`]
 			: share.ab
 				? ["Two versions to compare"]
 				: [first.bpm ? `${Math.round(first.bpm * 10) / 10} BPM` : "", esc(shortKey(first.key) ?? ""), formatDuration(first.durationMs)]),
 	].filter(Boolean);
+	const tag = (t: Song) => (t.version ? `<span class="ver">${esc(t.version)}</span>` : "");
 	const lufs = share.tracks.map((t) => t.lufs);
 
 	const tools = [
@@ -84,12 +101,14 @@ ${p.wrong ? `<div class="err" role="alert">That password isn’t right.</div>` :
 			: "",
 		share.ab && lufs.every((x) => x != null) ? `<button class="match" id="match" type="button" aria-pressed="false" title="Turns the louder one down, so you compare the mix and not the volume">Match volume</button>` : "",
 	].join("");
-	const comments = `<section><h2>Comments<span id="count"></span></h2>
+	const comments = `<section class="moments"><h2>Timestamped comments<span id="count"></span></h2>
 ${share.allowComments ? `<div id="write"></div><p class="as" id="as" hidden></p>` : ""}
-<p class="none" id="none">${share.allowComments ? "Nothing here yet. Play it and write down what you hear: a comment remembers its moment." : "No comments."}</p><div id="notes"></div></section>`;
+<p class="none" id="none">${share.allowComments ? "Play it and write down what you hear. Each comment remembers its moment." : "No comments."}</p><div id="notes"></div></section>`;
+	const general = `<section class="general" id="general"${share.allowComments ? "" : " hidden"}><h2>General notes<span id="gcount"></span></h2>
+${share.allowComments ? `<div id="gwrite"></div>` : ""}<div id="gnotes"></div></section>`;
 	const songs = list
-		? `<section><h2>Songs<span>${share.tracks.length}</span></h2>${share.tracks
-				.map((t, i) => `<button type="button" class="row${i ? "" : " on"}"><span class="n">${i + 1}</span>${art(t)}<span class="t">${esc(t.title)}</span><span class="d">${formatDuration(t.durationMs)}</span></button>`)
+		? `<section class="songs"><h2>Songs<span>${share.tracks.length}</span></h2>${share.tracks
+				.map((t, i) => `<button type="button" class="row${i ? "" : " on"}"><span class="n">${i + 1}</span>${art(t)}<span class="t"><span>${esc(t.title)}${tag(t)}</span>${madeBy(t) ? `<small>${esc(madeBy(t))}</small>` : ""}</span><span class="d">${formatDuration(t.durationMs)}</span></button>`)
 				.join("")}</section>`
 		: "";
 	const showComments = share.allowComments || share.showNotes;
@@ -101,12 +120,17 @@ ${share.allowComments ? `<div id="write"></div><p class="as" id="as" hidden></p>
 		ab: share.ab,
 		comments: share.allowComments,
 		tints,
-		icons: { play: PLAY, pause: PAUSE },
+		pack: list,
+		createdAt: share.createdAt,
+		expiresAt: share.expiresAt,
+		icons: { play: PLAY, pause: PAUSE, zoomIn: ZOOM_IN, zoomOut: ZOOM_OUT, loud: LOUD, soft: SOFT, mute: MUTE },
 		map: share.ab ? [between(first, share.tracks[1]!), between(share.tracks[1]!, first)] : null,
 		tracks: share.tracks.map((t) => ({
 			id: t.id,
 			versionId: t.versionId,
 			title: t.title,
+			by: madeBy(t),
+			version: t.version,
 			durationMs: t.durationMs,
 			peaks: t.peaks,
 			coverUrl: t.coverUrl,
@@ -122,16 +146,20 @@ ${share.allowComments ? `<div id="write"></div><p class="as" id="as" hidden></p>
 	return page(
 		share.title,
 		`<main>
-<header class="top"><div class="in"><span class="brand">Pocket</span></div>
-<div class="in hero">${art(first, ' id="art"')}<div class="about"><h1>${esc(share.title)}</h1><p class="by">${facts.join("<i>·</i>")}</p>${list ? `<p class="now" id="ti">${esc(first.title)}</p>` : ""}
+<header class="top"><div class="in"><span class="brand">Pocket</span><p class="sent">Shared by <b>${esc(share.ownerName || "someone")}</b><span id="sent"></span></p></div>
+<div class="in hero">${art(first, ' id="art"')}<div class="about"><h1>${esc(share.title)}${list ? "" : tag(first)}</h1><p class="by">${facts.join("<i>·</i>")}</p>${list ? `<p class="now"><span id="ti"></span></p>` : ""}
 <div class="do"><button class="play" id="pp" type="button" aria-label="Play">${PLAY}</button>${first.downloadUrl ? `<a class="btn" id="dl" href="${esc(first.downloadUrl)}">${DOWN}Download</a>` : ""}</div></div></div></header>
-<div class="band"><div class="in"><div class="tools">${tools}<span class="time" id="tm">0:00 / ${formatDuration(first.durationMs)}</span></div>
-<div class="wave"><canvas id="wf" role="img" aria-label="Waveform"></canvas><div class="marks" id="parts"></div><div class="marks" id="nums"></div></div></div></div>
-<div class="in"><div class="grid ${songs && showComments ? "two" : "one"}">${showComments ? comments : ""}${songs}</div></div>
+<div class="band"><div class="in"><div class="tools">${tools}
+<button class="tool" id="bars" type="button" title="Show or hide the bar lines and numbers" hidden>${BARS}Bars</button>
+<button class="tool" id="zoom" type="button" title="Zoom in. Or pinch, or hold Ctrl or ⌘ and scroll">${ZOOM_IN}<span>Zoom</span></button>
+<span class="end"><span class="vol" id="vol"><button class="tool" id="mute" type="button" aria-label="Mute">${LOUD}</button><input id="level" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume"></span>
+<span class="time" id="tm">0:00 / ${formatDuration(first.durationMs)}</span></span></div>
+<div class="wave"><canvas id="wf" role="img" aria-label="Waveform"></canvas><div class="map" id="map" hidden><i></i><b></b></div><div class="marks" id="parts"></div><div class="marks" id="nums"></div></div></div></div>
+<div class="in"><div class="grid ${showComments ? "two" : "one"}">${showComments ? `${comments}<div class="side">${songs}${general}</div>` : songs}</div></div>
 </main>
 <script>const D=${JSON.stringify(data).replace(/</g, "\\u003c")};
 ${script.replace(/<\/script/gi, "<\\/script")}</script>`,
-		`${share.ab ? "A/B test" : list ? `${share.tracks.length} songs` : "A song"} by ${share.ownerName}`,
+		[share.ab ? "A/B test" : list ? `${share.tracks.length} songs` : madeBy(first), `Shared by ${share.ownerName}`].filter(Boolean).join(" · "),
 		monogram(first.title).tint,
 	);
 }

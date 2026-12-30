@@ -239,6 +239,7 @@ export type NoteRow = {
 	done_version_id: string | null;
 	author_name: string | null;
 	parent_id?: string | null;
+	general?: number;
 	created_at: number;
 };
 export const toNote = (n: NoteRow): Note => ({
@@ -253,6 +254,7 @@ export const toNote = (n: NoteRow): Note => ({
 	doneVersionId: n.done_version_id ?? null,
 	authorName: n.author_name ?? null,
 	parentId: n.parent_id ?? null,
+	general: !!n.general,
 	createdAt: n.created_at,
 });
 
@@ -347,13 +349,13 @@ notes.post("/", async (c) => {
 		done_version_id: null,
 		author_name: null,
 		// It's about the same moment as what it answers.
-		...(parent ? { parent_id: parent.id, version_id: parent.version_id, at_ms: parent.at_ms, end_ms: parent.end_ms, kind: "comment" as const } : null),
+		...(parent ? { parent_id: parent.id, version_id: parent.version_id, at_ms: parent.at_ms, end_ms: parent.end_ms, general: parent.general, kind: "comment" as const } : null),
 		created_at: Math.min(now(), input.createdAt ?? now()),
 	};
 	await c.env.DB.prepare(
-		"INSERT INTO notes (id, track_id, version_id, user_id, kind, at_ms, end_ms, body, parent_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		"INSERT INTO notes (id, track_id, version_id, user_id, kind, at_ms, end_ms, body, parent_id, general, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 	)
-		.bind(row.id, row.track_id, row.version_id, c.get("userId"), row.kind, row.at_ms, row.end_ms, row.body, row.parent_id ?? null, row.created_at)
+		.bind(row.id, row.track_id, row.version_id, c.get("userId"), row.kind, row.at_ms, row.end_ms, row.body, row.parent_id ?? null, row.general ?? 0, row.created_at)
 		.run();
 	return c.json(toNote(row), 201);
 });

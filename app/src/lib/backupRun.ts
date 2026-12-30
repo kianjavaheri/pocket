@@ -144,6 +144,6 @@ function describe({ song, versions, stems, notes }: BackupSong, index: Index, ta
     ...{ artist, album, genre, year, producer, vocalist, samples, notesText, notesBullets },
     versions: versions.map(version),
     stems: stems.map((s) => ({ title: s.stem.title, files: s.files.map(version) })),
-    notes: notes.map((n) => ({ atSeconds: n.atMs / 1000, text: n.body, kind: n.kind, done: !!n.doneAt, version: n.versionId ? numbers.get(n.versionId) : undefined, by: n.authorName ?? undefined })),
+    notes: notes.map((n) => ({ atSeconds: n.general ? null : n.atMs / 1000, text: n.body, kind: n.kind, done: !!n.doneAt, version: n.versionId ? numbers.get(n.versionId) : undefined, by: n.authorName ?? undefined })),
   };
 }

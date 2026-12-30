@@ -1,6 +1,6 @@
 import { barAt, barStart, barText, gridOf, mapTime, snapLoop, surelyTimed, type Timed } from '@shared/bars';
 import { stemsAt, versionOfStem } from '@shared/stemVersions';
-import { type Note, type NoteKind, producersOf, type SongMarker, type Track, type TrackVersion, versionFile, versionTag, versionTitle, vocalistsOf } from '@shared/types';
+import { artistOf, type Note, type NoteKind, type SongMarker, type Track, type TrackVersion, versionFile, versionTag, versionTitle, vocalistsOf } from '@shared/types';
 import { router, useLocalSearchParams } from 'expo-router';
 import { ArrowUpRight, CalendarDays, Check, ChevronDown, ChevronUp, CloudDownload, Layers, Link2, ListFilter, ListTodo, MessageCircle, Metronome, MessageSquarePlus, MoreHorizontal, Pause, Pencil, Play, Plus, Reply, Share, SkipBack, SkipForward, Tag as TagIcon, Trash2, Upload } from 'lucide-react-native';
 import { Fragment, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react';
@@ -44,6 +44,7 @@ import { MarkerButton, moveMarker, openAddMarker, openMarkerMenu } from '@/compo
 import { FollowButton, SongWave, ZoomButton } from '@/components/SongWave';
 import { altHeld, type WaveMark } from '@/components/Waveform';
 import { useWaveView } from '@/components/waveView';
+import { ago } from '@/lib/ago';
 import { api, ApiError } from '@/lib/api';
 import { isPhoneBrowser } from '@/lib/device';
 import { fillBars } from '@/lib/fileBars';
@@ -251,7 +252,9 @@ function useTrack(id: string, onDeleted?: () => void, quiet?: boolean) {
   const versionOf = (n: Note) => n.versionId ?? currentId;
   const here = allNotes.filter((n) => n.trackId === id);
   const isReply = (n: Note) => !!n.parentId && here.some((x) => x.id === n.parentId);
-  const everyNote = here.filter((n) => !isReply(n));
+  const everyNote = here.filter((n) => !isReply(n) && !n.general);
+  /** What people with a link wrote about the whole song. Like your own general notes, that's not about one version. */
+  const general = here.filter((n) => !isReply(n) && n.general).sort((a, b) => a.createdAt - b.createdAt);
   /** What was said back, oldest first. */
   const repliesTo = (n: Note) => here.filter((x) => x.parentId === n.id).sort((a, b) => a.createdAt - b.createdAt);
   /** Only people with a link can read an answer, so there has to be one of them to answer. */
@@ -405,6 +408,7 @@ function useTrack(id: string, onDeleted?: () => void, quiet?: boolean) {
   /** "bar 33" when the bars are known, else "1:04". */
   const spanText = (atMs: number, endMs: number | null) => (grid && barsOn ? barText(grid, atMs / 1000, endMs != null ? endMs / 1000 : null) : timeText(atMs, endMs));
   const noteTime = (n: Note) => spanText(n.atMs, n.endMs);
+  const noteName = (n: Note) => (n.general ? 'General note' : `Note at ${noteTime(n)}`);
 
   const deleteNote = async (shown: Note) => {
     const n = saved(shown);
@@ -436,7 +440,7 @@ function useTrack(id: string, onDeleted?: () => void, quiet?: boolean) {
   const promptEditNote = async (n: Note) => {
     let todo = n.kind === 'todo';
     const toggle = { label: TODO_LABEL, icon: <TodoIcon />, on: todo, onChange: (on: boolean) => void (todo = on) };
-    const body = await ui.prompt({ title: `Note at ${noteTime(n)}`, initial: n.body, confirmLabel: 'Save', multiline: true, toggle });
+    const body = await ui.prompt({ title: noteName(n), initial: n.body, confirmLabel: 'Save', multiline: true, toggle });
     if (!body) return;
     const kind = todo ? 'todo' : 'comment';
     if (body !== n.body || kind !== n.kind) await patchNote(n, { body, kind });
@@ -467,7 +471,7 @@ function useTrack(id: string, onDeleted?: () => void, quiet?: boolean) {
   const noteMenu = (n: Note) => {
     const ic = { size: 20, color: colors.text, strokeWidth: 1.6 };
     ui.actions({
-      title: `Note at ${noteTime(n)}`,
+      title: noteName(n),
       subtitle: n.body.length > 60 ? `${n.body.slice(0, 60)}…` : n.body,
       actions: [
         ...(canReply(n) ? [{ label: 'Reply', icon: <Reply {...ic} />, onPress: () => void replyTo(n) }] : []),
@@ -558,7 +562,7 @@ function useTrack(id: string, onDeleted?: () => void, quiet?: boolean) {
   };
 
   return {
-    track, onId, stem, item, playing, buffering, quiet, duration, versions, notes, playingVersion, songVersion, playPause, seek, playVersion, stems, playStem, playAllStems, renameVersion, saveNote, deleteNote, editNote,
+    track, onId, stem, item, playing, buffering, quiet, duration, versions, notes, general, playingVersion, songVersion, playPause, seek, playVersion, stems, playStem, playAllStems, renameVersion, saveNote, deleteNote, editNote,
     repliesTo, canReply, replyTo, replyMenu, promptEditNote, noteMenu, noteMenuDesktop, editing, setEditing, versionMenu, ab, hear, loop, noteSpot, toggleDone, onVersionChanged, marks, loopFrac, onLoopChange, markers, markerTools, addMarker,
     grid, bars, spanText, noteTime, noteFilter, filterMenu, noteTotal: songNotes.length, notesOn, showAllNotes: () => setNoteFilter(ALL_NOTES),
   };
@@ -581,7 +585,7 @@ function MobileTrack(
     flight?: SongFlight;
   },
 ) {
-  const { track, item, playing, buffering, duration, versions, notes, playingVersion, onClose, active = true, sheet, flight } = d;
+  const { track, item, playing, buffering, versions, notes, playingVersion, onClose, active = true, sheet, flight } = d;
   const dismiss = useSheetDismiss(sheet);
   /** In the sheet the top has no rubber band (a pull there moves the sheet); the bottom keeps it. */
   const [bounces, setBounces] = useState(false);
@@ -777,6 +781,7 @@ function MobileTrack(
 
           <View style={{ marginTop: 28 }}>
             <GeneralNotes track={track} reveal={reveal} />
+            <FromLinks d={d} />
           </View>
 
           <Section title="Timestamped notes" extra={d.noteTotal ? <NoteFilterButton d={d} /> : null} action={{ label: 'Add', onPress: addNote }}>
@@ -787,24 +792,7 @@ function MobileTrack(
                   <Text style={{ color: colors.textDim }}>Write one where the song is now. It can be a to-do.</Text>
                 </Touchable>
               )}
-              {notes.map((n) => (
-                <Fragment key={n.id}>
-                <Touchable onPress={() => d.seek(duration ? n.atMs / 1000 / duration : 0)} onLongPress={() => d.noteMenu(n)} style={styles.noteRow}>
-                  <NoteMark note={n} onToggle={() => d.toggleDone(n)} />
-                  <Text numberOfLines={1} style={[styles.noteTime, (d.grid || n.endMs != null) && { width: 'auto', minWidth: d.grid ? 54 : 44 }]}>{d.noteTime(n)}</Text>
-                  <View style={{ flex: 1 }}>
-                    <Text style={[{ fontSize: 15, lineHeight: 20, color: colors.text }, isDone(n) && styles.doneText]}>{n.body}</Text>
-                    <NoteCaption note={n} />
-                  </View>
-                  <View style={{ marginVertical: -7, marginRight: -6 }}>
-                    <IconButton label="Options for this note" onPress={() => d.noteMenu(n)} size={34}>
-                      <MoreHorizontal size={18} color={colors.textDim} />
-                    </IconButton>
-                  </View>
-                </Touchable>
-                <NoteThread d={d} note={n} indent={30} />
-                </Fragment>
-              ))}
+              <TouchNotes d={d} list={notes} />
             </Section>
 
           <Section title="Credits">
@@ -1078,6 +1066,7 @@ function MobileTrack(
           <View style={[styles.grid, { flexDirection: twoCol ? 'row' : 'column' }]}>
             <View style={twoCol ? styles.cell : styles.cellStacked}>
               <GeneralNotes track={track} />
+              <FromLinks d={d} />
             </View>
             <View style={twoCol ? styles.cell : styles.cellStacked}>
               <View style={styles.cellHead}>
@@ -1087,7 +1076,7 @@ function MobileTrack(
               </View>
               <NoteComposer d={d} />
               {d.noteTotal && !notes.length ? <NothingShown d={d} /> : null}
-              <NoteRows d={d} />
+              <NoteRows d={d} list={notes} />
             </View>
           </View>
 
@@ -1152,9 +1141,10 @@ function SongGrid({ d, width }: { d: TrackData; width: number }) {
         <View style={{ height: 8 }} />
         {noteTotal ? null : <Text style={[styles.hint, { fontSize: 12.5, marginTop: 6 }]}>Play the song and write down what you hear. Each note remembers its moment.</Text>}
         {noteTotal && !notes.length ? <NothingShown d={d} /> : null}
-        <NoteRows d={d} />
+        <NoteRows d={d} list={notes} />
         <View style={styles.rule} />
         <GeneralNotes track={track} title="General notes" plain />
+        <FromLinks d={d} />
       </View>
       <View style={cols ? { width: files } : styles.cellStacked}>
         <SongVersions d={d} width={files} />
@@ -1365,18 +1355,52 @@ function FileChip({ label, tag, hint, icon, iconOnly, on, onPress, onMenu }: { l
   );
 }
 
-function NoteRows({ d }: { d: TrackData }) {
-  const { duration, notes } = d;
+/** On an iPhone. */
+function TouchNotes({ d, list }: { d: TrackData; list: Note[] }) {
+  const { duration } = d;
+  return list.map((n) => (
+    <Fragment key={n.id}>
+      <Touchable onPress={() => (n.general ? d.noteMenu(n) : d.seek(duration ? n.atMs / 1000 / duration : 0))} onLongPress={() => d.noteMenu(n)} style={styles.noteRow}>
+        <NoteMark note={n} onToggle={() => d.toggleDone(n)} />
+        {n.general ? null : <Text numberOfLines={1} style={[styles.noteTime, (d.grid || n.endMs != null) && { width: 'auto', minWidth: d.grid ? 54 : 44 }]}>{d.noteTime(n)}</Text>}
+        <View style={{ flex: 1 }}>
+          <Text style={[{ fontSize: 15, lineHeight: 20, color: colors.text }, isDone(n) && styles.doneText]}>{n.body}</Text>
+          <NoteCaption note={n} />
+        </View>
+        <View style={{ marginVertical: -7, marginRight: -6 }}>
+          <IconButton label="Options for this note" onPress={() => d.noteMenu(n)} size={34}>
+            <MoreHorizontal size={18} color={colors.textDim} />
+          </IconButton>
+        </View>
+      </Touchable>
+      <NoteThread d={d} note={n} indent={30} />
+    </Fragment>
+  ));
+}
+
+/** Under your own general notes: what people you sent a link to wrote about the whole song. */
+function FromLinks({ d }: { d: TrackData }) {
+  if (!d.general.length) return null;
+  return (
+    <View style={{ marginTop: web ? 14 : 16 }}>
+      <Text style={{ fontSize: web ? 12 : 13, color: colors.textFaint, marginBottom: 4 }}>From people with the link</Text>
+      {web ? <NoteRows d={d} list={d.general} /> : <TouchNotes d={d} list={d.general} />}
+    </View>
+  );
+}
+
+function NoteRows({ d, list }: { d: TrackData; list: Note[] }) {
+  const { duration } = d;
   return (
     <>
-      {notes.map((n) =>
+      {list.map((n) =>
         d.editing === n.id ? (
-          <NoteEditor key={n.id} note={n} time={d.noteTime(n)} onDone={(body) => { d.setEditing(null); if (body !== null) void d.editNote(n, body); }} />
+          <NoteEditor key={n.id} note={n} time={n.general ? '' : d.noteTime(n)} onDone={(body) => { d.setEditing(null); if (body !== null) void d.editNote(n, body); }} />
         ) : (
           <Fragment key={n.id}>
           <HoverRow
-            hint="Go to this moment. Double-click to edit"
-            onPress={() => d.seek(duration ? n.atMs / 1000 / duration : 0)}
+            hint={n.general ? 'Double-click to edit' : 'Go to this moment. Double-click to edit'}
+            onPress={() => (n.general ? undefined : d.seek(duration ? n.atMs / 1000 / duration : 0))}
             onDoublePress={() => d.setEditing(n.id)}
             onMenu={() => d.noteMenuDesktop(n)}
             style={styles.dNote}
@@ -1398,7 +1422,7 @@ function NoteRows({ d }: { d: TrackData }) {
               </View>
             }>
             <NoteMark note={n} onToggle={() => d.toggleDone(n)} />
-            <Text numberOfLines={1} style={[styles.noteTime, { fontSize: 12, width: d.grid || n.endMs != null ? 'auto' : 40, minWidth: d.grid ? 46 : 40 }]}>{d.noteTime(n)}</Text>
+            {n.general ? null : <Text numberOfLines={1} style={[styles.noteTime, { fontSize: 12, width: d.grid || n.endMs != null ? 'auto' : 40, minWidth: d.grid ? 46 : 40 }]}>{d.noteTime(n)}</Text>}
             <View style={{ flex: 1 }}>
               <Text style={[{ fontSize: 13, lineHeight: 19, color: colors.text }, isDone(n) && styles.doneText]}>{n.body}</Text>
               <NoteCaption note={n} />
@@ -1562,13 +1586,10 @@ function NoteThread({ d, note, indent }: { d: TrackData; note: Note; indent: num
 /** Who wrote it, when that was someone with a link. */
 function NoteCaption({ note }: { note: Note }) {
   if (!note.authorName) return null;
-  return <Text style={{ fontSize: web ? 11 : 12, color: colors.textFaint, marginTop: 1 }}>{note.authorName}</Text>;
+  return <Text style={{ fontSize: web ? 11 : 12, color: colors.textFaint, marginTop: 1 }}>{note.general ? `${note.authorName} · ${ago(note.createdAt)}` : note.authorName}</Text>;
 }
 
 const noteCount = (n: number) => (n ? `${n} ${n === 1 ? 'note' : 'notes'}` : null);
-
-/** Who it's by, from Song info. Not when that's who produced it: the name is there already. */
-const artistOf = (t: Track) => (t.artist && t.artist.trim().toLowerCase() !== producersOf(t).join(', ').toLowerCase() ? t.artist : null);
 
 function VersionRow({ v, track, notes, playingId, onPress, onMenu, onRename }: { v: TrackVersion; track: Track; /** How many it has. */ notes: number; playingId?: string; onPress: () => void; onMenu: () => void; /** Desktop: double-clicking one of its names. */ onRename?: (field: 'label' | 'name') => void }) {
   const isCurrent = v.id === track.currentVersion?.id;
@@ -1797,7 +1818,7 @@ function NoteEditor({ note, time, onDone }: { note: Note; time: string; onDone: 
   };
   return (
     <View style={[styles.dNote, { alignItems: 'flex-start' }]}>
-      <Text style={[styles.noteTime, { fontSize: 12, width: 'auto', minWidth: 40, paddingTop: 9 }]}>{time}</Text>
+      {time ? <Text style={[styles.noteTime, { fontSize: 12, width: 'auto', minWidth: 40, paddingTop: 9 }]}>{time}</Text> : null}
       <View style={{ flex: 1 }}>
         <Field
           autoFocus

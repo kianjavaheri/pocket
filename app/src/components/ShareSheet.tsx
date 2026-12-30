@@ -156,6 +156,7 @@ function ShareSheet({ trackId, title, kind }: { trackId: string; title: string; 
           {share.url.replace(/^https?:\/\//, '')}
         </Text>
       </View>
+      <Text style={[styles.note, { paddingHorizontal: 2, marginTop: web ? -4 : -6 }]}>{`Created ${dayOf(share.createdAt)}${share.expiresAt ? ` · ${leftOf(share.expiresAt)}` : ''}`}</Text>
       {missing ? (
         <Text variant="caption">
           {missing === 1 ? 'One song in here is only on a device, not in the cloud. It isn’t part of the link.' : `${missing} songs in here are only on a device, not in the cloud. They aren’t part of the link.`}
@@ -177,6 +178,17 @@ function ShareSheet({ trackId, title, kind }: { trackId: string; title: string; 
           value={share.showNotes ?? false}
           onChange={(v) => void update({ showNotes: v })}
         />
+        {compare && pair ? null : (
+          <>
+            <View style={styles.rule} />
+            <SwitchLine
+              label="Show version number"
+              about={share.showVersion ? `The page says which version ${kind === 'pack' ? 'each song' : 'it'} is, like v2.` : undefined}
+              value={share.showVersion ?? false}
+              onChange={(v) => void update({ showVersion: v })}
+            />
+          </>
+        )}
         <View style={styles.rule} />
         <SwitchLine
           label="Password"
@@ -272,6 +284,13 @@ function firstPair(songId: string, files: File[]): [string, string] | null {
   return files.length > 1 ? [files[0]!.id, files[1]!.id] : null;
 }
 
+const dayOf = (ms: number) => new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+/** "6 days left", as the link's page says it (api/src/share/page.js). */
+const leftOf = (ms: number) => {
+  const min = Math.ceil((ms - Date.now()) / 60_000);
+  const some = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'} left`;
+  return min <= 0 ? 'expired' : min < 60 ? `${min} min left` : min < 48 * 60 ? some(Math.round(min / 60), 'hour') : some(Math.round(min / 1440), 'day');
+};
 const endOf = (ms: number) => {
   const d = new Date(ms);
   return d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
