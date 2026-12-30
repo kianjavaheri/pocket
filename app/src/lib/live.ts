@@ -13,7 +13,7 @@ import { outbox } from './outbox';
  * carries no data, so the library endpoint stays the single source of truth. Devices also find each other
  * here, to play on one from another (stores/connect.ts).
  */
-export const useLive = create<{ connected: boolean; tick: number }>(() => ({ connected: false, tick: 0 }));
+export const useLive = create<{ connected: boolean; tick: number; /** Another device saved a project of the editor. */ projects: number }>(() => ({ connected: false, tick: 0, projects: 0 }));
 
 let ws: WebSocket | null = null;
 let wanted = false;
@@ -77,6 +77,7 @@ function connect() {
       return;
     }
     if (m.type === 'changed') {
+      if (m.what === 'projects') return useLive.setState((s) => ({ projects: s.projects + 1 }));
       if (m.what === 'me') useAuth.getState().refreshUser();
       resync();
     }

@@ -1,5 +1,14 @@
+import { cpSync, existsSync, rmSync } from "node:fs";
 import { cloudflare } from "@cloudflare/vite-plugin";
 import { defineConfig } from "vite-plus";
+
+// The landing page goes along with the web build. Copied here and not by the web build itself, because the
+// Mac and Windows apps are made from that one, and they have no use for it.
+const dist = new URL("../app/dist/", import.meta.url);
+if (existsSync(dist)) {
+	rmSync(new URL("landing", dist), { recursive: true, force: true });
+	cpSync(new URL("../landing", import.meta.url), new URL("landing", dist), { recursive: true });
+}
 
 export default defineConfig({
 	plugins: [cloudflare()],

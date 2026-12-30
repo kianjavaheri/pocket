@@ -17,7 +17,7 @@ import { useExporting } from '../exporting';
 import { clock, DB_MAX, DB_MIN, toDb, toGain } from '../look';
 import { leave } from '../projects';
 import { sourceOf } from '../sources';
-import { before, change, dismissProblem, during, endDrag, projectName, redo, sliceAt, undo, useEditor } from '../store';
+import { before, change, dismissProblem, during, endDrag, layerOf, projectName, redo, sliceAt, undo, useEditor } from '../store';
 import { toggle } from '../transport';
 import { ExportButton } from './Export';
 import { openPicks } from './Picks';
@@ -44,7 +44,11 @@ export function Work() {
   /** While it plays, the open panel stays with the clip it was opened for, not the one going by. */
   const [pinned, setPinned] = useState<string>();
 
-  const starts = edit.clips.map((c) => c.at);
+  // The buttons and the list work on one layer. Tapping a clip on another one goes to that, too.
+  const layer = layerOf(edit, useEditor((s) => s.layer));
+  const lanes = E.lanesOf(edit);
+  const clips = E.inLane(edit, layer);
+  const starts = clips.map((c) => c.at);
   useAnimatedReaction(
     () => {
       // A hair before a clip is that clip: its start isn't always a round number.
@@ -57,11 +61,11 @@ export function Work() {
       if (i !== was) scheduleOnRN(setIndex, i);
     },
   );
-  const current = edit.clips[Math.min(Math.max(0, index), edit.clips.length - 1)];
+  const current = clips[Math.min(Math.max(0, index), clips.length - 1)];
   const inPanel = (playing && edit.clips.find((c) => c.id === pinned)) || current;
   const goTo = (t: number) => {
     playhead.goTo(t);
-    setPinned(E.clipAt(useEditor.getState().edit, t, sourceOf)?.id);
+    setPinned(E.clipAt(useEditor.getState().edit, t, sourceOf, (c) => E.laneOf(c) === layer)?.id);
   };
   const press = () => {
     if (!playing) now();
@@ -72,7 +76,7 @@ export function Work() {
   const split = () => {
     const t = now();
     const n = edit.clips.length;
-    sliceAt(t);
+    if (current) sliceAt(t, current.id);
     if (useEditor.getState().edit.clips.length === n) ui.toast(n >= E.MAX_CLIPS ? 'That’s as many clips as fit.' : 'Move the line to where you want to split.');
   };
   const duplicate = () => {
@@ -107,15 +111,15 @@ export function Work() {
 
   const list = (
     <ReorderRows
-      ids={edit.clips.map((c) => c.id)}
+      ids={clips.map((c) => c.id)}
       rowHeight={ROW_H}
       bottom={16}
       current={current?.id}
       onOrder={reorder}
-      label={(id) => `Drag clip ${edit.clips.findIndex((c) => c.id === id) + 1}`}
+      label={(id) => `Drag clip ${clips.findIndex((c) => c.id === id) + 1}`}
       renderRow={(id) => {
-        const i = edit.clips.findIndex((c) => c.id === id);
-        return edit.clips[i] ? <ClipRow clip={edit.clips[i]} number={i + 1} on={id === current?.id} onPress={() => goTo(edit.clips[i]!.at)} /> : null;
+        const i = clips.findIndex((c) => c.id === id);
+        return clips[i] ? <ClipRow clip={clips[i]} number={i + 1} on={id === current?.id} onPress={() => goTo(clips[i]!.at)} /> : null;
       }}
       footer={<Add />}
     />
@@ -149,10 +153,28 @@ export function Work() {
             <LoopClip />
           </View>
         </View>
-        <View style={wide ? { width: 270 } : styles.list}>{list}</View>
+        <View style={wide ? { width: 270 } : styles.list}>
+          {lanes > 1 ? (
+            <View accessibilityRole="tablist" style={styles.layers}>
+              {Array.from({ length: lanes }, (_, l) => (
+                <Touchable
+                  key={l}
+                  haptics
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: l === layer }}
+                  disabled={!edit.clips.some((c) => E.laneOf(c) === l)}
+                  onPress={() => useEditor.setState({ layer: l })}
+                  style={[styles.layer, l === layer && { backgroundColor: colors.surfaceHigh }]}>
+                  <Text style={[styles.layerText, l === layer && { color: colors.text }]}>Layer {l + 1}</Text>
+                </Touchable>
+              ))}
+            </View>
+          ) : null}
+          {list}
+        </View>
       </View>
 
-      {panel && inPanel ? <Settings key={`${panel}${inPanel.id}`} panel={panel} clip={inPanel} number={edit.clips.indexOf(inPanel) + 1} count={edit.clips.length} onClose={() => setPanel(null)} /> : null}
+      {panel && inPanel ? <Settings key={`${panel}${inPanel.id}`} panel={panel} clip={inPanel} number={E.numberOf(edit, inPanel.id)} count={edit.clips.length} onClose={() => setPanel(null)} /> : null}
       <View style={[styles.tools, { paddingBottom: Math.max(insets.bottom - 8, 6) }]}>
         <Tool label="Split" tight={wide} disabled={!current} onPress={split} icon={<Scissors {...ic} />} />
         <Tool label="Volume" tight={wide} disabled={!current} on={panel === 'volume'} onPress={() => open('volume')} icon={<Volume2 {...ic} />} />
@@ -375,6 +397,9 @@ const styles = StyleSheet.create({
   big: { fontFamily: fonts.bold, fontSize: 24, letterSpacing: -0.6, color: colors.text, fontVariant: ['tabular-nums'] },
   small: { fontFamily: fonts.medium, fontSize: 14, color: colors.textDim, fontVariant: ['tabular-nums'] },
   nothing: { height: 164, alignItems: 'center', justifyContent: 'center' },
+  layers: { flexDirection: 'row', flexWrap: 'wrap', gap: 4, paddingHorizontal: 16, paddingBottom: 6 },
+  layer: { height: 34, paddingHorizontal: 13, borderRadius: 17, justifyContent: 'center' },
+  layerText: { fontFamily: fonts.semibold, fontSize: 13.5, color: colors.textDim },
   transport: { height: 68, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 14 },
   dot: { position: 'absolute', bottom: 6, width: 4, height: 4, borderRadius: 2, backgroundColor: colors.on },
   play: { width: 58, height: 58, borderRadius: 29, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },

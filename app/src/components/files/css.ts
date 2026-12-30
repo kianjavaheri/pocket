@@ -69,6 +69,10 @@ export function installFilesCss() {
 .fs-pick { display: flex; gap: 10px; padding: 7px 0; } .fs-pick input { margin: 2px 0 0; width: 15px; height: 15px; accent-color: ${colors.accent}; flex-shrink: 0; }
 .fs-pick:has(:disabled) { opacity: .5; }
 .fs-pick em { display: block; margin-top: 2px; font-style: normal; font-size: 12px; color: ${colors.textDim}; }
+.fs-songs { max-height: min(340px, 45vh); overflow-y: auto; margin: -6px -8px 0; } .fs-songs .fs-pick { align-items: center; padding: 6px 8px; border-radius: 8px; } .fs-songs .fs-pick:hover { background: ${colors.hover}; } .fs-songs input, .fs-every input { margin: 0; }
+.fs-songs span { min-width: 0; flex: 1; font-family: ${fonts.medium}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .fs-songs em { font-family: ${fonts.regular}; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
+.fs-every { align-items: center; padding: 0 0 2px; color: ${colors.textDim}; }
+.fs-to { display: flex; flex-wrap: wrap; gap: 4px; } .fs-form .fs-pill { border: 0; outline: 0; background: ${colors.surfaceHigh} !important; } .fs-form .fs-pill[data-on=true] { background: ${colors.text} !important; } .fs-form .fs-pill:focus-visible { box-shadow: 0 0 0 2px ${CREAM(0.45)}; }
 .fs-buttons { display: flex; justify-content: flex-end; gap: 8px; }
 
 .fs-card { position: absolute; right: 16px; bottom: 16px; z-index: 40; width: 344px; max-width: calc(100% - 32px); padding: 14px; border-radius: 12px; background: #1B1B1E; border: 1px solid #34343A; box-shadow: 0 16px 48px rgba(0,0,0,.55); color: ${colors.text}; font: 13px ${fonts.regular}; line-height: 18px; animation: fs-up .28s cubic-bezier(.3,1.2,.5,1); }

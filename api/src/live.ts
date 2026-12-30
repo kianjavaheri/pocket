@@ -44,6 +44,11 @@ export class LiveHub extends DurableObject<Env> {
 		}
 	}
 
+	/** A comment on a shared song, for every device that's open (older apps don't know about these). */
+	comment(news: Omit<Extract<FromHub, { type: "comment" }>, "type">) {
+		for (const ws of this.ctx.getWebSockets()) if (ws.deserializeAttachment()) this.send(ws, { type: "comment", ...news });
+	}
+
 	webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
 		if (typeof raw !== "string" || raw.length > MAX_MESSAGE) return;
 		let m: ToHub;

@@ -2,11 +2,14 @@ import { getCookie, setCookie } from "hono/cookie";
 import { cors } from "hono/cors";
 import { HTTPException } from "hono/http-exception";
 import { createRouter, originOf } from "./context.ts";
+import { home, landingMedia } from "./landing.ts";
 import { hubFor } from "./live.ts";
 import { serveObject, verifyMediaSig } from "./lib/media.ts";
 import { type SongTags, taggedDownload } from "./lib/tags.ts";
 import { auth, me, requireAuth, userForToken } from "./routes/auth.ts";
-import { notes, packs, tags } from "./routes/collections.ts";
+import { deviceSongs, notes, packs, tags } from "./routes/collections.ts";
+import { folders } from "./routes/folders.ts";
+import { projectFiles, projects } from "./routes/projects.ts";
 import { publicShares, resolveShare, shares, unlockShare } from "./routes/shares.ts";
 import { library, tracks, uploads } from "./routes/tracks.ts";
 import { trash } from "./routes/trash.ts";
@@ -20,12 +23,15 @@ app.use(
 	"/api/*",
 	cors({
 		origin: "*",
-		allowHeaders: ["authorization", "content-type", "range", "x-pocket-client"],
+		allowHeaders: ["authorization", "content-type", "range", "x-pocket-client", "x-pocket-knows"],
 		allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
 		exposeHeaders: ["content-length", "content-range"],
 		maxAge: 86400,
 	}),
 );
+
+app.get("/", home);
+app.get("/landing/media/*", landingMedia);
 
 app.get("/api/health", (c) => c.json({ ok: true }));
 
@@ -111,7 +117,7 @@ app.get("/api/live", async (c) => {
 });
 
 // Authenticated
-for (const path of ["/api/me", "/api/library", "/api/tracks", "/api/uploads", "/api/tags", "/api/packs", "/api/notes", "/api/shares", "/api/trash"]) {
+for (const path of ["/api/me", "/api/library", "/api/tracks", "/api/uploads", "/api/tags", "/api/packs", "/api/device-songs", "/api/folders", "/api/projects", "/api/project-files", "/api/notes", "/api/shares", "/api/trash"]) {
 	app.use(path, requireAuth);
 	app.use(`${path}/*`, requireAuth);
 }
@@ -123,7 +129,8 @@ app.use("/api/*", async (c, next) => {
 	if (!userId || c.req.method === "GET" || c.req.method === "OPTIONS" || c.res.status >= 400) return;
 	const path = c.req.path;
 	if (path.startsWith("/api/uploads") && !path.endsWith("/complete") && c.req.method !== "DELETE") return;
-	if (path === "/api/me/logout") return;
+	// (Folders are asked for when they're opened.)
+	if (path === "/api/me/logout" || path === "/api/folders" || path.startsWith("/api/project-files")) return;
 	const what = path.split("/")[2] ?? "";
 	c.executionCtx.waitUntil(hubFor(c.executionCtx, userId).notify(c.req.header("x-pocket-client") ?? "", what));
 });
@@ -134,6 +141,10 @@ app.route("/api/tracks", tracks);
 app.route("/api/uploads", uploads);
 app.route("/api/tags", tags);
 app.route("/api/packs", packs);
+app.route("/api/device-songs", deviceSongs);
+app.route("/api/folders", folders);
+app.route("/api/projects", projects);
+app.route("/api/project-files", projectFiles);
 app.route("/api/notes", notes);
 app.route("/api/shares", shares);
 app.route("/api/trash", trash);

@@ -14,7 +14,7 @@ import { colors } from '@/theme';
 /** Desktop: every song (stems tuck under their song). */
 export default function Library() {
   const tracks = useLibrary((s) => s.tracks);
-  const watching = useWatcher((s) => !!s.folder);
+  const watching = useWatcher((s) => s.roots.length > 0);
   // The sidebar shows uploads; when it's tucked away (narrow window) show them here.
   const narrow = useWindowDimensions().width < 760;
   return (

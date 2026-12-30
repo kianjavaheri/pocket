@@ -10,6 +10,7 @@ export const shiftKeys = (key: string) => `⇧⌘${key}`;
 export const useBackground = create(() => ({ openAtLogin: false, keepRunning: false }));
 export async function loadBackground(): Promise<void> {}
 export async function setBackground(_patch: { openAtLogin?: boolean; keepRunning?: boolean }): Promise<void> {}
+export async function openOutside(_link: string): Promise<void> {}
 export function installZoomShortcuts() {
   return () => {};
 }

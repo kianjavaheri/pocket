@@ -11,6 +11,7 @@ import { useDroppedFiles } from '@/stores/droppedFiles';
 import { usePlayer } from '@/stores/player';
 import { ui } from '@/stores/ui';
 import { colors } from '@/theme';
+import { forget } from './projectSync';
 import { copyProject, deleteProject, leave, openProject, type Project, renameProject } from './projects';
 import { sourceOf } from './sources';
 import { addFiles, addSong, useEditor } from './store';
@@ -23,9 +24,9 @@ export const pickSong = () =>
     width: 420,
     render: () => (
       <SongPicker
-        onPick={(t) => {
+        onPick={(t, v) => {
           ui.dismiss();
-          if (t.currentVersion) void addSong(t, t.currentVersion);
+          void addSong(t, v);
         }}
       />
     ),
@@ -107,8 +108,8 @@ export function projectMenu(p: Project) {
         separatorBefore: true,
         onPress: () =>
           void ui
-            .confirm({ title: `Delete “${p.name}”?`, message: 'The project is deleted for good. Songs and files you made with it stay.', confirmLabel: 'Delete', destructive: true })
-            .then((yes) => (yes ? deleteProject(p) : undefined)),
+            .confirm({ title: `Delete “${p.name}”?`, message: 'The project is deleted for good, on all your devices. Songs and files you made with it stay.', confirmLabel: 'Delete', destructive: true })
+            .then((yes) => (yes ? forget(p).then(() => deleteProject(p)) : undefined)),
       },
     ],
   });

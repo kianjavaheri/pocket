@@ -3,8 +3,9 @@
 import { X } from 'lucide-react-native';
 import { useState } from 'react';
 
-import { dirOf, nameOf, type Question } from '@/lib/exportFiles';
-import { answered, uploadFiles, useWatcher } from '@/lib/exportWatcher';
+import { dirOf, nameOf, type Question, rootNames } from '@/lib/exportFiles';
+import { answered, rootOf, uploadFiles, useWatcher } from '@/lib/exportWatcher';
+import { leaveOut, saveToFolder, useFolderSongs } from '@/lib/folderSongs';
 import { findTrack, useLibrary } from '@/stores/library';
 import { ui, useUi } from '@/stores/ui';
 import { isAudioFile } from '@/stores/uploads';
@@ -24,6 +25,7 @@ export function FileQuestions() {
   const synced = useLibrary((s) => !!s.lastSync);
   const editing = useUi((s) => s.path === '/editor');
   const [later, setLater] = useState<string[]>([]);
+  const asking = useFolderSongs((s) => s.asking);
   if (!synced || editing) return null;
 
   // Without songs that were deleted, or became a version of another, in the meantime.
@@ -39,14 +41,46 @@ export function FileQuestions() {
     return like.length && findTrack(lib, q.track) ? [{ q, now: { ...q, like } }] : [];
   });
   const top = open[0];
+  const arrived = asking.filter((id) => !later.includes(id) && tracks.some((t) => t.id === id));
+  if (!top && arrived.length)
+    return (
+      <div className="fs-card" role="dialog" aria-label="Where to save new songs" key="arrived">
+        <Arrived ids={arrived} />
+        <button className="fs-later" title="Ask me later" aria-label="Ask me later" onClick={() => setLater((l) => [...l, ...arrived])}>
+          <X size={14} color="currentColor" />
+        </button>
+      </div>
+    );
   if (!top) return null;
   return (
-    <div className="fs-card" role="dialog" aria-label="A question about your export folder" key={idOf(top.q)}>
+    <div className="fs-card" role="dialog" aria-label="A question about your export folders" key={idOf(top.q)}>
       <Ask q={top.q} now={top.now} rest={open.length - 1} others={open.slice(1).map((o) => o.q)} />
       <button className="fs-later" title="Ask me later" aria-label="Ask me later" onClick={() => setLater((l) => [...l, ...open.map((o) => idOf(o.q))])}>
         <X size={14} color="currentColor" />
       </button>
     </div>
+  );
+}
+
+/** Songs from the phone or another computer, with several folders they could go in. */
+function Arrived({ ids }: { ids: string[] }) {
+  const roots = useWatcher((s) => s.roots);
+  const first = useLibrary((s) => findTrack(s, ids[0]!));
+  const names = rootNames(roots);
+  const one = ids.length === 1;
+  return (
+    <>
+      <h3>{one ? `“${first?.title}” isn’t on this computer yet` : `${ids.length} new songs aren’t on this computer yet`}</h3>
+      <p>Which folder should {one ? 'it' : 'they'} go in?</p>
+      <div className="fs-answers">
+        {roots.filter((r) => r.active).map((r) => (
+          <button key={r.path} title={r.path} onClick={() => void saveToFolder(ids, r.path)}>
+            {names.get(r.path)}
+          </button>
+        ))}
+        <button onClick={() => leaveOut(ids)}>Don’t save {one ? 'it' : 'them'}</button>
+      </div>
+    </>
   );
 }
 
@@ -73,8 +107,8 @@ function Ask({ q, now, rest, others }: { q: Question; now: Question; rest: numbe
             disabled={busy}
             onClick={() =>
               void run(async () => {
-                const { files, folder, known } = useWatcher.getState();
-                await uploadFiles(files.filter((f) => isAudioFile(nameOf(f.path)) && dirOf(f.path) !== folder && known.get(f.path)?.skip).map((f) => f.path));
+                const { files, known } = useWatcher.getState();
+                await uploadFiles(files.filter((f) => isAudioFile(nameOf(f.path)) && dirOf(f.path) !== rootOf(f.path) && known.get(f.path)?.skip).map((f) => f.path));
                 answered(q);
               })
             }>
@@ -182,7 +216,7 @@ function Like({ id, busy, onPick }: { id: string; busy: boolean; onPick: () => v
     <button disabled={busy} onClick={onPick}>
       <Cover title={song.title} url={song.coverUrl} size={24} radius={5} />
       <span>
-        Yes, of “{song.title}”<em>{from ? `In ${nameOf(dirOf(from))}` : 'Not from this folder'}</em>
+        Yes, of “{song.title}”<em>{from ? `In ${nameOf(dirOf(from))}` : 'Not from your folders'}</em>
       </span>
     </button>
   );

@@ -1,12 +1,13 @@
 // Actions on many songs at once (select mode in the library and collections, desktop and phone).
 import { autoStatus, type Track, TRACK_STATUSES, type TrackStatus } from '@shared/types';
-import { Check, CircleDot, CloudUpload, FileDown, GitMerge, ImageIcon, Layers, ListPlus, Merge, Minus, Play, Plus, CircleDashed, Tag as TagIcon, Trash2, UserRound } from 'lucide-react-native';
+import { Check, CircleDot, CloudUpload, FileArchive, FileDown, GitMerge, ImageIcon, Layers, ListPlus, Merge, Minus, Play, Plus, RotateCw, Tag as TagIcon, Trash2, UserRound } from 'lucide-react-native';
 import { useMemo } from 'react';
 import { Platform, View } from 'react-native';
 
 import { api, ApiError } from '@/lib/api';
 import { isLocalId } from '@/lib/localLibrary';
 import { canSaveMany } from '@/lib/saveFile';
+import { zipSongs } from '@/lib/zipSongs';
 import { thisDevice } from '@/lib/uploadTo';
 import { useDownloads } from '@/stores/downloads';
 import { findTrack, useLibrary } from '@/stores/library';
@@ -14,13 +15,14 @@ import { usePlayer } from '@/stores/player';
 import { type MenuDialog, type SheetAction, ui } from '@/stores/ui';
 import { colors, tints } from '@/theme';
 import { EditTags, saveFiles, withStems } from './actions';
-import { openAddToCollection } from './collections';
+import { collectionMenu, openAddToCollection } from './collections';
 import { moveToCloud } from './localSongs';
 import { patchAll, tracksOf } from './patchAll';
 import { Text, Touchable } from './primitives';
 import { openProducers, producerMenu } from './producers';
 import { QueueAddIcon } from './QueueIcon';
 import { queueSongs } from './queue';
+import { folderActions } from './saveToFolder';
 import { SheetScroll } from './SheetScroll';
 import { StatusIcon } from './StatusIcon';
 import { openSongInfo, openBulkSongInfo } from './SongInfo';
@@ -44,7 +46,7 @@ function bulkStatusMenu(ids: string[]): MenuDialog {
     title: 'Status',
     subtitle: songs(ids.length),
     actions: [
-      { label: 'Automatic', icon: <CircleDashed size={18} color={colors.textDim} strokeWidth={1.7} />, onPress: () => set('auto') },
+      { label: 'Automatic', icon: <RotateCw size={17} color={colors.textDim} strokeWidth={1.8} />, onPress: () => set('auto') },
       ...TRACK_STATUSES.map((s, i) => ({ label: s.label, icon: <StatusIcon status={s.id} size={18} strokeWidth={1.8} />, separatorBefore: i === 0, onPress: () => set(s.id) })),
     ],
   };
@@ -176,7 +178,7 @@ export function openBulkMenu(ids: string[], { extra = [], done }: { extra?: Shee
   const actions: SheetAction[] = [
     { label: `Play ${songs(n)}`, icon: <Play {...ic} />, onPress: () => bulkPlay(ids) },
     { label: 'Add to queue', icon: <QueueAddIcon {...ic} />, onPress: () => queueSongs(ids) },
-    { label: 'Add to collection…', quick: 'Add to', icon: <ListPlus {...ic} />, onPress: () => openAddToCollection(ids), separatorBefore: true },
+    { label: web ? 'Add to collection' : 'Add to collection…', quick: 'Add to', icon: <ListPlus {...ic} />, submenu: () => collectionMenu(ids), onPress: () => openAddToCollection(ids), separatorBefore: true },
     { label: web ? 'Tags' : 'Tags…', quick: 'Tags', icon: <TagIcon {...ic} />, submenu: () => bulkTagMenu(ids), onPress: () => openBulkTags(ids) },
     { label: web ? 'Status' : 'Status…', quick: 'Status', icon: <CircleDot {...ic} />, submenu: () => bulkStatusMenu(ids), onPress: () => openBulkStatus(ids) },
     { label: web ? 'Produced by' : 'Produced by…', icon: <UserRound {...ic} />, submenu: () => producerMenu(ids), onPress: () => openProducers(ids) },
@@ -184,7 +186,9 @@ export function openBulkMenu(ids: string[], { extra = [], done }: { extra?: Shee
     ...(here.length
       ? [{ label: here.length === n ? 'Upload to the cloud' : `Upload ${here.length} to the cloud`, icon: <CloudUpload {...ic} />, onPress: () => here.forEach(moveToCloud) }]
       : []),
+    ...folderActions(tracks),
     ...(canSaveMany ? [{ label: `Save ${n === 1 ? 'file' : `${n} files`}…`, icon: <FileDown {...ic} />, onPress: () => void saveFiles(tracks) }] : []),
+    { label: 'Download as a zip', icon: <FileArchive {...ic} />, onPress: () => void zipSongs(songs(n), tracks.map((t) => t.id)) },
   ];
   if (movable.length === n && n > 1) {
     actions.push({ label: 'Combine into one song…', icon: <Merge {...ic} />, onPress: () => openCombinePicker(tracks), separatorBefore: true });

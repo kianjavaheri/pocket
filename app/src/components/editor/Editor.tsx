@@ -1,4 +1,5 @@
 import * as E from '@shared/edit';
+import { barAt } from '@shared/bars';
 import { formatDuration } from '@shared/design';
 import { versionFile, versionTag } from '@shared/types';
 import { useFocusEffect } from 'expo-router';
@@ -37,17 +38,20 @@ import { api } from '@/lib/api';
 import { isMacDesktop, modKey } from '@/lib/desktop';
 import { pageKeys } from '@/lib/pageKeys';
 import { kv } from '@/lib/storage';
+import { thisDevice } from '@/lib/uploadTo';
 import { useAuth } from '@/stores/auth';
 import { trackById as songsOf } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
 import { ui } from '@/stores/ui';
 import { colors } from '@/theme';
+import { barClock, gridOfEdit, toggleBars } from './barClock';
 import { pickSong, projectMenu, startWorking, useArrivals, useQuietPlayer } from './common';
 import { installEditorCss } from './css';
 import { ExportButton, exportByKey } from './Export';
 import { clock, DB_MAX, DB_MIN, toDb, toGain, wavePath, when } from './look';
 import { pickFiles } from './pickFiles';
-import { leave, loadProjects, openProject, type Project, saveNow, sizeOf, useProjects } from './projects';
+import { leave, openProject, type Project, saveNow, sizeOf, useProjects } from './projects';
+import { onlyHere, showProjects, useProjectSync } from './projectSync';
 import { type Source, sourceOf } from './sources';
 import {
   addSong,
@@ -61,6 +65,7 @@ import {
   remove,
   removeSilence,
   setClips,
+  shiftLayer,
   sliceAt,
   type Tool,
   toggleMute,
@@ -187,6 +192,10 @@ function onKey(e: KeyboardEvent, view: Timeline | null): boolean {
     case 'ArrowLeft':
     case 'ArrowRight':
       return (seek(position() + (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 0.01 : e.altKey ? 5 : 0.5)), true);
+    case 'ArrowUp':
+    case 'ArrowDown':
+      if (!sel.length) return false;
+      return (shiftLayer(e.key === 'ArrowUp' ? -1 : 1), true);
     case 'PageUp':
     case '+':
     case '=':
@@ -277,7 +286,7 @@ const Pick = () => (
 function Start({ opening, undoable }: { opening: string[]; undoable: boolean }) {
   const list = useProjects((s) => s.list);
   const user = useAuth((s) => s.user?.id);
-  useEffect(() => void loadProjects(), [user]);
+  useEffect(() => void showProjects(), [user]);
   const undoButton = undoable ? (
     <B label="Undo" onClick={undo}>
       <Undo2 size={15} color="currentColor" />
@@ -300,7 +309,7 @@ function Start({ opening, undoable }: { opening: string[]; undoable: boolean }) 
       <div className="ed-hero">
         <Wave />
         <h2>Drop songs or videos here</h2>
-        <p>Cut them into clips, put the clips in order, and save the result as a song or a file. Videos keep only their sound. Nothing is uploaded until you add it to Pocket.</p>
+        <p>Cut them into clips, put the clips in order, and save the result as a song or a file. Videos keep only their sound. Projects are on all your devices.</p>
         <Pick />
         {undoButton}
       </div>
@@ -324,14 +333,21 @@ function Start({ opening, undoable }: { opening: string[]; undoable: boolean }) 
           <Card key={p.id} p={p} />
         ))}
       </div>
-      <p className="ed-foot">Projects save by themselves and stay on this computer.</p>
+      <Foot />
     </div>
   );
+}
+
+function Foot() {
+  const failed = useProjectSync((s) => s.failed);
+  return <p className="ed-foot">{failed ? `Your other devices don’t have the latest yet. ${failed}` : 'Projects save by themselves, on all your devices.'}</p>;
 }
 
 function Card({ p }: { p: Project }) {
   // The first video on the track gives the card its picture.
   const poster = p.edit.clips.map((c) => p.sources.find((s) => s.id === c.src)?.poster).find(Boolean);
+  const local = onlyHere(p);
+  const sending = useProjectSync((s) => s.sending === p.id);
   return (
     <div
       className="ed-project"
@@ -351,6 +367,7 @@ function Card({ p }: { p: Project }) {
           <strong>{p.name}</strong>
           <small>
             {when(p.savedAt)} · {p.edit.clips.length} {p.edit.clips.length === 1 ? 'clip' : 'clips'} · {fmtBytes(Math.max(1024 ** 2, sizeOf(p)))}
+            {local ? <span title={`“${local.name}” in it is only on ${thisDevice}, so the project is too.`}> · only on {thisDevice}</span> : sending ? ' · uploading' : null}
           </small>
         </div>
         <B label="More" className="ed-sq ed-quiet" onClick={(e) => (e.stopPropagation(), projectMenu(p))}>
@@ -365,6 +382,7 @@ function Card({ p }: { p: Project }) {
 function Clips({ p }: { p: Project }) {
   const all = new Map(p.sources.map((s) => [s.id, s]));
   const per = 1000 / (p.length || 1);
+  const rows = p.edit.clips.reduce((n, c) => Math.max(n, (c.lane ?? 0) + 1), 1);
   return (
     <svg viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden>
       {p.edit.clips.map((c) => {
@@ -374,7 +392,7 @@ function Clips({ p }: { p: Project }) {
         const w = Math.max(2, seconds * per - 3);
         const x = c.at * per;
         return (
-          <g key={c.id} opacity={c.muted ? 0.3 : 1} fill={src.color}>
+          <g key={c.id} opacity={c.muted ? 0.3 : 1} fill={src.color} transform={rows > 1 ? `translate(0 ${((c.lane ?? 0) * 100) / rows}) scale(1 ${0.96 / rows})` : undefined}>
             <rect x={x} width={w} height={100} opacity={0.2} />
             <path d={wavePath(src, c, x, w)} />
           </g>
@@ -534,6 +552,8 @@ function SizedScreen() {
     </>
   );
 }
+/** What plays at a moment: the one with a picture, when several do. */
+const clipShown = (edit: E.Edit, at: number) => E.clipAt(edit, at, sourceOf, (c) => !!sourceOf(c.src).video);
 function VideoScreen({ height }: { height: number | null }) {
   const box = useRef<HTMLDivElement>(null);
   const [state, setState] = useState<'picture' | 'none' | 'unreadable'>('picture');
@@ -547,7 +567,7 @@ function VideoScreen({ height }: { height: number | null }) {
       const { edit, peek, playing } = useEditor.getState();
       const at = position();
       // Right on the end counts as the last clip's last picture.
-      const clip = E.clipAt(edit, at, sourceOf) ?? (at > 0 ? E.clipAt(edit, at - 0.02, sourceOf) : undefined);
+      const clip = clipShown(edit, at) ?? (at > 0 ? clipShown(edit, at - 0.02) : undefined);
       const s = peek ? sourceOf(peek.src) : clip ? sourceOf(clip.src) : null;
       const time = peek ? peek.time : clip && s ? clip.in / s.rate + at - clip.at : 0;
       const el = s?.video?.el ?? null;
@@ -601,7 +621,7 @@ function Toolbar({ view }: { view: Timeline | null }) {
         <Magnet size={14} color="currentColor" />
         <span className="ed-word">Snap</span>
       </B>
-      <B label="Keep the clips together, without gaps" aria-pressed={joined} className={joined ? 'ed-on' : ''} onClick={() => change(E.setJoined(useEditor.getState().edit, !joined, sourceOf))}>
+      <B label="Keep the clips together, without gaps (on the first layer)" aria-pressed={joined} className={joined ? 'ed-on' : ''} onClick={() => change(E.setJoined(useEditor.getState().edit, !joined, sourceOf))}>
         <FoldHorizontal size={14} color="currentColor" />
         <span className="ed-word">No gaps</span>
       </B>
@@ -641,7 +661,7 @@ function Track({ onView }: { onView: (v: Timeline | null) => void }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [number, setNumber] = useState<{ id: string; x: number; y: number; n: number } | null>(null);
   useEffect(() => {
-    const t = new Timeline(canvas.current!, (c, x, y) => setNumber({ id: c.id, x, y, n: useEditor.getState().edit.clips.findIndex((k) => k.id === c.id) + 1 }));
+    const t = new Timeline(canvas.current!, (c, x, y) => setNumber({ id: c.id, x, y, n: E.numberOf(useEditor.getState().edit, c.id) }));
     onView(t);
     return () => {
       onView(null);
@@ -694,6 +714,9 @@ function Info() {
           </span>
           <span>
             <kbd>Drag an edge</kbd>Trim
+          </span>
+          <span>
+            <kbd>Drag down</kbd>Play over the others
           </span>
           <span>
             <kbd>Right-click</kbd>Delete
@@ -762,6 +785,8 @@ function Transport() {
   /** Stopped somewhere on the way: the next press goes back to the beginning. */
   const [back, setBack] = useState(false);
   const total = E.totalOf(edit, sourceOf);
+  const known = gridOfEdit(edit);
+  const grid = useEditor((s) => s.bars) ? known : null;
   useEffect(() => {
     let frame = 0;
     let last = '';
@@ -770,17 +795,25 @@ function Transport() {
       frame = requestAnimationFrame(draw);
       const on = !useEditor.getState().playing && position() > 0.001;
       if (on !== was) setBack((was = on));
-      const now = clock(position(), 2);
+      const now = grid ? barClock(grid, position()) : clock(position(), 2);
       if (now !== last && time.current) time.current.textContent = last = now;
     };
     draw();
     return () => cancelAnimationFrame(frame);
-  }, []);
+  }, [grid]);
   return (
     <div className="ed-bar">
-      <div className="ed-time">
-        <span ref={time} />
-        <small>/ {clock(total, 2)}</small>
+      <div className="ed-row">
+        <button
+          type="button"
+          className="ed-time"
+          disabled={!known}
+          title={!known ? 'The bars of this audio aren’t known' : grid ? 'Bar and beat. Click for the time' : 'Click for bars and beats'}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={toggleBars}>
+          <span ref={time} />
+          <small>/ {grid ? `${barAt(grid, total - 0.05)} bars` : clock(total, 2)}</small>
+        </button>
       </div>
       <div className="ed-row" style={{ gap: 12 }}>
         <B label={some ? 'Loop the selected clips' : 'Loop'} keys="L" aria-pressed={loop} className={`ed-loop ${loop ? 'ed-on' : ''}`} onClick={() => useEditor.setState({ loop: !loop })}>

@@ -59,7 +59,9 @@ export function Text({ variant = 'body', style, ...rest }: TextProps & { variant
 
 /** On the color of a cover (the top of a song's page on a computer), pills and buttons are a shade of that. */
 export const OnColor = createContext(false);
-export const SHADE = 'rgba(0,0,0,0.27)';
+export const SHADE = 'rgba(0,0,0,0.22)';
+/** The small tools and times by a waveform. On a cover's color the usual gray is hard to read. */
+export const useToolInk = () => (useContext(OnColor) ? 'rgba(255,255,255,0.88)' : '#C9C7C1');
 
 /** Pressable with a subtle opacity response and web hover. */
 export function Touchable({
@@ -144,6 +146,7 @@ export function Button({
   size = web ? 'sm' : 'md',
   pill = !web,
   autoFocus,
+  joined,
 }: {
   title: string;
   /** The tooltip on a computer. */
@@ -157,6 +160,8 @@ export function Button({
   /** Fully rounded ends. Always so on the phone. */
   pill?: boolean;
   autoFocus?: boolean;
+  /** Something goes on right behind it (SplitButton). */
+  joined?: boolean;
 }) {
   const onColor = useContext(OnColor);
   const bg = { primary: colors.accent, secondary: onColor ? SHADE : colors.surfaceHigh, danger: '#3A1E1C', ghost: 'transparent' }[variant];
@@ -167,16 +172,29 @@ export function Button({
     if (autoFocus && web) ref.current?.focus();
   }, [autoFocus]);
   return (
-    <Touchable onPress={onPress} hint={hint} disabled={disabled || loading} haptics ref={ref} style={[size === 'sm' ? styles.buttonSm : styles.button, size === 'sm' && pill && styles.pill, { backgroundColor: bg }]}>
+    <Touchable onPress={onPress} hint={hint} disabled={disabled || loading} haptics ref={ref} style={[size === 'sm' ? styles.buttonSm : styles.button, size === 'sm' && pill && styles.pill, joined && { borderTopRightRadius: 0, borderBottomRightRadius: 0 }, { backgroundColor: bg }]}>
       {loading ? (
         <ActivityIndicator color={fg} />
       ) : (
         <View style={styles.buttonInner}>
           {icon}
-          <Text style={{ color: fg, fontFamily: fonts.semibold, fontSize: size === 'sm' ? 13 : 15 }}>{title}</Text>
+          <Text style={{ color: fg, fontFamily: onColor && variant === 'secondary' ? fonts.medium : fonts.semibold, fontSize: size === 'sm' ? 13 : 15 }}>{title}</Text>
         </View>
       )}
     </Touchable>
+  );
+}
+
+/** Two in one: what it does, and at its end a small one for how. */
+export function SplitButton({ side, ...main }: Omit<Parameters<typeof Button>[0], 'variant' | 'size' | 'pill' | 'joined'> & { side: { label: string; hint: string; icon: ReactNode; onPress: () => void } }) {
+  const onColor = useContext(OnColor);
+  return (
+    <View style={{ flexDirection: 'row', gap: 1 }}>
+      <Button {...main} variant="secondary" size="sm" pill={false} joined />
+      <Touchable onPress={side.onPress} accessibilityLabel={side.label} hint={side.hint} style={[styles.buttonSm, { paddingHorizontal: 9, borderTopLeftRadius: 0, borderBottomLeftRadius: 0, backgroundColor: onColor ? SHADE : colors.surfaceHigh }]}>
+        {side.icon}
+      </Touchable>
+    </View>
   );
 }
 

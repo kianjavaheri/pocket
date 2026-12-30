@@ -1,23 +1,26 @@
 // Small pieces of the track page: status, tempo/key, file info, A/B and loop controls.
 import { useContext } from 'react';
 import { barAt, barStart, barText, gridOf, loopFrom, MAX_MARKER_NAME, NO_BARS, roundBpm, tempoOf, tidyMarkers } from '@shared/bars';
-import { autoStatus, type BarInfo, parseKey, shortKey, STATUS_COLORS, TRACK_STATUSES, type Track, type TrackStatus, type TrackVersion, versionFile, versionTag } from '@shared/types';
-import { ArrowLeftRight, Info, CircleDashed, Scissors } from 'lucide-react-native';
+import { autoStatus, type BarInfo, parseKey, shortKey, STATUS_COLORS, TRACK_STATUSES, type Track, type TrackStatus, type TrackVersion, versionFile } from '@shared/types';
+import { Info, Plus, RotateCw, Scissors } from 'lucide-react-native';
 import { ActivityIndicator, Platform, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 
 import { api, ApiError } from '@/lib/api';
+import { modKey } from '@/lib/desktop';
+import { isPhoneBrowser } from '@/lib/device';
 import { fillBars } from '@/lib/fileBars';
 import { trackById, useLibrary } from '@/stores/library';
 import { keepVersion, persistVersionPatch, usePlayer } from '@/stores/player';
 import { type MenuDialog, ui } from '@/stores/ui';
 import { colors, fonts, formatDuration } from '@/theme';
 import { useBarsShown } from './barsShown';
-import { OnColor, SHADE, Text, Touchable } from './primitives';
+import { OnColor, SHADE, Text, Touchable, useToolInk } from './primitives';
 import { StatusIcon } from './StatusIcon';
 import { trimSilence, useTrimming } from './trimming';
 
 const web = Platform.OS === 'web';
+const altKey = modKey === '⌘' ? '⌥ Option' : 'Alt';
 const report = (e: unknown) => ui.toast(e instanceof ApiError ? e.message : 'Something went wrong.');
 
 export const statusLabel = (s: TrackStatus) => TRACK_STATUSES.find((x) => x.id === s)?.label ?? s;
@@ -67,7 +70,7 @@ export function statusMenu({ id, ...rest }: Track): MenuDialog {
     actions: [
       {
         label: `Automatic · ${statusLabel(autoStatus(track.versionCount, track.currentVersion?.durationMs))}`,
-        icon: <CircleDashed size={18} color={colors.textDim} strokeWidth={1.7} />,
+        icon: <RotateCw size={17} color={colors.textDim} strokeWidth={1.8} />,
         selected: track.statusAuto,
         onPress: () => void set('auto'),
       },
@@ -144,10 +147,8 @@ export function openTempoKeyMenu(trackId: string, v: TrackVersion, onChanged?: (
         separatorBefore: true,
         onPress: async () => {
           if (!bpm) return ui.toast('Set the BPM first.');
-          const s = await ui.prompt({ title: 'Bar 1 starts at (seconds)', initial: String(bars.startMs != null ? bars.startMs / 1000 : 0), placeholder: '0 if the song starts right away', confirmLabel: 'Save' });
-          if (s == null) return;
-          const n = Number(s.replace(',', '.'));
-          if (!s.trim() || !(Math.abs(n) <= 3600)) return ui.toast('Try a number of seconds, like 0 or 1.25.');
+          const n = await askStart(bars.startMs != null ? bars.startMs / 1000 : 0);
+          if (n === null) return;
           void saveBars({ startMs: Math.round(n * 1000) });
         },
       },
@@ -226,10 +227,11 @@ function openSections(v: TrackVersion, bars: BarInfo, save: (patch: Partial<BarI
 // ---------------------------------------------------------------- file info (loudness lives here)
 
 export function InfoButton({ version, size = web ? 15 : 19 }: { version?: TrackVersion | null; size?: number }) {
+  const ink = useToolInk();
   if (!version) return null;
   return (
     <Touchable onPress={() => openInfo(version)} accessibilityLabel="File info" hitSlop={8}>
-      <Info size={size} color={colors.textDim} strokeWidth={1.7} />
+      <Info size={size} color={ink} strokeWidth={1.9} />
     </Touchable>
   );
 }
@@ -271,24 +273,6 @@ function openInfo(v: TrackVersion) {
   });
 }
 
-// ---------------------------------------------------------------- A/B
-
-/**
- * One small pill: "⇄ v3". Tap to hear the other version at the same playhead.
- * The partner is whichever version you came from (or the previous version to start).
- */
-export function ABPill({ partner, label, onPress }: { partner?: TrackVersion; /** Instead of its number. */ label?: string; onPress: () => void }) {
-  if (!partner) return null;
-  return (
-    <Touchable onPress={onPress} haptics accessibilityLabel={label ? `Back to the ${label.toLowerCase()}` : `Switch to ${partner.label || `version ${partner.versionNumber}`}`} hitSlop={8}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, height: web ? 20 : 24, paddingHorizontal: web ? 7 : 9, borderRadius: 12, backgroundColor: colors.surface }}>
-        <ArrowLeftRight size={web ? 11 : 13} color={colors.textDim} strokeWidth={2} />
-        <Text style={{ fontFamily: fonts.medium, fontSize: web ? 11.5 : 12.5, color: '#B9B7B1' }}>{label ?? versionTag(partner)}</Text>
-      </View>
-    </Touchable>
-  );
-}
-
 // ---------------------------------------------------------------- loop
 
 /** Default loop: 8 whole bars from the one the playhead is in. Without known bars, that long at the detected tempo (else 15 s) from the playhead. */
@@ -312,23 +296,102 @@ function LoopIcon({ size, color, strokeWidth }: { size: number; color: string; s
   );
 }
 
-/** Bar lines on the waveform, on or off. Not there when the bars aren't known. */
+/** Bar lines on the waveform, on or off. Isn't there when the bars aren't known (AddBarsButton). */
 export function BarsButton({ version, size = web ? 16 : 19 }: { version?: TrackVersion | null; size?: number }) {
   const { on, toggle } = useBarsShown();
+  const ink = useToolInk();
   if (!gridOf(version)) return null;
-  const color = on ? colors.accent : colors.textDim;
+  const color = on ? colors.on : ink;
   return (
-    <Touchable onPress={toggle} haptics accessibilityLabel={on ? 'Hide bar lines' : 'Show bar lines'} accessibilityState={{ selected: on }} hitSlop={8}>
-      <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={on ? 2.2 : 1.7} strokeLinecap="round">
-        <Path d="M3 5v14M9 9.5v5M15 5v14M21 9.5v5" />
+    <Touchable
+      onPress={toggle}
+      haptics
+      accessibilityLabel={on ? 'Hide bar lines' : 'Show bar lines'}
+      accessibilityState={{ selected: on }}
+      hint={on ? 'Hide the bar lines and numbers' : 'Show the bar lines and numbers'}
+      hitSlop={8}
+      style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+      {/* A ruler, like the one with the bar numbers over a playlist. */}
+      <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={on ? 2.2 : 1.9} strokeLinecap="round">
+        <Path d="M2.5 6h19M4 6v13M12 6v13M20 6v13M8 6v6M16 6v6" />
       </Svg>
+      {web && !isPhoneBrowser ? <Text style={{ fontFamily: fonts.medium, fontSize: 12, color }}>Bars</Text> : null}
     </Touchable>
   );
+}
+
+/** For a file that doesn't say where its bars are: only that is asked, and then BarsButton takes its place. */
+export function AddBarsButton({ trackId, version, onChanged }: { trackId: string; version?: TrackVersion | null; onChanged?: (v: TrackVersion) => void }) {
+  const ink = useToolInk();
+  if (!version || gridOf(version)) return null;
+  return (
+    <Touchable onPress={() => void addBars(trackId, version, onChanged)} accessibilityLabel="Add bars" hint="This file doesn’t say where its bars are. Say where bar 1 starts to see them" hitSlop={8} style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+      <Plus size={15} color={ink} strokeWidth={2} />
+      <Text style={{ fontFamily: fonts.medium, fontSize: 12, color: ink }}>Add bars</Text>
+    </Touchable>
+  );
+}
+
+async function addBars(trackId: string, version: TrackVersion, onChanged?: (v: TrackVersion) => void) {
+  const save = async (patch: Parameters<typeof persistVersionPatch>[2]) => {
+    const next = await persistVersionPatch(trackId, version.id, patch);
+    if (next) onChanged?.(next);
+    else ui.toast('Could not save.');
+    return next;
+  };
+  const player = usePlayer.getState();
+  const here = player.queue[player.index]?.version.id === version.id ? player.position : 0;
+  let v = version;
+  if (!tempoOf(v)) {
+    const bpm = await askBpm('');
+    const next = bpm && (await save({ bpm }));
+    if (!next) return;
+    v = next;
+  }
+  const from = (seconds: number) => {
+    if (!useBarsShown.getState().on) useBarsShown.getState().toggle();
+    void save({ bars: { ...(v.bars ?? NO_BARS), startMs: Math.round(seconds * 1000), manual: true } });
+  };
+  ui.actions({
+    title: 'Where does bar 1 start?',
+    subtitle: `The bars are counted at ${tempoOf(v)} BPM`,
+    actions: [
+      { label: 'At the very beginning', onPress: () => from(0) },
+      ...(here >= 0.05 ? [{ label: `At the playhead (${here.toFixed(2)} s)`, onPress: () => from(here) }] : []),
+      {
+        label: 'At another moment…',
+        onPress: async () => {
+          const at = await askStart(0);
+          if (at !== null) from(at);
+        },
+      },
+    ],
+  });
+}
+
+/** Null: nothing (usable) was typed. */
+async function askBpm(initial: string): Promise<number | null> {
+  const s = await ui.prompt({ title: 'BPM', initial, placeholder: 'e.g. 140', confirmLabel: 'Save' });
+  if (s == null) return null;
+  const n = Number(s.replace(',', '.'));
+  if (n >= 30 && n <= 300) return roundBpm(n);
+  ui.toast('BPM should be between 30 and 300.');
+  return null;
+}
+/** In seconds. */
+async function askStart(initial: number): Promise<number | null> {
+  const s = await ui.prompt({ title: 'Bar 1 starts at (seconds)', initial: String(initial), placeholder: '0 if the song starts right away', confirmLabel: 'Save' });
+  if (s == null) return null;
+  const n = Number(s.replace(',', '.'));
+  if (s.trim() && Math.abs(n) <= 3600) return n;
+  ui.toast('Try a number of seconds, like 0 or 1.25.');
+  return null;
 }
 
 /** Cuts the silence off the start and end of what's shown, as a new version. */
 export function TrimButton({ track, version, size = web ? 15 : 19 }: { track: Track; version?: TrackVersion | null; size?: number }) {
   const busy = useTrimming((s) => s.id === track.id);
+  const ink = useToolInk();
   if (!version) return null;
   return (
     <Touchable
@@ -339,7 +402,7 @@ export function TrimButton({ track, version, size = web ? 15 : 19 }: { track: Tr
       hint={busy ? 'Trimming…' : 'Cut the silence off the start and end. The original stays'}
       hitSlop={8}
       style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
-      {busy ? <ActivityIndicator size="small" color={colors.textDim} style={{ transform: [{ scale: size / 22 }] }} /> : <Scissors size={size} color={colors.textDim} strokeWidth={1.7} />}
+      {busy ? <ActivityIndicator size="small" color={colors.textDim} style={{ transform: [{ scale: size / 22 }] }} /> : <Scissors size={size} color={ink} strokeWidth={1.9} />}
     </Touchable>
   );
 }
@@ -349,16 +412,20 @@ export function LoopButton({ trackId, position, duration, version, size = web ? 
   const grid = gridOf(version);
   const barsOn = useBarsShown((s) => s.on);
   const on = !!loop;
+  const ink = useToolInk();
+  /** The ends go from bar to bar. */
+  const snaps = !!grid && barsOn && web && !isPhoneBrowser;
   return (
     <Touchable
       onPress={() => usePlayer.getState().setLoop(on || !duration ? null : defaultLoop(trackId, position, duration, version))}
       haptics
       accessibilityLabel={on ? 'Stop looping' : 'Loop a section'}
+      hint={`${on ? 'Stop looping' : 'Loop a section'}${snaps ? `. Its ends go from bar to bar. Hold ${altKey} while you drag one to put it anywhere` : ''}`}
       hitSlop={8}
       style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-      <LoopIcon size={size} color={on ? colors.accent : colors.textDim} strokeWidth={on ? 2.2 : 1.7} />
+      <LoopIcon size={size} color={on ? colors.accent : ink} strokeWidth={on ? 2.2 : 1.9} />
       {loop ? (
-        <Text style={{ fontSize: web ? 11.5 : 12.5, color: colors.text, fontVariant: ['tabular-nums'] }}>
+        <Text style={{ fontSize: web ? 12 : 12.5, color: colors.text, fontVariant: ['tabular-nums'] }}>
           {grid && barsOn ? barText(grid, loop.start, loop.end) : `${formatDuration(loop.start * 1000)}–${formatDuration(loop.end * 1000)}`}
         </Text>
       ) : null}

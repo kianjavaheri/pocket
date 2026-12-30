@@ -145,7 +145,7 @@ export interface Grid {
 	/** Length of a bar. */
 	bar: number;
 }
-type Timed = Pick<TrackVersion, "bpm" | "bpmManual" | "bars">;
+export type Timed = Pick<TrackVersion, "bpm" | "bpmManual" | "bars"> & { durationMs?: number | null };
 
 /** Null when the tempo or bar 1 isn't known: better no bars than wrong ones. */
 export function gridOf(v: Timed | null | undefined): Grid | null {
@@ -226,14 +226,36 @@ function pairs(a: SongMarker[], b: SongMarker[]): [number, number][] {
 	return out.sort((p, q) => p[0] - q[0]);
 }
 
+/** The tempo is written in the file or typed, not measured from the sound. */
+export const surelyTimed = (v: Timed | null | undefined) => !!tempoOf(v) && !!(v?.bars?.bpm || v?.bpmManual);
+
+/**
+ * How long a beat of `to` takes, next to one of `from`. Many files don't say where bar 1 is; their tempo alone is enough
+ * for this. A measured tempo can be a little off, or half or double the real one: how long both are settles that.
+ */
+export function stretch(from: Timed | null | undefined, to: Timed | null | undefined): number {
+	const [g, h] = [gridOf(from), gridOf(to)];
+	const sure = surelyTimed(from) && surelyTimed(to);
+	if (g && h && sure) return h.bar / g.bar;
+	const [a, b] = [tempoOf(from), tempoOf(to)];
+	if (!a || !b) return 1;
+	if (sure) return a / b;
+	if (Math.abs(a - b) <= 1 || sameLength(from?.durationMs, to?.durationMs)) return 1;
+	if (!from?.durationMs || !to?.durationMs) return a / b;
+	const longer = to.durationMs / from.durationMs;
+	const off = (x: number) => Math.abs(Math.log(x / longer));
+	return [a / b, (2 * a) / b, a / b / 2].reduce((best, x) => (off(x) < off(best) - 0.01 ? x : best));
+}
+
 /**
  * Where a moment in one version is in another: the same bar of the same section, so a longer intro
- * doesn't matter. Without sections in common it's the same bar number, and without bars the same time.
+ * doesn't matter. Without sections in common it's the same bar number. Without a known bar 1 the files are taken to
+ * start together (as FL's exports do), and it's as many beats in. Only without a tempo it's the same time.
  */
 export function mapTime(t: number, from: Timed | null | undefined, to: Timed | null | undefined): number {
 	if (!from || !to || from === to) return t;
 	const [g, h] = [gridOf(from), gridOf(to)];
-	const speed = g && h ? h.bar / g.bar : 1;
+	const speed = stretch(from, to);
 	const same = pairs(from.bars?.markers ?? [], to.bars?.markers ?? []);
 	const origin: [number, number] = g && h ? [g.start, h.start] : [0, 0];
 	// The start of the song goes with the start of the song.
@@ -252,7 +274,6 @@ export function mapTime(t: number, from: Timed | null | undefined, to: Timed | n
 
 /** A loop in another version: starts at the same spot and stays as many bars long. */
 export function mapLoop<L extends { start: number; end: number }>(loop: L, from: Timed | null | undefined, to: Timed | null | undefined): L {
-	const [g, h] = [gridOf(from), gridOf(to)];
 	const start = mapTime(loop.start, from, to);
-	return { ...loop, start, end: start + (loop.end - loop.start) * (g && h ? h.bar / g.bar : 1) };
+	return { ...loop, start, end: start + (loop.end - loop.start) * (from && to && from !== to ? stretch(from, to) : 1) };
 }

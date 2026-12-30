@@ -84,7 +84,8 @@ export function startTrackDrag(e: PointerEvent, track: Track, onGap?: (gap: numb
       document.body.style.setProperty('-webkit-user-select', 'none');
       document.body.style.setProperty('cursor', 'grabbing');
     }
-    const hit = hitTest(ev.clientX, ev.clientY);
+    // One that is not here has no page to open.
+    const hit = track.onlyOn ? { overGroup: null, overStrip: false } : hitTest(ev.clientX, ev.clientY);
     useTrackDrag.setState({ track, x: ev.clientX, y: ev.clientY, ...hit, gap: onGap ? gapAt(ev.clientX, ev.clientY) : null });
   };
 

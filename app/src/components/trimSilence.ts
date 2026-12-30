@@ -90,7 +90,7 @@ export async function trimSilence(track: Track, version: TrackVersion) {
     const early = Math.round((from / source.rate) * 1000);
     const clip = { ...E.wholeClip(source), in: from, out: to };
     const edit: E.Edit = { ...E.EMPTY, clips: [clip], sources: [source.id] };
-    const file = await maker()(edit, `${stripAudioExt(version.filename).replace(/ trimmed$/i, '')} trimmed`, () => {});
+    const { file } = await maker()(edit, `${stripAudioExt(version.filename).replace(/ trimmed$/i, '')} trimmed`, () => {}, 'wav');
     letGo(source.id);
     source = null;
 

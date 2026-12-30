@@ -72,3 +72,12 @@ setUnauthorizedHandler(() => {
   // Session revoked/expired server-side.
   void useAuth.getState().signOut();
 });
+
+// In a browser, someone who isn't signed in gets the landing page at "/" (api/src/landing.ts). This is how the server knows.
+if (Platform.OS === 'web' && !isDesktop) {
+  useAuth.subscribe(({ status }, before) => {
+    if (status === before.status || status === 'loading') return;
+    const secureOnly = window.location.protocol === 'https:' ? '; secure' : '';
+    document.cookie = `pocket_app=1; path=/; max-age=${status === 'signedIn' ? 365 * 24 * 3600 : 0}; samesite=lax${secureOnly}`;
+  });
+}

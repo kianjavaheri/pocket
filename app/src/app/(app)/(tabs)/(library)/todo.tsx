@@ -1,6 +1,6 @@
 import { barText, gridOf } from '@shared/bars';
 import { type Note, type Track, type TrackVersion, versionTag } from '@shared/types';
-import { router, useFocusEffect } from 'expo-router';
+import { useFocusEffect } from 'expo-router';
 import { Check, ChevronRight } from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
 import { Platform, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
@@ -8,13 +8,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useBottomChrome } from '@/components/bottomChrome';
 import { Cover } from '@/components/Cover';
+import { openSong, playAt } from '@/components/noteJump';
 import { PageTitle } from '@/components/PageTitle';
 import { Text, Touchable } from '@/components/primitives';
-import { openTrackSheet } from '@/components/TrackSheet';
 import { api } from '@/lib/api';
 import { pointsOf, setPointDone, type TodoPoint } from '@/lib/points';
 import { useLibrary } from '@/stores/library';
-import { usePlayer } from '@/stores/player';
 import { usePullToRefresh } from '@/components/pullToRefresh';
 import { useTodos } from '@/stores/todos';
 import { colors, fonts, formatDuration } from '@/theme';
@@ -104,7 +103,7 @@ export default function TodoScreen() {
 
         {ordered.map(({ track, notes, points }) => (
           <View key={track.id} style={{ marginBottom: web ? 18 : 16 }}>
-            <Touchable onPress={() => openTrack(track)} style={styles.groupHead} accessibilityLabel={`Open ${track.title}`}>
+            <Touchable onPress={() => openSong(track)} style={styles.groupHead} accessibilityLabel={`Open ${track.title}`}>
               <Cover title={track.title} url={track.coverUrl} size={web ? 24 : 28} radius={5} />
               <Text numberOfLines={1} style={styles.groupTitle}>
                 {track.title}
@@ -115,7 +114,7 @@ export default function TodoScreen() {
               <TodoRow key={n.id} note={n} track={track} from={versions[track.id]?.find((v) => v.id === n.versionId)} />
             ))}
             {points.map((p) => (
-              <Touchable key={p.key} onPress={() => openTrack(track)} hint="Open the song" style={styles.row}>
+              <Touchable key={p.key} onPress={() => openSong(track)} hint="Open the song" style={styles.row}>
                 <Tick
                   done={p.done}
                   onPress={() => {
@@ -146,7 +145,7 @@ function TodoRow({ note, track, from }: { note: Note; track: Track; from?: Track
     : note.endMs != null ? `${formatDuration(note.atMs)}–${formatDuration(note.endMs)}` : formatDuration(note.atMs);
   const extra = [older ? `On ${from ? versionTag(from) : 'an older version'}` : null, note.authorName].filter(Boolean).join(' · ');
   return (
-    <Touchable onPress={() => playAt(track, note, version ?? undefined)} onLongPress={() => openTrack(track)} hint="Play from here" style={styles.row}>
+    <Touchable onPress={() => playAt(track, note, version ?? undefined)} onLongPress={() => openSong(track)} hint="Play from here" style={styles.row}>
       <Tick done={done} onPress={() => void useTodos.getState().setDone(note, !done)} />
       <View style={{ flex: 1, minWidth: 0 }}>
         <Text style={[styles.body, done && styles.done]}>{note.body}</Text>
@@ -166,24 +165,6 @@ function Tick({ done, onPress }: { done: boolean; onPress: () => void }) {
       </View>
     </Touchable>
   );
-}
-
-function openTrack(track: Track) {
-  if (web || !openTrackSheet(track.id)) router.push(`/track/${track.id}`);
-}
-
-/** Jump to the note: play the version it's about from that spot, and open the song. */
-function playAt(track: Track, note: Note, version = track.currentVersion) {
-  const player = usePlayer.getState();
-  const at = note.atMs / 1000;
-  const on = player.queue[player.index];
-  if (on?.trackId === track.id && on.version.id === version?.id) {
-    player.seek(at);
-    if (!player.playing && !player.buffering) player.toggle();
-  } else if (version) {
-    void player.playVersion(track.id, version, at);
-  }
-  openTrack(track);
 }
 
 const styles = StyleSheet.create({

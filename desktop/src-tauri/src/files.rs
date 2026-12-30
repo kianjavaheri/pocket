@@ -1,9 +1,9 @@
-//! The Files page: what's in the export folder, and moving, renaming and deleting there. The page
-//! names the folder it's showing (`root`) with every change, and nothing outside it is touched.
+//! The Files page: what's in the export folders, and moving, renaming and deleting there. The page
+//! names the folders it's watching (`roots`) with every change, and nothing outside them is touched.
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 
 /// Beyond this the folder is something else (a whole drive?): the page says it isn't all there.
 const MOST: usize = 20_000;
@@ -80,11 +80,12 @@ pub fn scan_folder(root: String) -> Result<Scan, String> {
   Ok(out)
 }
 
-/// Below the folder on the page, and not the folder itself.
-fn inside<'a>(root: &str, path: &'a str) -> Result<&'a Path, String> {
+/// Below one of the watched folders, and not such a folder itself.
+fn inside<'a>(roots: &[String], path: &'a str) -> Result<&'a Path, String> {
   let p = Path::new(path);
   let plain = p.is_absolute() && !p.components().any(|c| matches!(c, Component::ParentDir | Component::CurDir));
-  if plain && !root.is_empty() && p != Path::new(root) && p.starts_with(root) { Ok(p) } else { Err("That isn’t in your export folder.".into()) }
+  let below = |root: &String| !root.is_empty() && p != Path::new(root) && p.starts_with(root);
+  if plain && roots.iter().any(below) && !roots.iter().any(|r| p == Path::new(r)) { Ok(p) } else { Err("That isn’t in your export folders.".into()) }
 }
 
 fn said(e: std::io::Error) -> String {
@@ -98,8 +99,8 @@ fn said(e: std::io::Error) -> String {
 
 /// Move or rename. Never replaces anything.
 #[tauri::command(async)]
-pub fn move_path(root: String, from: String, to: String) -> Result<(), String> {
-  let (a, b) = (inside(&root, &from)?, inside(&root, &to)?);
+pub fn move_path(roots: Vec<String>, from: String, to: String) -> Result<(), String> {
+  let (a, b) = (inside(&roots, &from)?, inside(&roots, &to)?);
   if a == b {
     return Ok(());
   }
@@ -111,19 +112,72 @@ pub fn move_path(root: String, from: String, to: String) -> Result<(), String> {
   if b.symlink_metadata().is_ok() && !same {
     return Err("There’s already something with that name there.".into());
   }
-  fs::rename(a, b).map_err(said)
+  match fs::rename(a, b) {
+    Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => to_other_disk(a, b),
+    done => done.map_err(said),
+  }
+}
+
+/// A move between two folders on different disks: copied under a hidden name first, and only when all of
+/// it is there does it get its name and does the first one go.
+fn to_other_disk(from: &Path, to: &Path) -> Result<(), String> {
+  let name = to.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+  let part = to.with_file_name(format!(".pocket-{}-{name}", std::process::id()));
+  let moved = copy_all(from, &part).and_then(|()| {
+    if to.symlink_metadata().is_ok() {
+      return Err(std::io::ErrorKind::AlreadyExists.into());
+    }
+    fs::rename(&part, to)
+  });
+  if let Err(e) = moved {
+    let _ = remove_all(&part);
+    return Err(said(e));
+  }
+  // It's in both places when this doesn't work: said, and nothing is lost.
+  remove_all(from).map_err(|e| format!("It was copied, but the first one couldn’t be removed. {}", said(e)))
+}
+
+fn remove_all(path: &Path) -> std::io::Result<()> {
+  if path.symlink_metadata()?.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) }
+}
+
+fn copy_all(from: &Path, to: &Path) -> std::io::Result<()> {
+  let meta = from.symlink_metadata()?;
+  if meta.is_dir() {
+    fs::create_dir(to)?;
+    for entry in fs::read_dir(from)? {
+      let entry = entry?;
+      copy_all(&entry.path(), &to.join(entry.file_name()))?;
+    }
+    return Ok(());
+  }
+  if !meta.is_file() {
+    return Err(std::io::Error::other("There’s a link in it, which only your computer can move to another disk."));
+  }
+  if fs::copy(from, to)? != meta.len() {
+    return Err(std::io::Error::other("Not all of it was copied."));
+  }
+  // The date says which export a file is.
+  fs::File::options().write(true).open(to)?.set_modified(meta.modified()?)
+}
+
+/// A song Pocket put here keeps the date it was exported on, so any computer recognizes the file.
+#[tauri::command(async)]
+pub fn set_file_date(roots: Vec<String>, path: String, ms: u64) -> Result<(), String> {
+  let file = fs::File::options().write(true).open(inside(&roots, &path)?).map_err(said)?;
+  file.set_modified(UNIX_EPOCH + Duration::from_millis(ms)).map_err(said)
 }
 
 #[tauri::command(async)]
-pub fn make_folder(root: String, path: String) -> Result<(), String> {
-  fs::create_dir(inside(&root, &path)?).map_err(said)
+pub fn make_folder(roots: Vec<String>, path: String) -> Result<(), String> {
+  fs::create_dir(inside(&roots, &path)?).map_err(said)
 }
 
 /// To the Trash (the Recycle Bin), so it can be put back from there.
 #[tauri::command(async)]
-pub fn move_to_trash(root: String, paths: Vec<String>) -> Result<(), String> {
+pub fn move_to_trash(roots: Vec<String>, paths: Vec<String>) -> Result<(), String> {
   for p in &paths {
-    inside(&root, p)?;
+    inside(&roots, p)?;
   }
   #[allow(unused_mut)]
   let mut bin = trash::TrashContext::new();
@@ -141,9 +195,9 @@ pub fn move_to_trash(root: String, paths: Vec<String>) -> Result<(), String> {
 
 /// Shows it in Finder or Explorer.
 #[tauri::command(async)]
-pub fn reveal(root: String, path: String) -> Result<(), String> {
-  if path != root {
-    inside(&root, &path)?;
+pub fn reveal(roots: Vec<String>, path: String) -> Result<(), String> {
+  if !roots.contains(&path) {
+    inside(&roots, &path)?;
   }
   if !Path::new(&path).exists() {
     return Err("It isn’t there any more.".into());
@@ -157,16 +211,38 @@ pub fn reveal(root: String, path: String) -> Result<(), String> {
     std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{path}\"")).spawn()
   };
   #[cfg(not(any(windows, target_os = "macos")))]
-  let started = std::process::Command::new("xdg-open").arg(Path::new(&path).parent().unwrap_or(Path::new(&root))).spawn();
+  let started = std::process::Command::new("xdg-open").arg(Path::new(&path).parent().unwrap_or(Path::new("/"))).spawn();
   started.map(|mut child| {
     std::thread::spawn(move || child.wait());
   }).map_err(said)
 }
 
+/// A link the owner wrote down, in their browser. Only web pages: never a file or another app.
+#[tauri::command(async)]
+pub fn open_link(link: String) -> Result<(), String> {
+  if !is_web_page(&link) {
+    return Err("That isn’t a link to a web page.".into());
+  }
+  #[cfg(target_os = "macos")]
+  let started = std::process::Command::new("/usr/bin/open").arg(&link).spawn();
+  #[cfg(windows)]
+  let started = std::process::Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", &link]).spawn();
+  #[cfg(not(any(windows, target_os = "macos")))]
+  let started = std::process::Command::new("xdg-open").arg(&link).spawn();
+  started.map(|mut child| {
+    std::thread::spawn(move || child.wait());
+  }).map_err(said)
+}
+
+fn is_web_page(link: &str) -> bool {
+  let rest = link.strip_prefix("https://").or_else(|| link.strip_prefix("http://"));
+  rest.is_some_and(|r| r.starts_with(|c: char| c.is_ascii_alphanumeric())) && !link.contains(|c: char| c.is_whitespace() || c.is_control() || c == '"')
+}
+
 /// Whether two files are the same inside: exports of the same length are often the same size too.
 #[tauri::command(async)]
-pub fn same_files(root: String, a: String, b: String) -> Result<bool, String> {
-  let open = |p: &str| -> Result<fs::File, String> { fs::File::open(inside(&root, p)?).map_err(said) };
+pub fn same_files(roots: Vec<String>, a: String, b: String) -> Result<bool, String> {
+  let open = |p: &str| -> Result<fs::File, String> { fs::File::open(inside(&roots, p)?).map_err(said) };
   let (mut a, mut b) = (open(&a)?, open(&b)?);
   if a.metadata().map_err(said)?.len() != b.metadata().map_err(said)?.len() {
     return Ok(false);
@@ -188,6 +264,14 @@ mod tests {
   use super::*;
 
   #[test]
+  fn links() {
+    assert!(is_web_page("https://www.youtube.com/watch?v=BnzwjL4X5b8&t=3"));
+    for no in ["file:///etc/passwd", "/Applications/Calculator.app", "-a Calculator", "https://", "https://a b", "javascript:1", "https://x\"y"] {
+      assert!(!is_web_page(no), "{no}");
+    }
+  }
+
+  #[test]
   fn files() {
     let root = std::env::temp_dir().join(format!("pocket-files-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
@@ -197,6 +281,7 @@ mod tests {
       fs::write(root.join(name), body).unwrap();
     }
     let r = root.to_str().unwrap().to_string();
+    let rs = vec![r.clone()];
     let p = |name: &str| root.join(name).to_str().unwrap().to_string();
 
     let scan = scan_folder(r.clone()).unwrap();
@@ -207,23 +292,45 @@ mod tests {
     assert!(scan_folder(p("nowhere")).is_err());
 
     // Never over something, never out of the folder, never into itself.
-    assert!(move_path(r.clone(), p("a.wav"), p("For Jared/a.wav")).is_err());
+    assert!(move_path(rs.clone(), p("a.wav"), p("For Jared/a.wav")).is_err());
     assert_eq!(fs::read_to_string(root.join("For Jared/a.wav")).unwrap(), "two");
-    assert!(move_path(r.clone(), p("a.wav"), p("../a.wav")).is_err());
-    assert!(move_path(r.clone(), p("a.wav"), "/tmp/a.wav".into()).is_err());
-    assert!(move_path(r.clone(), r.clone(), p("x")).is_err());
-    assert!(move_path(r.clone(), p("For Jared"), p("For Jared/Old/x")).is_err());
-    assert!(move_to_trash(r.clone(), vec![r.clone()]).is_err());
+    assert!(move_path(rs.clone(), p("a.wav"), p("../a.wav")).is_err());
+    assert!(move_path(rs.clone(), p("a.wav"), "/tmp/a.wav".into()).is_err());
+    assert!(move_path(rs.clone(), r.clone(), p("x")).is_err());
+    assert!(move_path(rs.clone(), p("For Jared"), p("For Jared/Old/x")).is_err());
+    assert!(move_to_trash(rs.clone(), vec![r.clone()]).is_err());
 
-    assert!(same_files(r.clone(), p("a.wav"), p("For Jared/Old/b.wav")).unwrap());
-    assert!(!same_files(r.clone(), p("a.wav"), p("For Jared/a.wav")).unwrap());
+    assert!(same_files(rs.clone(), p("a.wav"), p("For Jared/Old/b.wav")).unwrap());
+    assert!(!same_files(rs.clone(), p("a.wav"), p("For Jared/a.wav")).unwrap());
 
-    make_folder(r.clone(), p("New")).unwrap();
-    assert!(make_folder(r.clone(), p("New")).is_err());
-    move_path(r.clone(), p("a.wav"), p("New/a.wav")).unwrap();
-    move_path(r.clone(), p("New/a.wav"), p("New/A.wav")).unwrap();
-    move_path(r.clone(), p("New"), p("For Jared/New")).unwrap();
+    make_folder(rs.clone(), p("New")).unwrap();
+    assert!(make_folder(rs.clone(), p("New")).is_err());
+    move_path(rs.clone(), p("a.wav"), p("New/a.wav")).unwrap();
+    move_path(rs.clone(), p("New/a.wav"), p("New/A.wav")).unwrap();
+    move_path(rs.clone(), p("New"), p("For Jared/New")).unwrap();
     assert_eq!(fs::read_to_string(root.join("For Jared/New/A.wav")).unwrap(), "one");
+
+    // Between two watched folders, but not over or out of either.
+    let other = std::env::temp_dir().join(format!("pocket-files-b-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&other);
+    fs::create_dir_all(&other).unwrap();
+    let both = vec![r.clone(), other.to_str().unwrap().to_string()];
+    let o = |name: &str| other.join(name).to_str().unwrap().to_string();
+    assert!(move_path(rs.clone(), p("For Jared/a.wav"), o("a.wav")).is_err());
+    move_path(both.clone(), p("For Jared/a.wav"), o("a.wav")).unwrap();
+    assert!(move_path(both.clone(), other.to_str().unwrap().into(), p("other")).is_err());
+
+    // As it goes to another disk.
+    set_file_date(both.clone(), p("For Jared/Old/b.wav"), 1_700_000_000_123).unwrap();
+    to_other_disk(&root.join("For Jared"), &other.join("Jared")).unwrap();
+    assert!(!root.join("For Jared").exists());
+    assert_eq!(fs::read_to_string(other.join("Jared/New/A.wav")).unwrap(), "one");
+    assert_eq!(ms(&fs::metadata(other.join("Jared/Old/b.wav")).unwrap()), 1_700_000_000_123);
+    assert!(to_other_disk(&other.join("a.wav"), &other.join("Jared")).is_err());
+    assert!(other.join("a.wav").exists());
+    assert_eq!(scan_folder(o("")).unwrap().files.len(), 3);
+    assert_eq!(fs::read_dir(&other).unwrap().count(), 2);
+    fs::remove_dir_all(&other).unwrap();
     fs::remove_dir_all(&root).unwrap();
   }
 }

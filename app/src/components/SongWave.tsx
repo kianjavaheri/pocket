@@ -2,18 +2,18 @@
 // two fingers on a trackpad or a screen, or ⌘ (Ctrl) and the wheel.
 import type { Grid } from '@shared/bars';
 import type { SongMarker } from '@shared/types';
-import { ZoomIn, ZoomOut } from 'lucide-react-native';
-import { type ReactNode, useEffect, useMemo, useRef } from 'react';
+import { LocateFixed, ZoomIn, ZoomOut } from 'lucide-react-native';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, View } from 'react-native';
 import type { LongPressGesture } from 'react-native-gesture-handler';
-import { type SharedValue, useDerivedValue } from 'react-native-reanimated';
+import Animated, { type SharedValue, useAnimatedStyle, useDerivedValue, useFrameCallback, useSharedValue } from 'react-native-reanimated';
 
 import { isPhoneBrowser } from '@/lib/device';
 import { colors, fonts } from '@/theme';
-import { BarRuler } from './BarRuler';
-import { Text, Touchable } from './primitives';
+import { BarRuler, type MarkerTools } from './BarRuler';
+import { Text, Touchable, useToolInk } from './primitives';
 import { PartBar, type WaveMark, Waveform } from './Waveform';
-import type { WaveView } from './waveView';
+import { type Strip, useWaveFollow, type WaveView } from './waveView';
 
 const web = Platform.OS === 'web';
 
@@ -29,6 +29,7 @@ export function SongWave({
   sections,
   loop,
   onLoopChange,
+  markers,
   onSeek,
   onScrub,
   hold,
@@ -44,16 +45,23 @@ export function SongWave({
   bars: { grid: Grid | null; sections: number[]; duration: number };
   sections: SongMarker[];
   loop: { start: number; end: number } | null;
-  onLoopChange: (start: number, end: number, final: boolean) => void;
+  /** `free`: Alt is held, so it goes anywhere. */
+  onLoopChange: (start: number, end: number, final: boolean, free: boolean) => void;
+  /** What can be done with the sections' names. */
+  markers?: MarkerTools;
   onSeek: (f: number) => void;
   onScrub: (f: number | null) => void;
   /** iPhone: a finger on it never pulls the sheet. `guard` puts what listens for that around it. */
   hold?: LongPressGesture;
   guard?: (inside: ReactNode) => ReactNode;
 }) {
-  const { part, on, can, zoom, move } = view;
+  const { on, can, zoom, move, grip, strip } = view;
+  /** What's drawn: what's shown, or some more around that while it follows the song. */
+  const part = strip ?? view.part;
   const span = part.to - part.from;
-  /** From all of the song to what's shown, and back. */
+  const [width, setWidth] = useState(0);
+  const middle = useMiddle(at, view.follow, view.still);
+  /** From all of the song to what's drawn, and back. */
   const into = (f: number) => (f - part.from) / span;
   const out = (f: number) => part.from + f * span;
   const shownAt = useDerivedValue(() => (at.get() - part.from) / span);
@@ -133,7 +141,8 @@ export function SongWave({
   return (
     <>
       {guard(
-        <View ref={box} collapsable={false} style={web ? ({ touchAction: 'pan-y' } as object) : null}>
+        <View ref={box} collapsable={false} onLayout={(e) => setWidth(e.nativeEvent.layout.width)} style={web ? ({ touchAction: 'pan-y' } as object) : null}>
+          <Moving strip={strip} width={width} middle={middle} room={14}>
           <Waveform
             height={height}
             peaks={view.peaks ?? peaks}
@@ -142,18 +151,59 @@ export function SongWave({
             part={part}
             onSeek={(f) => onSeek(out(f))}
             onScrub={(f) => onScrub(f === null ? null : out(f))}
-            onZoom={can ? (by, f, moved) => (zoom(by, f), move(moved)) : undefined}
+            onZoom={can ? (by, f, moved) => (zoom(by, f), strip ? null : move(moved)) : undefined}
             marks={on ? marks.map((m) => ({ ...m, at: into(m.at), end: m.end != null ? into(m.end) : null })) : marks}
             bars={shownBars}
             loop={on && loop ? { start: into(loop.start), end: into(loop.end) } : loop}
-            onLoopChange={(start, end, final) => onLoopChange(out(start), out(end), final)}
+            onLoopChange={(start, end, final, free) => {
+              grip(!final);
+              onLoopChange(out(start), out(end), final, free);
+            }}
             holdGesture={hold}
           />
-          {on ? <PartBar part={part} at={at} onMove={move} holdGesture={hold} /> : null}
+          </Moving>
+          {on ? <PartBar part={view.part} at={at} onMove={move} holdGesture={hold} /> : null}
         </View>,
       )}
-      <BarRuler grid={bars.grid} sections={sections} duration={duration} onSeek={onSeek} part={part} />
+      <Moving strip={strip} width={width} middle={middle}>
+        <BarRuler grid={bars.grid} sections={sections} duration={duration} onSeek={onSeek} part={part} tools={markers} />
+      </Moving>
     </>
+  );
+}
+
+/** How fast it catches up after a jump, in ms. */
+const EASE = 80;
+/** Where the middle of the view is while it follows: at the playhead, and quickly but not at once after a jump. */
+function useMiddle(at: SharedValue<number>, follow: boolean, still: boolean): SharedValue<number> {
+  const middle = useSharedValue(at.get());
+  /** (Not by stopping the frames: on the web they don't start again.) */
+  const held = useSharedValue(still);
+  const frames = useFrameCallback((f) => {
+    'worklet';
+    if (held.get()) return;
+    const off = at.get() - middle.get();
+    if (off) middle.set(Math.abs(off) < 1e-6 ? at.get() : middle.get() + off * (1 - Math.exp(-(f.timeSincePreviousFrame ?? 16) / EASE)));
+  }, false);
+  useEffect(() => {
+    if (follow) middle.set(at.get());
+  }, [follow, at, middle]);
+  useEffect(() => held.set(still), [held, still]);
+  useEffect(() => frames.setActive(follow), [frames, follow]);
+  return middle;
+}
+
+/** With a strip: that slides along under the middle. `room`: above and below, for what sticks out. */
+function Moving({ strip, width, middle, room = 0, children }: { strip: Strip | null; width: number; middle: SharedValue<number>; room?: number; children: ReactNode }) {
+  const slide = useAnimatedStyle(() => {
+    if (!strip) return { transform: [{ translateX: 0 }] };
+    const from = Math.min(1 - strip.span, Math.max(0, middle.get() - strip.span / 2));
+    return { transform: [{ translateX: (-(from - strip.from) / strip.span) * width }] };
+  });
+  return (
+    <View style={strip ? { overflow: 'hidden', paddingVertical: room, marginVertical: -room } : null}>
+      <Animated.View style={[strip && { width: ((strip.to - strip.from) / strip.span) * width }, slide]}>{children}</Animated.View>
+    </View>
   );
 }
 
@@ -163,6 +213,7 @@ const amount = (span: number) => (1 / span < 9.95 ? (1 / span).toFixed(1).replac
 /** Computer: in and out again. On a phone two fingers do it, and this is only there to go back out. */
 export function ZoomButton({ view, size = 15 }: { view: WaveView; size?: number }) {
   const { on, can, part, toggle } = view;
+  const ink = useToolInk();
   if (!can || (!on && (!web || isPhoneBrowser))) return null;
   const Icon = on ? ZoomOut : ZoomIn;
   return (
@@ -173,8 +224,28 @@ export function ZoomButton({ view, size = 15 }: { view: WaveView; size?: number 
       hint={on ? 'Show the whole song' : `Zoom in. Or pinch, or hold ${keys} and scroll`}
       hitSlop={8}
       style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-      <Icon size={size} color={on ? colors.accent : colors.textDim} strokeWidth={on ? 2.2 : 1.7} />
+      <Icon size={size} color={on ? colors.accent : ink} strokeWidth={on ? 2.2 : 1.9} />
       {on ? <Text style={{ fontFamily: fonts.regular, fontSize: web ? 11.5 : 12.5, color: colors.text, fontVariant: ['tabular-nums'] }}>{amount(part.to - part.from)}×</Text> : null}
+    </Touchable>
+  );
+}
+
+/** Beside it while it's zoomed in: whether the waveform moves along with the song. */
+export function FollowButton({ view, size = 15 }: { view: WaveView; size?: number }) {
+  const ink = useToolInk();
+  if (!view.on) return null;
+  const lit = view.follow;
+  return (
+    <Touchable
+      onPress={() => useWaveFollow.getState().set(!lit)}
+      haptics
+      accessibilityLabel="Follow the playhead"
+      accessibilityState={{ selected: lit }}
+      hint={lit ? 'Stop following the playhead' : 'Follow the playhead: it stays in the middle and the waveform moves along'}
+      hitSlop={8}
+      style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+      <LocateFixed size={size} color={lit ? colors.on : ink} strokeWidth={lit ? 2.2 : 1.9} />
+      {web && !isPhoneBrowser ? <Text style={{ fontFamily: fonts.medium, fontSize: 12, color: lit ? colors.on : ink }}>Follow</Text> : null}
     </Touchable>
   );
 }

@@ -10,6 +10,7 @@ import { colors, fonts, formatDuration } from '@/theme';
 import { Cover } from '../Cover';
 import { DevicesButton, useElsewhere } from '../Devices';
 import { useGlide } from '../glide';
+import { matchedText, useMatchedDb } from '../LevelMatch';
 import { ListenIcon } from '../ListenIcon';
 import { IconButton, Text, Touchable } from '../primitives';
 import { QueueButton } from '../QueueButton';
@@ -41,6 +42,9 @@ export function PlayerBar() {
   const p = usePlayer.getState();
   const has = !!track;
   const elsewhere = useElsewhere();
+  const matched = useMatchedDb();
+  /** Said in amber, instead of the artist. */
+  const said = elsewhere ?? (matched == null ? null : matchedText(matched));
 
   const toggleFollow = () => {
     const turningOn = !usePlayer.getState().followPlayback;
@@ -85,9 +89,9 @@ export function PlayerBar() {
                 {track.title}
               </Text>
               {/* Only what the owner set (artist) and which version: nothing filler. */}
-              {elsewhere || song || track.artist || track.versionCount > 1 ? (
-                <Text numberOfLines={1} style={{ fontSize: 11.5, color: elsewhere ? colors.on : colors.textDim, marginTop: 1 }}>
-                  {elsewhere ?? [song && `Stem of ${song.title}`, track.artist, track.versionCount > 1 && version ? `${versionTitle(version)}${version.label ? '' : ` of ${track.versionCount}`}` : null].filter(Boolean).join(' · ')}
+              {said || song || track.artist || track.versionCount > 1 ? (
+                <Text numberOfLines={1} style={{ fontSize: 11.5, color: said ? colors.on : colors.textDim, marginTop: 1 }}>
+                  {said ?? [song && `Stem of ${song.title}`, track.artist, track.versionCount > 1 && version ? `${versionTitle(version)}${version.label ? '' : ` of ${track.versionCount}`}` : null].filter(Boolean).join(' · ')}
                 </Text>
               ) : null}
             </View>

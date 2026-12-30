@@ -72,6 +72,24 @@ r = await api("PATCH", `/api/tracks/${trackId}`, { status: "done" });
 assert(r.json.status === "done" && !r.json.statusAuto, "manual done");
 up = await upload("Night Drive v4.wav", new Uint8Array(2100).fill(9));
 assert(up.track.status === "refining", `done + new version → refining: ${up.track.status}`);
+// no status at all: stays that way through a new version, and older apps see one they know
+{
+	const mine = await upload("Not Mine.wav", new Uint8Array(2000).fill(31));
+	const id = mine.track.id;
+	const ask = (method, path, body) =>
+		fetch(BASE + path, { method, headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "x-pocket-knows": "no-status" }, body: body && JSON.stringify(body) }).then((x) => x.json());
+	let t = await ask("PATCH", `/api/tracks/${id}`, { status: "none" });
+	assert(t.status === "none" && !t.statusAuto, `no status: ${t.status}`);
+	await upload("Not Mine v2.mp3", new Uint8Array(2100).fill(31));
+	t = await ask("GET", `/api/tracks/${id}`);
+	assert(t.status === "none" && t.versionCount === 2, `no status after a new version: ${t.status}`);
+	assert(t.latestFile === "Not Mine v2.mp3", `newest file: ${t.latestFile}`);
+	assert(t.files?.length === 2 && t.files.includes("Not Mine v2.mp3"), `all its files: ${t.files}`);
+	assert((await api("GET", `/api/tracks/${id}`)).json.status === "idea", "older apps get a status they know");
+	t = await ask("PATCH", `/api/tracks/${id}`, { status: "auto" });
+	assert(t.status === "wip" && t.statusAuto, `automatic again: ${t.status}`);
+	await api("DELETE", `/api/tracks/${id}?forever=1`);
+}
 r = await api("PATCH", `/api/tracks/${trackId}`, { status: "auto" });
 assert(r.json.statusAuto && r.json.status === "refining", `auto with 4 versions → refining: ${r.json.status}`);
 

@@ -27,6 +27,8 @@ type Native = {
   editPause?(): Promise<number>;
   editStatus?(): Promise<{ position: number; playing: boolean }>;
   editWrite?(pieces: EditPiece[], rate: number, channels: number, bits: number, float: boolean, dest: string): Promise<void>;
+  /** A WAV as a FLAC or an M4A, going by the name of `dest`. Not in older builds. */
+  compress?(from: string, dest: string): Promise<void>;
   /** It stopped by itself: at the end, or for a call. */
   addListener(event: 'onEditStop', cb: (e: { position: number; ended: boolean }) => void): EventSubscription;
   addListener(event: 'onRoute', cb: (e: { name: string }) => void): EventSubscription;

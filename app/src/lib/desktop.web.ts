@@ -37,6 +37,13 @@ export async function setBackground(patch: { openAtLogin?: boolean; keepRunning?
   }
 }
 
+/** A link to another site: in the browser, also from the desktop app. */
+export async function openOutside(link: string): Promise<void> {
+  if (!isDesktop) return void window.open(link, '_blank', 'noopener,noreferrer');
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('open_link', { link });
+}
+
 // ---------------------------------------------------------------- zoom (⌘+ / ⌘− / ⌘0)
 
 const ZOOM_KEY = 'pocket.zoom';

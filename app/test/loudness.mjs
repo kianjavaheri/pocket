@@ -1,0 +1,23 @@
+// Checks matching the loudness of versions (shared/loudness.ts). Run: node app/test/loudness.mjs
+import { mkdtempSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const { build } = createRequire(join(root, 'api/package.json'))('esbuild');
+const outfile = join(mkdtempSync(join(tmpdir(), 'pocket-loud-')), 'l.mjs');
+await build({ entryPoints: [join(root, 'shared/loudness.ts')], bundle: true, format: 'esm', outfile, logLevel: 'error' });
+const { matchGains, gainOf, dbText } = await import(pathToFileURL(outfile));
+let pass = 0, fail = 0;
+const is = (what, got, want) => (JSON.stringify(got) === JSON.stringify(want) ? pass++ : (fail++, console.log(`FAIL ${what}\n  got  ${JSON.stringify(got)}\n  want ${JSON.stringify(want)}`)));
+const v = (id, lufs) => ({ id, lufs });
+is('down to the quietest', matchGains([v('a', -14), v('b', -9.04), v('c', -11)]), { a: 0, b: -5, c: -3 });
+is('never up', Object.values(matchGains([v('a', -30), v('b', 1), v('c', -8)])).every((x) => x <= 0), true);
+is('one that isn’t measured stays out', matchGains([v('a', -14), v('b', null), v('c', -9)]), { a: 0, c: -5 });
+is('silence isn’t the quietest', matchGains([v('a', -120), v('b', -9), v('c', -12)]), { b: -3, c: 0 });
+is('nothing to match', [matchGains([v('a', -9)]), matchGains([v('a', -9), v('b', null)]), matchGains([v('a', -9), v('b', -9.3)])], [null, null, null]);
+is('as a factor', [gainOf(0), gainOf(3), Math.round(gainOf(-6) * 1000)], [1, 1, 501]);
+is('in words', [dbText(-3.24), dbText(0)], ['−3.2 dB', '0 dB']);
+console.log(`loudness: ${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

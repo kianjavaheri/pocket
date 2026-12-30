@@ -116,5 +116,25 @@ do {
   _ = try wrong.read(from: 0, count: 10)
   check("another sample rate is refused", false)
 } catch { check("another sample rate is refused", error is EditFailure) }
+do {
+  // The kinds of file that aren't WAVs.
+  let wav = dir.appendingPathComponent("whole.wav")
+  for (i, c) in cases.enumerated() where i < 4 {
+    try! mixer(c, channels: c.channels).write(to: wav, bits: c.float ? 24 : c.bits, float: false)
+    let a = samples(wav)
+    let flac = dir.appendingPathComponent("a\(i).flac")
+    try! EditMixer.compress(wav, to: flac)
+    let b = samples(flac)
+    check("\(c.name): FLAC is the same sound", a.count == b.count && a[0].count == b[0].count && (0..<a.count).allSatisfy { worst(a[$0][...], b[$0][...]) == 0 }, "\(a[0].count) \(b[0].count)")
+    let m4a = dir.appendingPathComponent("a\(i).m4a")
+    try! EditMixer.compress(wav, to: m4a)
+    let f = try! AVAudioFile(forReading: m4a)
+    check("\(c.name): M4A", f.fileFormat.streamDescription.pointee.mFormatID == kAudioFormatMPEG4AAC && abs(Double(f.length) / f.fileFormat.sampleRate - Double(a[0].count) / c.rate) < 0.1, "\(f.length) \(a[0].count)")
+  }
+  let high = dir.appendingPathComponent("high.m4a")
+  try! EditMixer.compress(dir.appendingPathComponent("high.wav"), to: high)
+  let f = try! AVAudioFile(forReading: high)
+  check("96 kHz as an M4A", f.fileFormat.sampleRate == 48000 && abs(Double(f.length) / 48000 - 3) < 0.1, "\(f.fileFormat.sampleRate) \(f.length)")
+}
 print("editor sound: \(passed) passed" + (failed > 0 ? ", \(failed) FAILED" : ""))
 exit(failed > 0 ? 1 : 0)

@@ -1,6 +1,6 @@
 // The sidebar folded up: the same places as icons, and what they're called when you point at them.
 import { TRACK_STATUSES, type Collection, type Tag } from '@shared/types';
-import { AudioLines, Folder, FolderSync, History, Layers, Library, ListTodo, PanelLeft, Plus, Search } from 'lucide-react-native';
+import { AudioLines, Folder, FolderSync, History, Layers, Library, ListTodo, MessageSquare, PanelLeft, Plus, Search } from 'lucide-react-native';
 import type { ReactNode } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, View } from 'react-native';
 
@@ -10,6 +10,7 @@ import { Avatar } from '@/components/Cover';
 import { Text } from '@/components/primitives';
 import { StatusIcon } from '@/components/StatusIcon';
 import { isDesktop, isMacDesktop, modKey } from '@/lib/desktop';
+import { nameOf } from '@/lib/exportFiles';
 import { chooseWatchFolder, useWatcher } from '@/lib/exportWatcher';
 import { useAuth } from '@/stores/auth';
 import { useUploads } from '@/stores/uploads';
@@ -26,17 +27,17 @@ export { RAIL_W };
 const ICON = 18;
 
 export function SidebarRail() {
-  const { tags, collections, todoCount, review, statusCounts, tagCounts, nav, search } = useDestinations();
+  const { tags, collections, todoCount, review, anyFolders, anyComments, commentCount, statusCounts, tagCounts, nav, search } = useDestinations();
   const user = useAuth((s) => s.user);
-  const folder = useWatcher((s) => s.folder);
-  const watching = useWatcher((s) => s.active);
+  const roots = useWatcher((s) => s.roots);
+  const active = roots.some((r) => r.active) && !roots.some((r) => r.error);
+  const watched = !roots.length ? null : roots.length === 1 ? nameOf(roots[0]!.path) : `${roots.length} folders`;
   const uploads = useUploads((s) => s.items.filter((i) => i.status !== 'done').length);
   const failed = useUploads((s) => s.items.some((i) => i.status === 'error'));
   const settings = useUi((s) => s.settings);
   const ic = (Icon: typeof Library, color: string = colors.textDim) => <Icon size={ICON} color={color} strokeWidth={1.7} />;
   const n = (label: string, count: number | undefined, about?: string) => `${label}${count ? ` · ${count}` : ''}${about ? ` — ${about[0]!.toLowerCase()}${about.slice(1)}` : ''}`;
   const open = () => toggleSidebar(false);
-  const folderName = folder?.split(/[\\/]/).filter(Boolean).pop();
 
   return (
     <View style={[styles.rail, noSelect]} role="navigation">
@@ -64,10 +65,19 @@ export function SidebarRail() {
             <Item path="/files" label={n('Files', undefined, HINTS.files)} onPress={nav('/files')}>
               {ic(Folder)}
             </Item>
+          ) : anyFolders ? (
+            <Item path="/collections/folders" label={n('Folders', undefined, HINTS.folders)} onPress={nav('/collections/folders')}>
+              {ic(Folder)}
+            </Item>
           ) : null}
           <Item path="/todo" label={n('To-do', todoCount, HINTS.todo)} onPress={nav('/todo')}>
             {ic(ListTodo)}
           </Item>
+          {anyComments ? (
+            <Item path="/comments" label={n('Comments', commentCount || undefined, HINTS.comments)} onPress={nav('/comments')}>
+              {ic(MessageSquare, commentCount ? colors.on : undefined)}
+            </Item>
+          ) : null}
           <Item path="/recent" label={n('Recently played', undefined, HINTS.recent)} onPress={nav('/recent')} onPlay={playRecent}>
             {ic(History)}
           </Item>
@@ -107,9 +117,9 @@ export function SidebarRail() {
           ) : null}
           {isDesktop ? (
             <Item
-              label={folderName ? n(`Watching ${folderName}`, undefined, HINTS.watching) : HINTS.watch}
-              onPress={() => (folderName ? useUi.setState({ settings: 'export' }) : void chooseWatchFolder())}>
-              {ic(FolderSync, watching ? '#9FD8A4' : colors.textFaint)}
+              label={watched ? n(`Watching ${watched}`, undefined, HINTS.watching) : HINTS.watch}
+              onPress={() => (watched ? useUi.setState({ settings: 'export' }) : void chooseWatchFolder())}>
+              {ic(FolderSync, active ? '#9FD8A4' : colors.textFaint)}
             </Item>
           ) : null}
           <Item label={`Settings (${modKey},)`} lit={!!settings} onPress={() => useUi.setState({ settings: 'general' })}>

@@ -1,6 +1,6 @@
 import { TRACK_STATUSES, type Collection, type Track } from '@shared/types';
 import { router } from 'expo-router';
-import { AudioLines, Folder, FolderSync, History, Layers, Library, ListTodo, PanelLeft, Plus, Search, Settings, Volume2 } from 'lucide-react-native';
+import { AudioLines, Folder, FolderSync, History, Layers, Library, ListTodo, MessageSquare, PanelLeft, Plus, Search, Settings, Volume2 } from 'lucide-react-native';
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 
@@ -15,6 +15,7 @@ import { createTag } from '@/components/TagManager';
 import { UploadTray } from '@/components/UploadTray';
 import { isDesktop, isMacDesktop, modKey } from '@/lib/desktop';
 import { isPhoneBrowser } from '@/lib/device';
+import { nameOf } from '@/lib/exportFiles';
 import { chooseWatchFolder, useWatcher } from '@/lib/exportWatcher';
 import { recentlyPlayed } from '@/lib/history';
 import { filterTracks, useSort } from '@/lib/libraryView';
@@ -23,6 +24,8 @@ import { useAuth } from '@/stores/auth';
 import { useDownloads } from '@/stores/downloads';
 import { useLibrary, useStemSuggestions } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
+import { newComments, useComments } from '@/stores/comments';
+import { useFolders } from '@/stores/folders';
 import { openTodoCount, useTodos } from '@/stores/todos';
 import { openPointCount } from '@/lib/points';
 import { ui, useUi } from '@/stores/ui';
@@ -82,9 +85,13 @@ export function useDestinations(onNavigate?: () => void) {
   const collections = useLibrary((s) => s.collections);
   const todoCount = useTodos((s) => openTodoCount(s.items)) + useLibrary(openPointCount);
   const review = useStemSuggestions().length;
+  const anyFolders = useFolders((s) => s.maps.length > 0);
+  const anyComments = useComments((s) => s.items.length > 0);
+  const commentCount = useComments(newComments);
 
   useEffect(() => {
     void useTodos.getState().refresh();
+    if (!isDesktop) void useFolders.getState().refresh();
   }, []);
 
   const statusCounts = useMemo(() => {
@@ -111,7 +118,7 @@ export function useDestinations(onNavigate?: () => void) {
     useTabs.setState({ listening: false });
     searchLibrary();
   };
-  return { songs, tags, collections: sortedCollections, todoCount, review, statusCounts, tagCounts, nav, search };
+  return { songs, tags, collections: sortedCollections, todoCount, review, anyFolders, anyComments, commentCount, statusCounts, tagCounts, nav, search };
 }
 
 /**
@@ -120,7 +127,7 @@ export function useDestinations(onNavigate?: () => void) {
  * collection, and collections follow.
  */
 export function Sidebar({ style, onNavigate, hideToggle }: { style?: object; onNavigate?: () => void; hideToggle?: boolean }) {
-  const { songs, tags, collections, todoCount, review, statusCounts, tagCounts, nav, search } = useDestinations(onNavigate);
+  const { songs, tags, collections, todoCount, review, anyFolders, anyComments, commentCount, statusCounts, tagCounts, nav, search } = useDestinations(onNavigate);
   const ic = (Icon: typeof Library) => <Icon size={15} color={colors.textDim} strokeWidth={1.8} />;
 
   return (
@@ -149,8 +156,10 @@ export function Sidebar({ style, onNavigate, hideToggle }: { style?: object; onN
 
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 8, paddingBottom: 12 }}>
         <LibraryButton count={songs.length} onPress={nav('/')} />
-        {isDesktop ? <NavRow path="/files" icon={ic(Folder)} label="Files" hint={HINTS.files} onPress={nav('/files')} /> : null}
+        {isDesktop ? <NavRow path="/files" icon={ic(Folder)} label="Files" hint={HINTS.files} onPress={nav('/files')} /> : anyFolders ? <NavRow path="/collections/folders" icon={ic(Folder)} label="Folders" hint={HINTS.folders} onPress={nav('/collections/folders')} /> : null}
         <NavRow path="/todo" icon={ic(ListTodo)} label="To-do" hint={HINTS.todo} count={todoCount} onPress={nav('/todo')} />
+        {/* From the first one on. */}
+        {anyComments ? <NavRow path="/comments" icon={ic(MessageSquare)} label="Comments" hint={HINTS.comments} count={commentCount} countColor={colors.on} onPress={nav('/comments')} /> : null}
         <NavRow path="/recent" icon={ic(History)} label="Recently played" hint={HINTS.recent} onPress={nav('/recent')} onPlay={playRecent} />
         <NavRow
           path="/editor"
@@ -352,10 +361,10 @@ function Hint({ label, sub, onPress }: { label: string; sub?: string; onPress: (
 
 function SidebarFooter({ onNavigate }: { onNavigate?: () => void }) {
   const user = useAuth((s) => s.user);
-  const folder = useWatcher((s) => s.folder);
-  const active = useWatcher((s) => s.active);
+  const roots = useWatcher((s) => s.roots);
+  const active = roots.some((r) => r.active) && !roots.some((r) => r.error);
+  const watched = !roots.length ? null : roots.length === 1 ? nameOf(roots[0]!.path) : `${roots.length} folders`;
   const inSettings = useUi((s) => !!s.settings);
-  const folderName = folder?.split(/[\\/]/).filter(Boolean).pop();
   const go = (fn: () => void) => () => {
     fn();
     onNavigate?.();
@@ -365,10 +374,10 @@ function SidebarFooter({ onNavigate }: { onNavigate?: () => void }) {
       {isDesktop ? (
         <FooterRow
           icon={<FolderSync size={14} color={active ? '#9FD8A4' : colors.textFaint} strokeWidth={1.8} />}
-          label={folderName ? `Watching ${folderName}` : 'Watch export folder…'}
-          hint={folderName ? HINTS.watching : HINTS.watch}
-          dim={!folderName}
-          onPress={go(() => (folderName ? useUi.setState({ settings: 'export' }) : void chooseWatchFolder()))}
+          label={watched ? `Watching ${watched}` : 'Watch export folder…'}
+          hint={watched ? HINTS.watching : HINTS.watch}
+          dim={!watched}
+          onPress={go(() => (watched ? useUi.setState({ settings: 'export' }) : void chooseWatchFolder()))}
         />
       ) : null}
       <FooterRow

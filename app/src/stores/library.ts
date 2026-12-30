@@ -1,11 +1,12 @@
-import type { Collection, Library, Tag, Track } from '@shared/types';
+import type { Collection, DeviceSong, Library, Tag, Track } from '@shared/types';
 import { useMemo } from 'react';
 import { create } from 'zustand';
 
-import { api, ApiError } from '@/lib/api';
+import { aboutSong, api, ApiError, nameForOthers } from '@/lib/api';
 import { isLocalId, local } from '@/lib/localLibrary';
 import { outbox } from '@/lib/outbox';
 import { kv } from '@/lib/storage';
+import { whoAmI } from '@/lib/whoAmI';
 import { ui } from './ui';
 
 // Signed media URLs in the library last 6–12h; refresh well before they can expire.
@@ -18,6 +19,9 @@ interface LibraryState {
   stems: Track[];
   tags: Tag[];
   collections: Collection[];
+  /** Songs in collections that are only on one device (this one's too). */
+  deviceSongs: DeviceSong[];
+  projectBytes: number;
   loaded: boolean;
   refreshing: boolean;
   lastSync: number;
@@ -38,7 +42,7 @@ interface LibraryState {
 
 const cacheKey = (userId: string) => `pocket.library.${userId}`;
 
-type Snapshot = Pick<Library, 'tracks' | 'tags'> & { lastSync: number; stems?: Track[]; collections?: Collection[] };
+type Snapshot = Pick<Library, 'tracks' | 'tags'> & { lastSync: number; stems?: Track[]; collections?: Collection[]; deviceSongs?: DeviceSong[] };
 
 const split = (all: Track[]) => ({ tracks: all.filter((t) => !t.parentId), stems: all.filter((t) => t.parentId) });
 /** Newest first by when a song was added. Nothing you do to a song afterwards moves it. */
@@ -52,10 +56,10 @@ let edits = 0;
 export const useLibrary = create<LibraryState>((set, get) => {
   const persist = () => {
     edits++;
-    const { userId, tracks, stems, tags, collections, lastSync } = get();
+    const { userId, tracks, stems, tags, collections, deviceSongs, lastSync } = get();
     // Songs kept on this device have their own storage (lib/localLibrary).
     const cloud = (ts: Track[]) => ts.filter((t) => !isLocalId(t.id));
-    if (userId) void kv.set(cacheKey(userId), { tracks: cloud(tracks), stems: cloud(stems), tags, collections, lastSync } satisfies Snapshot);
+    if (userId) void kv.set(cacheKey(userId), { tracks: cloud(tracks), stems: cloud(stems), tags, collections, deviceSongs, lastSync } satisfies Snapshot);
   };
 
   const fetchLibrary = async () => {
@@ -71,8 +75,9 @@ export const useLibrary = create<LibraryState>((set, get) => {
       }
       if (get().userId !== forUser) return; // signed out (or in as someone else) meanwhile
       const tagIds = new Set(lib.tags.map((t) => t.id));
-      set({ ...split([...lib.tracks, ...local.tracks(tagIds)].sort(byAdded)), tags: lib.tags, collections: lib.packs, lastSync: Date.now(), loaded: true, error: null });
+      set({ ...split([...lib.tracks, ...local.tracks(tagIds)].sort(byAdded)), tags: lib.tags, collections: lib.packs, deviceSongs: lib.deviceSongs, projectBytes: lib.projectBytes ?? 0, lastSync: Date.now(), loaded: true, error: null });
       persist();
+      void tellAboutSongs(lib.deviceSongs);
     } catch (e) {
       if (get().userId === forUser) set({ error: e instanceof ApiError ? e.message : 'Could not load your library.', loaded: true });
     } finally {
@@ -86,6 +91,8 @@ export const useLibrary = create<LibraryState>((set, get) => {
     stems: [],
     tags: [],
     collections: [],
+    deviceSongs: [],
+    projectBytes: 0,
     loaded: false,
     refreshing: false,
     lastSync: 0,
@@ -103,6 +110,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
           ...split([...[...(cached?.tracks ?? []), ...(cached?.stems ?? [])].map(outbox.track), ...local.tracks()].sort(byAdded)),
           tags: cached?.tags ?? [],
           collections: cached?.collections ?? [],
+          deviceSongs: cached?.deviceSongs ?? [],
           lastSync: cached?.lastSync ?? 0,
           loaded: !!cached,
         });
@@ -136,7 +144,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
     reset() {
       local.reset();
       outbox.reset();
-      set({ userId: null, tracks: [], stems: [], tags: [], collections: [], loaded: false, lastSync: 0, error: null });
+      set({ userId: null, tracks: [], stems: [], tags: [], collections: [], deviceSongs: [], projectBytes: 0, loaded: false, lastSync: 0, error: null });
     },
 
     upsertTrack(t) {
@@ -180,6 +188,64 @@ export const useLibrary = create<LibraryState>((set, get) => {
       persist();
     },
   };
+});
+
+/** The other devices show what this one says about its songs in collections: tell them when that changed. */
+async function tellAboutSongs(known: DeviceSong[]) {
+  try {
+    const me = await whoAmI();
+    const mine = known.filter((d) => d.deviceId === me.id);
+    if (!mine.length) return;
+    const say = (songs: Map<string, Track>) =>
+      mine.flatMap((d) => {
+        const t = songs.get(d.id);
+        if (!t) return d.hidden ? [] : [{ id: d.id, title: d.title, artist: d.artist, durationMs: d.durationMs, hidden: true }];
+        const now = aboutSong(t);
+        return d.hidden || d.deviceName !== nameForOthers(me.name) || now.title !== d.title || now.artist !== d.artist || now.durationMs !== d.durationMs ? [now] : [];
+      });
+    if (!say(new Map(local.tracks().map((t) => [t.id, t]))).length) return;
+    // As it's stored: another tab may have changed it, and the two would go on correcting each other.
+    const stored = await local.stored();
+    const news = stored ? say(new Map(stored.map((t) => [t.id, t]))) : [];
+    if (news.length) await api.tellDeviceSongs(news);
+  } catch {
+    // Next time.
+  }
+}
+
+/** A song has another id now (uploaded, kept only here, joined with another one): the new one takes its places in collections. */
+export async function replaceInCollections(from: string, to: string, song?: Track) {
+  if (!useLibrary.getState().collections.some((c) => c.trackIds.includes(from))) return;
+  const collections = await api.replaceInCollections(from, to, song);
+  useLibrary.setState({ collections });
+  await useLibrary.getState().refresh();
+}
+
+/** A song that's only on another device, for the lists it's in. */
+export const awaySong = (d: DeviceSong): Track => ({
+  id: d.id,
+  title: d.title,
+  onlyOn: d.deviceName,
+  artist: d.artist,
+  album: null,
+  genre: null,
+  year: null,
+  producer: null,
+  vocalist: null,
+  samples: null,
+  status: 'idea',
+  statusAuto: true,
+  tagIds: [],
+  notesText: '',
+  notesBullets: '',
+  notesStyle: 'text',
+  coverUrl: null,
+  currentVersion: null,
+  versionCount: 0,
+  parentId: null,
+  suggestedParentId: null,
+  createdAt: 0,
+  updatedAt: 0,
 });
 
 /** A song or a stem. */

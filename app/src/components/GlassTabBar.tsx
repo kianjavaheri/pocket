@@ -1,8 +1,8 @@
-import { GlassContainer, GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
+import { GlassContainer } from 'expo-glass-effect';
 import { TabTrigger, type TabTriggerSlotProps } from 'expo-router/ui';
 import { SymbolView, type SFSymbol } from 'expo-symbols';
 import { useEffect, useRef, useState } from 'react';
-import { Pressable, StyleSheet, View, type ViewProps } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
 import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
 import Animated, { interpolate, interpolateColor, useAnimatedStyle, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -14,31 +14,15 @@ import { colors, fonts } from '@/theme';
 import { bottomOffset, CHROME_GAP as GAP, CHROME_SIDE, LIVE_SIDE, NOW_PLAYING_H as PLAYER_H, TAB_BAR_H as BAR_H } from './bottomChrome';
 import { LiveBar } from './LiveBar';
 import { addAudio, goToTab, TABS } from './phoneTabs';
+import { Glass, glass } from './Glass';
 import { haptic, Text } from './primitives';
 import { useLiveBar } from './TrackSheet';
 
-const glass = isLiquidGlassAvailable();
 const PILL_PAD = 4;
 const SPRING = { damping: 23, stiffness: 320, mass: 0.75 };
 const LENS_SPRING = { damping: 20, stiffness: 360 };
 
 const NATIVE_TABS: NativeTabItem[] = TABS.map(({ label, icon, iconSelected }) => ({ label, icon, iconSelected }));
-
-/** Native UIKit Liquid Glass surface (UIGlassEffect) on iOS 26+, solid fallback elsewhere. */
-function Surface({ style, interactive, children, ...rest }: ViewProps & { interactive?: boolean }) {
-  if (glass) {
-    return (
-      <GlassView glassEffectStyle="regular" colorScheme="dark" isInteractive={interactive} style={style} {...rest}>
-        {children}
-      </GlassView>
-    );
-  }
-  return (
-    <View style={[style, styles.fallback]} {...rest}>
-      {children}
-    </View>
-  );
-}
 
 /**
  * Floating bottom chrome using native UIKit Liquid Glass (UIGlassContainerEffect + UIGlassEffect):
@@ -135,7 +119,7 @@ export function GlassTabBar({ active }: { active: string }) {
 
   const rowBody = (
     <>
-      <Surface style={styles.pill} interactive>
+      <Glass style={styles.pill} interactive>
         <GestureDetector gesture={pan}>
           <View style={styles.pillInner} onLayout={(e) => setPillW(e.nativeEvent.layout.width)}>
             {itemW ? <Animated.View pointerEvents="none" style={[styles.bubble, { width: itemW }, bubbleStyle]} /> : null}
@@ -146,12 +130,12 @@ export function GlassTabBar({ active }: { active: string }) {
             ))}
           </View>
         </GestureDetector>
-      </Surface>
-      <Surface style={styles.circle} interactive>
+      </Glass>
+      <Glass style={styles.circle} interactive>
         <Pressable accessibilityLabel="Add audio" onPress={() => void addAudio()} style={styles.circleHit}>
           <SymbolView name="plus" size={24} tintColor={colors.text} weight="medium" />
         </Pressable>
-      </Surface>
+      </Glass>
     </>
   );
 
@@ -252,5 +236,4 @@ const styles = StyleSheet.create({
   tabLabel: { fontFamily: fonts.semibold, fontSize: 10.5 },
   circle: { width: BAR_H, height: BAR_H, borderRadius: BAR_H / 2, borderCurve: 'continuous' },
   circleHit: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  fallback: { overflow: 'hidden', backgroundColor: 'rgba(28,28,31,0.96)', borderWidth: StyleSheet.hairlineWidth, borderColor: '#34343A' },
 });

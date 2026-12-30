@@ -1,5 +1,5 @@
 // Share options for a track's (or collection's) listening link: copy/share, downloads, comments, password, expiry.
-import type { Share, ShareSettings } from '@shared/types';
+import { type Share, type ShareSettings, versionTag } from '@shared/types';
 import * as Clipboard from 'expo-clipboard';
 import { Link, Share as ShareIcon } from 'lucide-react-native';
 import { type ReactNode, useEffect, useState } from 'react';
@@ -7,8 +7,11 @@ import { ActivityIndicator, Keyboard, Platform, Pressable, Share as RNShare, Sty
 import Animated from 'react-native-reanimated';
 
 import { api, ApiError } from '@/lib/api';
+import { isLocalId } from '@/lib/localLibrary';
+import { trackById, useLibrary } from '@/stores/library';
 import { ui } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
+import { abOf } from './ABSwitch';
 import { PasswordField } from './PasswordField';
 import { haptic, Text, Touchable } from './primitives';
 
@@ -27,23 +30,35 @@ export function openShareSheet(trackId: string, title: string, kind: 'track' | '
 }
 
 function ShareSheet({ trackId, title, kind }: { trackId: string; title: string; kind: 'track' | 'pack' }) {
+  /** Songs in it that aren't in the cloud. */
+  const missing = useLibrary((s) => (kind === 'pack' ? (s.collections.find((c) => c.id === trackId)?.trackIds.filter(isLocalId).length ?? 0) : 0));
   const [share, setShare] = useState<Share | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [expiry, setExpiry] = useState<number | null | undefined>(undefined);
   /** The password is being typed: a first one, or another. */
   const [typing, setTyping] = useState(false);
   const [pw, setPw] = useState('');
+  // A link to the song, or one to two versions of it side by side.
+  const files = useFiles(kind === 'track' ? trackId : null);
+  const [compare, setCompare] = useState(false);
+  const [picked, setPicked] = useState<[string, string] | null>(null);
+  const pair = picked ?? firstPair(trackId, files);
+  const [a, b] = (compare && pair) || [];
 
   useEffect(() => {
     let alive = true;
-    api.createShare(trackId, {}, kind).then(
-      (s) => alive && setShare(s),
+    api.createShare(trackId, {}, kind, a && b ? [a, b] : undefined).then(
+      (s) => {
+        if (!alive) return;
+        setShare(s);
+        setExpiry(undefined);
+      },
       (e) => alive && setError(e instanceof ApiError ? e.message : "Couldn't create a link."),
     );
     return () => {
       alive = false;
     };
-  }, [trackId, kind]);
+  }, [trackId, kind, a, b]);
 
   /** False when it didn't go through, so nothing looks saved that isn't. */
   const update = async (settings: ShareSettings): Promise<boolean> => {
@@ -92,11 +107,60 @@ function ShareSheet({ trackId, title, kind }: { trackId: string; title: string; 
   return (
     // A tap next to the controls puts the keyboard away.
     <Pressable accessible={false} disabled={web} onPress={Keyboard.dismiss} style={{ gap: web ? 10 : 14, paddingTop: 4, paddingHorizontal: web ? 6 : 0, paddingBottom: web ? 6 : 0, cursor: 'auto' }}>
+      {pair ? (
+        <Segments
+          options={['The song', 'A/B test']}
+          at={compare ? 1 : 0}
+          onPick={(i) => {
+            stopTyping();
+            setCompare(!!i);
+          }}
+        />
+      ) : null}
+      {compare && pair ? (
+        <View style={[styles.card, { paddingVertical: web ? 9 : 12, gap: web ? 8 : 12 }]}>
+          {(['A', 'B'] as const).map((side, i) => (
+            <View key={side} style={{ flexDirection: 'row', gap: 10 }}>
+              <Text style={styles.side}>{side}</Text>
+              <View accessibilityRole="radiogroup" accessibilityLabel={side} style={styles.files}>
+                {files.map((f) => {
+                  const on = pair[i] === f.id;
+                  return (
+                    <Pressable
+                      key={f.id}
+                      accessibilityRole="radio"
+                      accessibilityState={{ checked: on }}
+                      onPress={() => {
+                        if (on) return;
+                        haptic();
+                        const other = pair[1 - i]!;
+                        // The one that's in the other: they change places.
+                        const rest = other === f.id ? pair[i]! : other;
+                        setPicked(i ? [rest, f.id] : [f.id, rest]);
+                      }}
+                      style={[styles.file, on && { backgroundColor: colors.text }]}>
+                      <Text numberOfLines={1} style={{ fontFamily: fonts.medium, fontSize: web ? 12 : 14, color: on ? colors.accentText : colors.textDim }}>
+                        {f.name}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+          ))}
+          <Text style={styles.note}>They hear both and switch between them at the same beat.</Text>
+        </View>
+      ) : null}
       <View style={styles.link}>
         <Text numberOfLines={1} selectable style={{ fontSize: web ? 12.5 : 15, color: colors.textDim }}>
           {share.url.replace(/^https?:\/\//, '')}
         </Text>
       </View>
+      {missing ? (
+        <Text variant="caption">
+          {missing === 1 ? 'One song in here is only on a device, not in the cloud. It isn’t part of the link.' : `${missing} songs in here are only on a device, not in the cloud. They aren’t part of the link.`}
+        </Text>
+      ) : null}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
         <PillButton main label="Copy link" icon={Link} onPress={copy} />
         {web ? null : <PillButton label="Share" icon={ShareIcon} onPress={() => void RNShare.share({ url: share.url, message: Platform.OS === 'ios' ? undefined : share.url, title })} />}
@@ -106,6 +170,13 @@ function ShareSheet({ trackId, title, kind }: { trackId: string; title: string; 
         <SwitchLine label="Allow downloads" value={share.allowDownload} onChange={(v) => void update({ allowDownload: v })} />
         <View style={styles.rule} />
         <SwitchLine label="Allow comments" value={share.allowComments} onChange={(v) => void update({ allowComments: v })} />
+        <View style={styles.rule} />
+        <SwitchLine
+          label="Show your comments"
+          about={share.showNotes ? 'They see your notes and unfinished to-dos on the song, and what others wrote.' : 'They only see what they write themselves, and your replies.'}
+          value={share.showNotes ?? false}
+          onChange={(v) => void update({ showNotes: v })}
+        />
         <View style={styles.rule} />
         <SwitchLine
           label="Password"
@@ -169,6 +240,38 @@ function ShareSheet({ trackId, title, kind }: { trackId: string; title: string; 
   );
 }
 
+type File = { id: string; name: string };
+/** What can go in A and B: the song's versions, newest first, and its stems. */
+function useFiles(songId: string | null): File[] {
+  const [files, setFiles] = useState<File[]>([]);
+  useEffect(() => {
+    if (!songId) return;
+    let alive = true;
+    const byNumber = (x: { versionNumber: number }, y: { versionNumber: number }) => y.versionNumber - x.versionNumber;
+    Promise.all([api.versions(songId), api.stemFiles(songId).catch(() => [])]).then(
+      ([versions, stems]) => {
+        if (!alive) return;
+        const many = new Set(stems.filter((s) => stems.some((o) => o.trackId === s.trackId && o.id !== s.id)).map((s) => s.trackId));
+        setFiles([
+          ...[...versions].sort(byNumber).map((v) => ({ id: v.id, name: versions.length > 1 ? versionTag(v) : 'Song' })),
+          ...[...stems].sort((x, y) => x.trackId.localeCompare(y.trackId) || byNumber(x, y)).map((s) => ({ id: s.id, name: `${trackById(s.trackId)?.title ?? 'Stem'}${many.has(s.trackId) ? ` ${versionTag(s)}` : ''}` })),
+        ]);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, [songId]);
+  return files;
+}
+/** What's in A and B on the song's page, or else the newest two. */
+function firstPair(songId: string, files: File[]): [string, string] | null {
+  const there = abOf(songId);
+  if (there?.every((id) => files.some((f) => f.id === id))) return there;
+  return files.length > 1 ? [files[0]!.id, files[1]!.id] : null;
+}
+
 const endOf = (ms: number) => {
   const d = new Date(ms);
   return d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
@@ -204,10 +307,13 @@ function Segments({ options, at, onPick }: { options: string[]; at: number; onPi
   );
 }
 
-function SwitchLine({ label, value, extra, onChange }: { label: string; value: boolean; /** Beside the switch. */ extra?: ReactNode; onChange: (v: boolean) => void }) {
+function SwitchLine({ label, about, value, extra, onChange }: { label: string; /** What it means, as it's set now. */ about?: string; value: boolean; /** Beside the switch. */ extra?: ReactNode; onChange: (v: boolean) => void }) {
   return (
     <View style={styles.line}>
-      <Text style={[styles.label, { flex: 1 }]}>{label}</Text>
+      <View style={{ flex: 1, paddingVertical: about ? (web ? 7 : 10) : 0, gap: 1 }}>
+        <Text style={styles.label}>{label}</Text>
+        {about ? <Text style={styles.note}>{about}</Text> : null}
+      </View>
       {extra}
       <Switch
         accessibilityLabel={label}
@@ -238,6 +344,10 @@ const LIFT = 'rgba(255,255,255,0.1)';
 const R = web ? 10 : 14;
 
 const styles = StyleSheet.create({
+  side: { width: web ? 12 : 14, fontFamily: fonts.bold, fontSize: web ? 13 : 15, lineHeight: web ? 26 : 34, color: colors.on },
+  files: { flex: 1, flexDirection: 'row', flexWrap: 'wrap', gap: 5 },
+  file: { height: web ? 26 : 34, maxWidth: 170, paddingHorizontal: web ? 10 : 13, borderRadius: 17, justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.28)' },
+  note: { fontSize: web ? 11.5 : 13, lineHeight: web ? 15 : 17, color: colors.textDim },
   link: { height: web ? 34 : 46, borderRadius: web ? 8 : 10, borderCurve: 'continuous', backgroundColor: CARD, justifyContent: 'center', paddingHorizontal: web ? 11 : 14 },
   pill: { height: web ? 30 : 40, borderRadius: 20, paddingHorizontal: web ? 13 : 17, flexDirection: 'row', alignItems: 'center', gap: web ? 6 : 8 },
   card: { borderRadius: R, borderCurve: 'continuous', backgroundColor: CARD, paddingHorizontal: web ? 11 : 14 },

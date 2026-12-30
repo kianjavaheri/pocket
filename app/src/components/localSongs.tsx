@@ -1,13 +1,15 @@
 // Songs kept only on this device: choosing where new songs go, and moving one to the cloud later.
-import type { Track } from '@shared/types';
+import { TRASH_DAYS, type Track } from '@shared/types';
 import { router } from 'expo-router';
 import { CloudUpload, Laptop, Smartphone } from 'lucide-react-native';
 import { Platform } from 'react-native';
 
+import { isDesktop } from '@/lib/desktop';
+import { trackMerged } from '@/lib/exportWatcher';
 import { isLocalId } from '@/lib/localLibrary';
 import type { UploadSource } from '@/lib/source';
 import { thisDevice, type UploadTo, useUploadTo } from '@/lib/uploadTo';
-import { trackById } from '@/stores/library';
+import { trackById, useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
 import { ui, useUi } from '@/stores/ui';
 import { setOnMoved, useUploads } from '@/stores/uploads';
@@ -46,6 +48,29 @@ export function moveToCloud(track: Track) {
   useUploads.getState().moveToCloud(song ?? track);
 }
 
+/** The other way: out of the cloud, and only here from now on. */
+export async function keepOnlyHere(track: Track) {
+  const { stems, collections } = useLibrary.getState();
+  const n = stems.filter((s) => s.parentId === track.id).length;
+  const listed = collections.some((c) => c.trackIds.includes(track.id));
+  const ok = await ui.confirm({
+    title: `Keep “${track.title}” only on ${thisDevice}?`,
+    message: [
+      `Pocket brings ${track.versionCount > 1 ? `all ${track.versionCount} versions` : 'the file'}${n ? ` and ${n === 1 ? 'its stem' : `its ${n} stems`}` : ''} here, then takes the song out of the cloud.`,
+      `Your other devices can’t play it anymore, and links you shared to it stop working.`,
+      ...(listed ? ['It stays in its collections. There, your other devices show where it is.'] : []),
+      ...(web && !isDesktop ? ['Clearing this browser’s data would delete it.'] : []),
+      `The cloud copy stays in Recently deleted for ${TRASH_DAYS} days.`,
+    ].join(' '),
+    confirmLabel: 'Keep it only here',
+  });
+  if (ok) useUploads.getState().keepHere(track);
+}
+
+/** Why a song in a collection doesn't play here. */
+export const explainAway = (track: Track) => ui.toast(`“${track.title}” is only on ${track.onlyOn}. To play it here, upload it to the cloud on that device.`);
+export const awayLabel = (track: Track) => `Only on ${track.onlyOn}`;
+
 export async function offerMoveToCloud(track: Track, title: string) {
   const ok = await ui.confirm({ title, message: `“${track.title}” is only on ${thisDevice}. Upload it to the cloud first.`, confirmLabel: 'Upload' });
   if (ok) moveToCloud(track);
@@ -60,7 +85,7 @@ export function openLocalActions(track: Track) {
   });
 }
 
-// The song has a new id in the cloud: the player, tabs and open pages follow it.
+// The song has a new id: the player, tabs, open pages and its files in the export folder follow it.
 setOnMoved((oldId, track, versions) => {
   const p = usePlayer.getState();
   if (p.queue.some((q) => q.trackId === oldId)) {
@@ -70,6 +95,7 @@ setOnMoved((oldId, track, versions) => {
     });
   }
   if (web) replaceTrackInTabs(oldId, track.id);
+  trackMerged(oldId, track.id);
   if (useUi.getState().path === `/track/${oldId}`) router.replace(`/track/${track.id}`);
   else if (closeTrackSheetIfOpen(oldId)) openTrackSheet(track.id);
 });

@@ -2,8 +2,8 @@
 import { create } from 'zustand';
 
 import { modKey } from '@/lib/desktop';
-import { dirOf, freeName, isInside, joinPath, nameOf, nameProblem, pathAfter } from '@/lib/exportFiles';
-import { type Entry, makeFolder, moveFiles, songsOnlyIn, trashFiles, useWatcher } from '@/lib/exportWatcher';
+import { dirOf, freeName, isInside, joinPath, nameOf, nameProblem, pathAfter, rootNames } from '@/lib/exportFiles';
+import { type Entry, makeFolder, moveFiles, rootOf, songsOnlyIn, trashFiles, useWatcher } from '@/lib/exportWatcher';
 import { ui } from '@/stores/ui';
 import { deleteSongs } from '../bulk';
 import { choose } from './dialogs';
@@ -24,6 +24,16 @@ export interface FileFilter {
   pocket: 'in' | 'out' | null;
 }
 const NO_FILTER: FileFilter = { type: null, pocket: null };
+
+/** Where the watched folders are side by side, when there are several. */
+export const HOME = '';
+const isRoot = (path: string) => useWatcher.getState().roots.some((r) => r.path === path);
+/** The first thing the page shows. */
+export const topOf = (roots: { path: string }[]) => (roots.length === 1 ? roots[0]!.path : HOME);
+/** What a file or folder is in, on this page. */
+export const above = (path: string) => (isRoot(path) ? HOME : dirOf(path));
+/** What to call a folder on this page. */
+export const labelOf = (path: string) => (path === HOME ? 'Your folders' : rootNames(useWatcher.getState().roots).get(path) ?? (nameOf(path) || path));
 
 interface FilesView {
   /** The folder on screen. */
@@ -68,21 +78,23 @@ interface Step {
 let undos: Step[] = [];
 let redos: Step[] = [];
 
-// Another folder is watched (or another account signed in): start at its top, with nothing to undo.
+// Other folders are watched (or another account signed in): start at the top, with nothing to undo.
 useWatcher.subscribe((s, before) => {
-  if (s.folder === before.folder) return;
+  if (s.roots === before.roots || s.roots.map((r) => r.path).join('\n') === before.roots.map((r) => r.path).join('\n')) return;
   undos = redos = [];
-  useFiles.setState({ at: s.folder ?? '', ...start });
+  useFiles.setState({ at: topOf(s.roots), ...start });
 });
 
 const all = () => [...useWatcher.getState().folders, ...useWatcher.getState().files];
-const isFolder = (path: string) => useWatcher.getState().folders.some((f) => f.path === path);
+const isFolder = (path: string) => isRoot(path) || useWatcher.getState().folders.some((f) => f.path === path);
 
 /** Where the page is: the nearest folder that's still there. */
-export function placeNow(at: string, root: string, folders: Entry[]): string {
+export function placeNow(at: string, roots: { path: string }[], folders: Entry[]): string {
+  const root = roots.find((r) => r.path === at || isInside(at, r.path))?.path;
+  if (!root) return topOf(roots);
   const there = new Set(folders.map((f) => f.path));
   let p = at;
-  while (p !== root && !there.has(p)) p = isInside(p, root) ? dirOf(p) : root;
+  while (p !== root && !there.has(p)) p = dirOf(p);
   return p;
 }
 
@@ -111,7 +123,7 @@ export const pick = (paths: string[], lead = paths.at(-1) ?? null, anchor = lead
 const outermost = (paths: string[]) => paths.filter((p) => !paths.some((x) => isInside(p, x)));
 /** What's picked, still there. */
 export function picked(): string[] {
-  const there = new Set(all().map((f) => f.path));
+  const there = new Set([...useWatcher.getState().roots, ...all()].map((f) => f.path));
   return outermost([...useFiles.getState().selected].filter((p) => there.has(p)));
 }
 
@@ -138,8 +150,9 @@ async function sure(confirmLabel: string): Promise<boolean> {
   return ok;
 }
 
+/** The watched folders themselves stay where they are, and are called what they're called. */
+const movable = (paths: string[]) => paths.filter((p) => !isRoot(p));
 const things = (paths: string[]) => (paths.length === 1 ? `“${nameOf(paths[0]!)}”` : `${paths.length} items`);
-const folderName = (path: string) => nameOf(path) || path;
 
 function did(s: Step, said?: string) {
   undos = [...undos, s].slice(-100);
@@ -150,7 +163,7 @@ function did(s: Step, said?: string) {
 /** The names in a folder, however they're written: "Beat.wav" and "beat.wav" are the same to a computer. */
 const namesIn = (dir: string) => new Set(all().flatMap((f) => (dirOf(f.path) === dir ? [nameOf(f.path).toLowerCase()] : [])));
 
-export const canDrop = (paths: string[], dir: string) => outermost(paths).some((p) => dirOf(p) !== dir) && !paths.some((p) => p === dir || isInside(dir, p));
+export const canDrop = (paths: string[], dir: string) => dir !== HOME && !paths.some(isRoot) && outermost(paths).some((p) => dirOf(p) !== dir) && !paths.some((p) => p === dir || isInside(dir, p));
 
 export async function moveInto(paths: string[], dir: string, made?: string) {
   const items = outermost(paths).filter((p) => dirOf(p) !== dir);
@@ -166,7 +179,7 @@ export async function moveInto(paths: string[], dir: string, made?: string) {
   if (clash.length) {
     const one = clash.length === 1;
     const ok = await ui.confirm({
-      title: one ? `There’s already a “${nameOf(clash[0]!)}” in ${folderName(dir)}` : `${clash.length} of these names are already in ${folderName(dir)}`,
+      title: one ? `There’s already a “${nameOf(clash[0]!)}” in ${labelOf(dir)}` : `${clash.length} of these names are already in ${labelOf(dir)}`,
       message: one ? `Keep both? The one you’re moving will be called “${nameOf(pairs.find(([p]) => p === clash[0])![1])}”.` : 'Keep both? The ones you’re moving get a number after their name.',
       confirmLabel: 'Keep both',
     });
@@ -176,7 +189,7 @@ export async function moveInto(paths: string[], dir: string, made?: string) {
   if (done.length) {
     follow(done);
     if (!made) fold(dir, true);
-    did({ moves: done, made }, error ? undefined : `Moved ${things(done.map(([p]) => p))} to ${folderName(dir)}`);
+    did({ moves: done, made }, error ? undefined : `Moved ${things(done.map(([p]) => p))} to ${labelOf(dir)}`);
   }
   if (error) ui.toast(`Couldn’t move ${things([pairs[done.length]![0]])}. ${error}`);
 }
@@ -211,6 +224,7 @@ export async function rename(path: string, typed: string): Promise<boolean> {
 }
 
 export async function newFolder(dir: string, withPaths: string[] = []) {
+  if (!isRoot(dir) && !rootOf(dir)) return;
   const names = namesIn(dir);
   const path = joinPath(dir, freeName('New folder', (n) => names.has(n.toLowerCase()), true));
   const error = await makeFolder(path);
@@ -225,7 +239,7 @@ export async function newFolder(dir: string, withPaths: string[] = []) {
 }
 
 export async function trash(paths: string[]) {
-  const items = outermost(paths);
+  const items = outermost(movable(paths));
   if (!items.length) return;
   const songs = songsOnlyIn(items);
   const inside = items.some(isFolder) ? useWatcher.getState().files.filter((f) => items.some((p) => isInside(f.path, p))).length : 0;

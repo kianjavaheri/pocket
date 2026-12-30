@@ -9,10 +9,11 @@ import { thisDevice } from '@/lib/uploadTo';
 import { trackById } from '@/stores/library';
 import { ui } from '@/stores/ui';
 import { type UploadItem, useUploads } from '@/stores/uploads';
+import { extOfKind, type Kind } from './kinds';
 import { makeFiles, versionName } from './save';
 import { useEditor } from './store';
 
-export type ExportTo = { to: 'pocket'; what: 'song' | 'songs' | { versionOf: string }; local: boolean } | { to: 'computer'; what: 'file' | 'files' };
+export type ExportTo = { kind: Kind } & ({ to: 'pocket'; what: 'song' | 'songs' | { versionOf: string }; local: boolean } | { to: 'computer'; what: 'file' | 'files' });
 
 interface Exporting {
   phase: 'idle' | 'making' | 'sending' | 'done' | 'failed';
@@ -31,6 +32,8 @@ const set = useExporting.setState;
 
 /** The panel opens on what was picked last. */
 export let lastTo: ExportTo['to'] = 'pocket';
+/** So does the kind of file, for each of the two. */
+export const lastKind: Record<ExportTo['to'], Kind> = { pocket: 'wav', computer: 'wav' };
 
 /** Making the file is quick next to sending it. */
 const MAKING = 0.15;
@@ -53,6 +56,17 @@ function finish(label: string, track?: string) {
   leaving = setTimeout(reset, DONE_MS);
 }
 
+/** Louder than a file can hold, and it's cut off there. That's for whoever made it to know, not to be fixed or hidden here. */
+async function loudEnough(peak: number): Promise<boolean> {
+  const over = 20 * Math.log10(peak);
+  if (!(over > 0.05)) return true;
+  return ui.confirm({
+    title: 'Too loud in places',
+    message: `At its loudest this goes ${over.toFixed(1)} dB over what a file can hold, so it will distort there. Turn clips down to fix that.`,
+    confirmLabel: 'Export anyway',
+  });
+}
+
 export async function startExport(e: ExportTo) {
   if (['making', 'sending'].includes(useExporting.getState().phase)) return;
   const { edit } = useEditor.getState();
@@ -60,6 +74,7 @@ export async function startExport(e: ExportTo) {
   // One that failed makes room.
   cancelExport();
   lastTo = e.to;
+  lastKind[e.to] = e.kind;
   const run = ++runs;
   const each = e.what === 'songs' || e.what === 'files';
   const share = e.to === 'pocket' ? MAKING : 1;
@@ -68,7 +83,11 @@ export async function startExport(e: ExportTo) {
     const song = typeof e.what === 'object' ? trackById(e.what.versionOf) : undefined;
     if (typeof e.what === 'object' && !song) throw new Error('That song isn’t in Pocket any more.');
     const name = song && versionName(song);
-    const made = await makeFiles(each, (part) => set({ progress: part * share }));
+    const made = await makeFiles(each, e.kind, (part) => set({ progress: part * share }));
+    if (!(await loudEnough(Math.max(...made.map((m) => m.peak))))) {
+      made.forEach((m) => m.file.dispose?.());
+      return reset();
+    }
     if (e.to === 'computer') {
       const n = await saveMade(made.map((m) => m.file));
       // The iPhone's share sheet says for itself how it went.
@@ -77,7 +96,7 @@ export async function startExport(e: ExportTo) {
     const files = made.map((m, i) => ({
       ...m.file,
       key: `${EXPORT_KEY}${run}:${i}`,
-      ...(song ? { name: `${name}.wav` } : { newSong: m.name }),
+      ...(song ? { name: `${name}.${extOfKind(e.kind)}` } : { newSong: m.name }),
     }));
     sent = new Map(files.map((f) => [f.key, null]));
     set({ phase: 'sending', label: e.local || isLocalId(song?.id) ? 'Adding to Pocket' : 'Uploading to Pocket' });

@@ -4,6 +4,7 @@ import { stripAudioExt, type Track } from '@shared/types';
 
 import type { UploadSource } from '@/lib/source';
 import { trackById } from '@/stores/library';
+import type { Kind } from './kinds';
 import { maker } from './make';
 import { sourceOf } from './sources';
 import { projectName, useEditor } from './store';
@@ -27,7 +28,7 @@ export function shapeOf(edit: E.Edit) {
 }
 
 /** The whole track as one file, or `each` clip as one of its own. `onProgress` hears 0 to 1. */
-export async function makeFiles(each: boolean, onProgress: (part: number) => void): Promise<{ name: string; file: UploadSource }[]> {
+export async function makeFiles(each: boolean, kind: Kind, onProgress: (part: number) => void): Promise<{ name: string; file: UploadSource; peak: number }[]> {
   const { edit } = useEditor.getState();
   const clips = heard();
   const names = each ? E.clipNames(clips, title(), sourceOf) : [title()];
@@ -36,7 +37,7 @@ export async function makeFiles(each: boolean, onProgress: (part: number) => voi
   const make = maker();
   let made = 0;
   const out = [];
-  for (const [i, x] of edits.entries()) out.push({ name: names[i]!, file: await make(x, names[i]!, (n) => onProgress(Math.min(1, (made += n) / all))) });
+  for (const [i, x] of edits.entries()) out.push({ name: names[i]!, ...(await make(x, names[i]!, (n) => onProgress(Math.min(1, (made += n) / all)), kind)) });
   return out;
 }
 

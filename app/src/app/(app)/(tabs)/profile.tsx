@@ -1,8 +1,9 @@
 import { router } from 'expo-router';
-import { AudioLines, KeyRound, LogOut, Pencil, Settings, Trash2 } from 'lucide-react-native';
+import { AudioLines, KeyRound, LogOut, MailCheck, MessageSquare, Pencil, Settings, Trash2, UserX } from 'lucide-react-native';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { openConfirmEmail, openDeleteAccount } from '@/components/AccountSheets';
 import { useBottomChrome } from '@/components/bottomChrome';
 import { Avatar } from '@/components/Cover';
 import { openPassword, passwordLabel } from '@/components/PasswordSheet';
@@ -12,6 +13,7 @@ import { Group, LinkRow, Row } from '@/components/settingsRows';
 import { useOutbox } from '@/lib/outbox';
 import { thisDevice } from '@/lib/uploadTo';
 import { useAuth } from '@/stores/auth';
+import { newComments, useComments } from '@/stores/comments';
 import { useLibrary } from '@/stores/library';
 import { colors, fonts } from '@/theme';
 
@@ -28,6 +30,7 @@ export default function Profile() {
   const collections = useLibrary((s) => s.collections.length);
   const waiting = useOutbox((s) => s.waiting);
   const storage = storageOf(tracks);
+  const fresh = useComments(newComments);
 
   return (
     <ScrollView
@@ -61,20 +64,23 @@ export default function Profile() {
       </View>
 
       <Group title="Library">
-        <Row label="Cloud storage" value={fmtBytes(storage.cloudBytes)} />
+        <Row label="Cloud storage" value={user?.storageLimit ? `${fmtBytes(storage.cloudBytes)} of ${fmtBytes(user.storageLimit).replace('.00', '')}` : fmtBytes(storage.cloudBytes)} />
         {storage.here ? <Row label={`Only on ${thisDevice}`} value={`${storage.here} · ${fmtBytes(storage.hereBytes)}`} /> : null}
         {waiting ? <Row label="Waiting to sync" value={`${waiting} ${waiting === 1 ? 'change' : 'changes'}`} /> : null}
         <LinkRow label="Editor" value="Beta" icon={<AudioLines {...ic} />} onPress={() => router.push('/editor')} />
+        <LinkRow label="Comments on your links" value={fresh ? `${fresh} new` : undefined} icon={<MessageSquare {...ic} />} onPress={() => router.push('/comments')} />
         <LinkRow label="Recently deleted" icon={<Trash2 {...ic} />} onPress={() => router.push('/deleted')} />
       </Group>
 
       <Group>
+        {user?.confirmEmail ? <Row label="Confirm your email" icon={<MailCheck {...ic} />} onPress={openConfirmEmail} /> : null}
         <Row label={passwordLabel(user?.hasPassword)} icon={<KeyRound {...ic} />} onPress={openPassword} />
         <LinkRow label="Settings" icon={<Settings {...ic} />} onPress={openSettings} />
       </Group>
 
       <Group>
         <Row danger label="Sign out" icon={<LogOut {...ic} color={colors.danger} />} onPress={() => void askToSignOut()} />
+        <Row danger label="Delete account" icon={<UserX {...ic} color={colors.danger} />} onPress={openDeleteAccount} />
       </Group>
     </ScrollView>
   );

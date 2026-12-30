@@ -3,7 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Directory, File, Paths } from 'expo-file-system';
 import { AppState } from 'react-native';
 
-import { extOf } from '@/lib/source';
+import { extOf, fromUri, type UploadSource } from '@/lib/source';
 import type { Project } from './projects';
 import type { LocalFile, SavedSource } from './sources.native';
 
@@ -57,6 +57,20 @@ export async function putFile(project: string, source: string, f: LocalFile) {
   if (part.exists) part.delete();
   await new File(f.uri).copy(part);
   await part.move(new File(dir, `${source}.${extOf(f.name) || 'audio'}`));
+}
+
+/** To read it bit by bit while it's sent to the cloud. */
+export async function toSend(project: string, s: SavedSource): Promise<UploadSource | undefined> {
+  const f = await fileOf(project, s);
+  return f && fromUri(f.uri, f.name, f.type, f.size);
+}
+export async function download(project: string, s: SavedSource, url: string) {
+  const dir = dirOf(project);
+  dir.create({ idempotent: true, intermediates: true });
+  const part = new File(dir, `${s.id}.part`);
+  if (part.exists) part.delete();
+  if (!(await File.createDownloadTask(url, part, { sessionType: 'foreground' }).downloadAsync())) throw new Error(`“${s.name}” didn’t download.`);
+  await part.move(new File(dir, `${s.id}.${extOf(s.file.name) || 'audio'}`));
 }
 
 export function onLeaving(save: () => void) {

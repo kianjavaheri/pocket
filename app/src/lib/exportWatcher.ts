@@ -11,16 +11,21 @@ export interface Entry {
   mtime: number;
 }
 
+export interface Root {
+  path: string;
+  since: number;
+  active: boolean;
+  error: string | null;
+  capped: boolean;
+  looked: boolean;
+}
+export const modeOf = (_r: Root): WatchMode => 'new';
+
 export const useWatcher = create(() => ({
-  folder: null as string | null,
-  mode: 'new' as WatchMode,
-  active: false,
-  error: null as string | null,
+  roots: [] as Root[],
   uploadedCount: 0,
   files: [] as Entry[],
   folders: [] as Entry[],
-  capped: false,
-  looked: false,
   known: new Map() as Index,
   questions: [] as Question[],
   links: [] as FolderLink[],
@@ -29,12 +34,18 @@ export const useWatcher = create(() => ({
 const none = 'Only in the desktop app.';
 export async function startWatcher(_userId: string): Promise<void> {}
 export function stopWatcher() {}
-export async function chooseWatchFolder(): Promise<void> {}
-export function clearWatchFolder() {}
-export async function setWatchMode(_mode: WatchMode): Promise<void> {}
-export async function askAboutExisting(_always?: boolean): Promise<void> {}
+export const rootOf = (_path: string): string | undefined => undefined;
+export const pickFolder = async (_title: string, _at?: string | null): Promise<string | null> => null;
+export const fileThere = async (_path: string) => false;
+export async function chooseWatchFolder(_instead?: string): Promise<void> {}
+export function removeWatchFolder(_root: string) {}
+export async function setWatchMode(_root: string, _mode: WatchMode): Promise<void> {}
+export async function askAboutExisting(_root: string, _always?: boolean): Promise<void> {}
 /** Files Pocket itself saved: they aren't new exports. */
 export async function markSaved(_path: string, _track: string | null): Promise<void> {}
+export async function putFile(_dir: string, _name: string, _bytes: Uint8Array, _track: string, _date: number): Promise<string> {
+  throw new Error(none);
+}
 export function trackMerged(_from: string, _to: string) {}
 export function answered(_q: Question) {}
 export async function uploadFiles(_paths: string[]): Promise<number> {

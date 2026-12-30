@@ -4,6 +4,7 @@ import {
   AudioLines,
   CloudOff,
   CloudDownload,
+  FileArchive,
   CloudUpload,
   MoreHorizontal,
   ArrowUpRight,
@@ -28,9 +29,11 @@ import {
 import { Platform, StyleSheet, View } from 'react-native';
 
 import { api, ApiError } from '@/lib/api';
+import { isDesktop } from '@/lib/desktop';
 import { isLocalId } from '@/lib/localLibrary';
 import { pickAudio } from '@/lib/pick';
 import { saveSongFiles } from '@/lib/saveFile';
+import { hasStems, zipSongs } from '@/lib/zipSongs';
 import { thisDevice } from '@/lib/uploadTo';
 import { useDownloads } from '@/stores/downloads';
 import { useDroppedFiles } from '@/stores/droppedFiles';
@@ -43,12 +46,13 @@ import { Text, Touchable } from './primitives';
 import { openProducers, producerMenu } from './producers';
 import { QueueAddIcon } from './QueueIcon';
 import { queueSongs } from './queue';
+import { folderActions } from './saveToFolder';
 import { SheetScroll } from './SheetScroll';
 import { openShareSheet } from './ShareSheet';
 import { openSongInfo } from './SongInfo';
-import { openAddToCollection } from './collections';
+import { collectionMenu, openAddToCollection } from './collections';
 import { closeTrackTab, useTabs } from './desktop/tabs';
-import { moveToCloud, offerMoveToCloud } from './localSongs';
+import { awayLabel, DeviceIcon, keepOnlyHere, moveToCloud, offerMoveToCloud } from './localSongs';
 import { madeForOf, setMadeFor, type SongStem } from './songStems';
 import { makeOwnSong, mergeAsVersion, openMoveToSong, openTrack } from './stems';
 import { openStatusPicker, statusLabel, statusMenu } from './trackBits';
@@ -74,6 +78,10 @@ export function shareLink(id: string, title: string) {
  * needed is behind "More", so the list stays short. `extra`: the page's own, e.g. Remove from this collection.
  */
 export function openTrackActions(track: Track, opts: { withPlay?: boolean; /** How it's played from a list, with the key for that. */ play?: Pick<SheetAction, 'onPress' | 'keys'>; extra?: SheetAction[] } = {}) {
+  if (track.onlyOn) {
+    // There's nothing here but its name: what the list it's in can do with it.
+    return ui.actions({ title: track.title, subtitle: `${awayLabel(track)}. To play it here, upload it to the cloud on that device.`, actions: opts.extra ?? [] });
+  }
   const dl = useDownloads.getState();
   const actions: SheetAction[] = [];
 
@@ -95,7 +103,7 @@ export function openTrackActions(track: Track, opts: { withPlay?: boolean; /** H
     });
   }
   actions.push(
-    { label: 'Add to collection…', quick: 'Add to', icon: <ListPlus {...ic} />, onPress: () => openAddToCollection([track.id]), separatorBefore: true },
+    { label: web ? 'Add to collection' : 'Add to collection…', quick: 'Add to', icon: <ListPlus {...ic} />, submenu: () => collectionMenu([track.id]), onPress: () => openAddToCollection([track.id]), separatorBefore: true },
     { label: 'Tags', quick: 'Tags', icon: <TagIcon {...ic} />, submenu: () => tagMenu(track), onPress: () => openTagPicker(track) },
     // Stems have no status.
     ...(track.parentId ? [] : [{ label: 'Status', detail: statusLabel(track.status), opens: true, icon: <CircleDot {...ic} />, submenu: () => statusMenu(track), onPress: () => openStatusPicker(track) }]),
@@ -114,6 +122,7 @@ export function openTrackActions(track: Track, opts: { withPlay?: boolean; /** H
         : { label: 'Download', quick: 'Download', icon: <CloudDownload {...ic} />, onPress: () => dl.setMode(track.id, 'offline') },
     );
   }
+  if (isDesktop) actions.push(...folderActions([track]));
   const song = track.parentId ? trackById(track.parentId) : undefined;
   if (song) {
     actions.push({ label: `Change to a version of ${song.title}`, icon: <GitMerge {...ic} />, onPress: () => void mergeAsVersion(track, song), separatorBefore: true });
@@ -124,6 +133,7 @@ export function openTrackActions(track: Track, opts: { withPlay?: boolean; /** H
     ...(web ? [] : [{ label: 'Produced by…', icon: <UserRound {...ic} />, onPress: () => openProducers([track.id]) }]),
   );
   const more: SheetAction[] = [{ label: web ? 'Save file…' : 'Share file…', icon: <FileDown {...ic} />, onPress: () => void saveFiles([track]) }];
+  if (!track.parentId && hasStems(track.id)) more.push({ label: 'Download with stems (zip)', icon: <FileArchive {...ic} />, onPress: () => void zipSongs(track.title, [track.id]) });
   if (track.parentId) {
     more.push(
       { label: 'Make its own song', icon: <ArrowUpRight {...ic} />, onPress: () => void makeOwnSong(track) },
@@ -135,6 +145,7 @@ export function openTrackActions(track: Track, opts: { withPlay?: boolean; /** H
       { label: 'Version of another song…', icon: <GitMerge {...ic} />, onPress: () => openMoveToSong(track, null, 'version') },
     );
   }
+  if (!track.parentId && track.currentVersion && !isLocalId(track.id)) more.push({ label: `Keep only on ${thisDevice}…`, icon: <DeviceIcon {...ic} />, separatorBefore: true, onPress: () => void keepOnlyHere(track) });
   if (more.length === 1) actions.push(...more);
   else {
     const moreMenu = (): MenuDialog => ({ kind: 'actions', title: track.title, actions: more });

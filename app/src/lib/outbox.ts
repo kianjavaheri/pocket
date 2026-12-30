@@ -10,7 +10,7 @@ import { mergeText } from './mergeText';
 
 /** `versionId`: it goes along to another version of the song. */
 export type NotePatch = { versionId?: string; body?: string; atMs?: number; endMs?: number | null; kind?: NoteKind; done?: boolean };
-export type NewNote = { trackId: string; versionId: string | null; atMs: number; endMs?: number | null; kind?: NoteKind; body: string };
+export type NewNote = { trackId: string; versionId: string | null; atMs: number; endMs?: number | null; kind?: NoteKind; body: string; /** The comment it answers. */ parentId?: string | null };
 /** What the owner types in; null clears it back to detected (names: to its number and its file's name). */
 export type VersionEdit = { bpm?: number | null; key?: string | null; bars?: BarInfo | null; label?: string | null; name?: string | null; madeFor?: string | null };
 
@@ -170,8 +170,8 @@ async function deliver(op: Op): Promise<void> {
       return;
     }
     case 'noteAdd': {
-      const { id, trackId, versionId, atMs, endMs, kind, body, createdAt } = op.note;
-      const n = await send<Note>('POST', '/api/notes', { id, trackId, versionId, atMs, endMs, kind, body, createdAt });
+      const { id, trackId, versionId, atMs, endMs, kind, body, parentId, createdAt } = op.note;
+      const n = await send<Note>('POST', '/api/notes', { id, trackId, versionId, atMs, endMs, kind, body, ...(parentId ? { parentId } : null), createdAt });
       notes.set(n.id, n);
       return;
     }
@@ -455,6 +455,7 @@ export const outbox = {
       doneAt: null,
       doneVersionId: null,
       authorName: null,
+      parentId: input.parentId ?? null,
       createdAt: Date.now(),
     };
     await save({ kind: 'noteAdd', note });

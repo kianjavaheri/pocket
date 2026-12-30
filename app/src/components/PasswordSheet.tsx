@@ -21,7 +21,7 @@ export function openPassword() {
 }
 
 /** Signs in with Apple again to show it's really them. Null: they changed their mind. */
-async function appleToken(): Promise<string | null> {
+export async function appleToken(): Promise<string | null> {
   try {
     return (await AppleAuthentication.signInAsync({ requestedScopes: [] })).identityToken;
   } catch (e) {

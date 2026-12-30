@@ -51,6 +51,24 @@ export function partsOf(name: string, songs: Track[]): string {
   return [produced && `${produced} produced`, vocals && `${vocals} ${vocals === 1 ? 'vocal' : 'vocals'}`, artist && `${artist} as artist`].filter(Boolean).join(' · ');
 }
 
+const names = new WeakMap<Track[], Map<string, string>>();
+/** As it's written in the songs, for a name typed or taken from an address. */
+export function nameOf(name: string, { tracks, stems }: { tracks: Track[]; stems: Track[] }): string {
+  const look = (list: Track[]) => {
+    let known = names.get(list);
+    if (!known) names.set(list, (known = new Map(peopleIn(list).map((p) => [p.name.toLowerCase(), p.name]))));
+    return known.get(name.toLowerCase());
+  };
+  return look(tracks) ?? look(stems) ?? name;
+}
+
+/** What someone did on a song. */
+export const ROLES = [
+  { id: 'produced', label: 'Produced', first: 'Produced first', did: (t: Track, name: string) => has(t, 'producer', name) },
+  { id: 'vocals', label: 'Vocals', first: 'Vocals first', did: (t: Track, name: string) => has(t, 'vocalist', name) },
+] as const;
+export type RoleId = (typeof ROLES)[number]['id'];
+
 export const personPath = (name: string) => `/person/${encodeURIComponent(name.toLowerCase())}`;
 
 /** Typed names, as they're written for the people who are already there. */

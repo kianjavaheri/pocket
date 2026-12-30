@@ -7,6 +7,7 @@ import { randomToken } from "../lib/crypto.ts";
 import { type TrackRow, type VersionRow, deleteObjects, loadLibrary, loadTracks, notesOfRow, toVersion } from "../lib/library.ts";
 import { fileAsStem, makeOwnSong, mergeAsVersion, regroup, splitVersion, titleTempoKey } from "../lib/stems.ts";
 import { purge, trashTrack, trashVersion } from "../lib/trash.ts";
+import { checkRoom } from "../lib/limits.ts";
 import { body, z } from "../lib/validate.ts";
 
 // R2 multipart: every part except the last must be the same size (min 5 MiB).
@@ -26,7 +27,7 @@ const oneLine = (max: number) =>
 		.nullable()
 		.optional();
 
-const ctxOf = (c: Context<AppEnv>) => ({ env: c.env, origin: originOf(c.req.raw) });
+const ctxOf = (c: Context<AppEnv>) => ({ env: c.env, origin: originOf(c.req.raw), noStatus: !!c.req.header("x-pocket-knows")?.includes("no-status") });
 
 async function ownedTrack(c: Context<AppEnv>, id: string): Promise<TrackRow> {
 	const t = await c.env.DB.prepare("SELECT * FROM tracks WHERE id = ? AND user_id = ?").bind(id, c.get("userId")).first<TrackRow>();
@@ -140,12 +141,12 @@ function legacyTitleKey(title: string): string {
  */
 export async function refreshStatus(DB: D1Database, trackId: string, newVersion: boolean) {
 	const row = await DB.prepare(
-		`SELECT status, status_auto, (SELECT COUNT(*) FROM track_versions WHERE track_id = ?1 AND status = 'ready') AS n,
+		`SELECT status, status_auto, no_status, (SELECT COUNT(*) FROM track_versions WHERE track_id = ?1 AND status = 'ready') AS n,
 		   (SELECT duration_ms FROM track_versions WHERE id = tracks.current_version_id) AS ms FROM tracks WHERE id = ?1`,
 	)
 		.bind(trackId)
-		.first<{ status: string; status_auto: number; n: number; ms: number | null }>();
-	if (!row) return;
+		.first<{ status: string; status_auto: number; no_status: number; n: number; ms: number | null }>();
+	if (!row || row.no_status) return;
 	const next = row.status_auto ? autoStatus(row.n, row.ms) : newVersion && row.status === "done" ? "refining" : row.status;
 	if (next !== row.status) await DB.prepare("UPDATE tracks SET status = ? WHERE id = ?").bind(next, trackId).run();
 }
@@ -174,6 +175,7 @@ uploads.post("/", async (c) => {
 	}
 	const userId = c.get("userId");
 	const { DB, BUCKET } = c.env;
+	await checkRoom(c, input.sizeBytes);
 	const title = input.title ?? titleFromFilename(input.filename);
 	const key = titleKey(title);
 	// Back-catalog imports carry the render date; everything else is "now".
@@ -264,7 +266,7 @@ uploads.put("/:versionId/parts/:partNumber", async (c) => {
 	const v = await ownedVersion(c, c.req.param("versionId"));
 	if (v.status !== "uploading" || !v.r2_upload_id) fail(409, "not_uploading", "This upload is already finished.");
 	const partNumber = Number(c.req.param("partNumber"));
-	if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > 10_000) fail(400, "bad_part", "Invalid part number.");
+	if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > Math.max(1, Math.ceil(v.size_bytes / PART_SIZE))) fail(400, "bad_part", "Invalid part number.");
 	const len = Number(c.req.header("content-length") ?? 0);
 	if (!c.req.raw.body || !len) fail(400, "empty_part", "Part body is required (with Content-Length).");
 	if (len > PART_SIZE) fail(413, "part_too_large", `Parts must be at most ${PART_SIZE} bytes.`);
@@ -441,7 +443,7 @@ tracks.patch("/:id", async (c) => {
 			samples: z.string().trim().max(2000).nullable().optional(),
 			year: z.number().int().min(1000).max(9999).nullable().optional(),
 			/** A status, or "auto" to hand it back to Pocket. */
-			status: z.enum(["idea", "wip", "mixing", "refining", "done", "auto"]).optional(),
+			status: z.enum(["idea", "wip", "mixing", "refining", "done", "none", "auto"]).optional(),
 			/** File under a song as a stem, or null: "this is its own song" (also dismisses a suggestion). */
 			parentId: z.string().nullable().optional(),
 			/** Fold this track into another song as one of its versions. Answers with that song. */
@@ -469,10 +471,12 @@ tracks.patch("/:id", async (c) => {
 	}
 	const { DB } = c.env;
 	const stmts: D1PreparedStatement[] = [];
-	if (input.status && input.status !== "auto") {
-		stmts.push(DB.prepare("UPDATE tracks SET status = ?, status_auto = 0 WHERE id = ?").bind(input.status, t.id));
+	if (input.status === "none") {
+		stmts.push(DB.prepare("UPDATE tracks SET no_status = 1, status_auto = 0 WHERE id = ?").bind(t.id));
+	} else if (input.status && input.status !== "auto") {
+		stmts.push(DB.prepare("UPDATE tracks SET status = ?, status_auto = 0, no_status = 0 WHERE id = ?").bind(input.status, t.id));
 	} else if (input.status === "auto") {
-		stmts.push(DB.prepare("UPDATE tracks SET status_auto = 1 WHERE id = ?").bind(t.id));
+		stmts.push(DB.prepare("UPDATE tracks SET status_auto = 1, no_status = 0 WHERE id = ?").bind(t.id));
 	}
 	if (input.notes !== undefined || input.notesText !== undefined || input.notesBullets !== undefined || input.notesStyle) {
 		let { text, bullets } = notesOfRow(t);

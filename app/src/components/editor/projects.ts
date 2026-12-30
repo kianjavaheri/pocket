@@ -1,6 +1,7 @@
 // Saved editor projects. They save themselves, on this device: the clips, and a copy of every file
 // in them, so a project still opens when the song or video it was made from is gone. Where they're
-// kept is in projectFiles.ts (browser and computer) and projectFiles.native.ts (iPhone).
+// kept is in projectFiles.ts (browser and computer) and projectFiles.native.ts (iPhone). How they get
+// to your other devices is in projectSync.ts.
 import * as E from '@shared/edit';
 import { create } from 'zustand';
 
@@ -24,9 +25,18 @@ export interface Project {
   /** Seconds. */
   length: number;
   snap: boolean;
+  /** Which one in the cloud this goes on from, and what was sent last (`markOf`). None: it was never there. */
+  rev?: number;
+  sent?: string;
 }
+/** Says whether two states of a project are the same. */
+export const markOf = (p: Project) => `${p.savedAt} ${p.named ? p.name.slice(0, 300) : ''}`;
 
 export const useProjects = create<{ list: Project[] | null }>(() => ({ list: null }));
+
+/** Shows a project in the list as it is now, `instead` of another one. Null: only takes that one out. */
+export const listed = (p: Project | null, instead?: string) =>
+  useProjects.setState(({ list }) => ({ list: list && [...(p ? [p] : []), ...list.filter((x) => x.id !== p?.id && x.id !== instead)].sort((a, b) => b.savedAt - a.savedAt) }));
 
 // ---------------------------------------------------------------- saving
 
@@ -35,6 +45,12 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 /** One at a time, in order. */
 let queue: Promise<unknown> = Promise.resolve();
 let told = false;
+/** After whatever is being written now. */
+export const inOrder = (job: () => Promise<unknown>) => {
+  const done = queue.then(job);
+  queue = done.catch(() => {});
+  return done;
+};
 
 /** Writes down what's on the track now. */
 export function saveNow(savedAt = Date.now()): Promise<void> {
@@ -66,9 +82,10 @@ export function saveNow(savedAt = Date.now()): Promise<void> {
   const job = queue.then(async () => {
     const there = new Set(await files.sourcesIn(id));
     for (const src of sources) if (!there.has(src.id)) await files.putFile(id, src.id, src.original);
-    const whole: Project = { ...project, sources: await Promise.all(sources.map(toSave)) };
+    const was = await files.get(id);
+    const whole: Project = { ...project, sources: await Promise.all(sources.map(toSave)), rev: was?.rev, sent: was?.sent };
     await files.put(whole);
-    useProjects.setState(({ list }) => ({ list: list && [whole, ...list.filter((p) => p.id !== id)].sort((a, b) => b.savedAt - a.savedAt) }));
+    listed(whole);
     told = false;
     if (mine === sessionNow() && !timer) useEditor.setState({ saved: 'yes' });
   });
@@ -156,6 +173,18 @@ const tidy = (id: string) =>
     if (gone.length) await files.dropFiles(id, gone);
   }).catch(() => {}));
 
+/** Gets a file that isn't on this device yet (projectSync.ts). */
+let fetchFile: (p: Project, s: SavedSource) => Promise<void> = () => Promise.reject(new Error('It isn’t on this device.'));
+export const setFetchFile = (fn: typeof fetchFile) => void (fetchFile = fn);
+async function fileFor(p: Project, s: SavedSource) {
+  const here = await files.fileOf(p.id, s);
+  if (here) return here;
+  await fetchFile(p, s).catch((e: Error & { status?: number }) => {
+    throw new Error(e.status === 404 ? `“${s.name}” isn’t in the cloud.` : e.status === 0 ? `“${s.name}” isn’t on this device yet, and there’s no connection.` : e.message);
+  });
+  return files.fileOf(p.id, s);
+}
+
 export async function openProject(p: Project) {
   if (useEditor.getState().opening.length) return;
   close();
@@ -168,7 +197,7 @@ async function bringBack(p: Project, mine: number) {
   try {
     await queue;
     for (const s of p.sources) {
-      const file = await files.fileOf(p.id, s);
+      const file = await fileFor(p, s);
       if (!file) throw new Error(`“${s.name}” is missing from it.`);
       if (mine !== sessionNow()) return;
       await reopen(s, file);
@@ -185,10 +214,8 @@ async function bringBack(p: Project, mine: number) {
 }
 
 const change = async (job: () => Promise<unknown>) => {
-  const done = queue.then(job);
-  queue = done.catch(() => {});
   try {
-    await done;
+    await inOrder(job);
   } catch (e) {
     ui.toast((e as Error).message || 'That didn’t work. Try again.');
   }
@@ -196,14 +223,14 @@ const change = async (job: () => Promise<unknown>) => {
 
 export const renameProject = (p: Project, name: string) =>
   change(async () => {
-    const next = { ...p, name, named: true };
+    const next = { ...((await files.get(p.id)) ?? p), name, named: true };
     await files.put(next);
     useProjects.setState(({ list }) => ({ list: list && list.map((x) => (x.id === p.id ? next : x)) }));
   });
 
 export const copyProject = (p: Project) =>
   change(async () => {
-    const next: Project = { ...p, id: files.newId(), name: `${p.name} copy`, named: true, savedAt: Date.now() };
+    const next: Project = { ...p, id: files.newId(), name: `${p.name} copy`, named: true, savedAt: Date.now(), rev: undefined, sent: undefined };
     for (const s of p.sources) {
       const file = await files.fileOf(p.id, s);
       if (file) await files.putFile(next.id, s.id, file);

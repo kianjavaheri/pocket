@@ -1,7 +1,8 @@
-// Desktop app: the export folder (e.g. FL Studio's render folder) and the folders inside it. New and
+// Desktop app: the export folders (e.g. FL Studio's render folder) and the folders inside them. New and
 // re-rendered songs upload by themselves; files that move, are copied or disappear keep their songs.
 // The rules are in exportFiles.ts. The Files page shows and changes what's in here.
 import { titleFromFilename, titleKey, type Collection, type Track } from '@shared/types';
+import { crc32 } from '@shared/zip';
 import { create } from 'zustand';
 
 import { findTrack, useLibrary } from '@/stores/library';
@@ -9,15 +10,17 @@ import { ui } from '@/stores/ui';
 import { isAudioFile, useUploads } from '@/stores/uploads';
 import { api } from './api';
 import { isDesktop } from './desktop';
-import { type FolderLink, type Index, inFolder, isInside, dirOf, type Known, linkWants, nameOf, pathAfter, placeFor, type Question, whatChanged } from './exportFiles';
+import { type FolderLink, freeName, type Index, inFolder, joinPath, isInside, dirOf, type Known, linkWants, nameOf, pathAfter, placeFor, type Question, rootNames, whatChanged } from './exportFiles';
+import { mapOf } from './folderMap';
 import { isLocalId } from './localLibrary';
 import type { UploadSource } from './source';
 import { analyzeFile } from './source.web';
 
-/** Whose folder it is: each account on this computer has its own (their uploads must never mix). */
+/** Whose folders they are: each account on this computer has its own (their uploads must never mix). */
 let owner = '';
+const FOLDERS = 'pocket.watch.folders';
+/** From when there was one folder: which, and its `since`. */
 const FOLDER = 'pocket.watch.folder';
-/** When "only new exports" was chosen; 0 = everything in the folder. */
 const SINCE = 'pocket.watch.since';
 /** From before folders inside were looked at: path → "size:mtime" of what was uploaded. */
 const SEEN = 'pocket.watch.seen';
@@ -44,20 +47,27 @@ export interface Entry {
   mtime: number;
 }
 
-interface WatcherState {
-  folder: string | null;
-  /** Only new exports, or everything in the folder. */
-  mode: WatchMode;
+/** A watched folder. */
+export interface Root {
+  path: string;
+  /** When "only new exports" was chosen; 0 = everything in the folder. */
+  since: number;
   active: boolean;
   error: string | null;
-  uploadedCount: number;
-  /** What's in the folder, at the last look. */
-  files: Entry[];
-  folders: Entry[];
-  /** There's more than Pocket looks at. */
+  /** There's more in it than Pocket looks at. */
   capped: boolean;
   /** Looked at least once. */
   looked: boolean;
+}
+export const modeOf = (r: Root): WatchMode => (r.since === 0 ? 'all' : 'new');
+
+interface WatcherState {
+  /** None is inside another. */
+  roots: Root[];
+  uploadedCount: number;
+  /** What's in all of them, at the last look. */
+  files: Entry[];
+  folders: Entry[];
   /** What's known about each file, by path. */
   known: Index;
   questions: Question[];
@@ -65,11 +75,10 @@ interface WatcherState {
   links: FolderLink[];
 }
 
-const nothing = { active: false, error: null, uploadedCount: 0, files: [], folders: [], capped: false, looked: false };
+const nothing = { uploadedCount: 0, files: [], folders: [] };
 
 export const useWatcher = create<WatcherState>(() => ({
-  folder: null, // read in startWatcher, once it's known who's signed in
-  mode: 'new',
+  roots: [], // read in startWatcher, once it's known who's signed in
   ...nothing,
   known: new Map(),
   questions: [],
@@ -79,8 +88,10 @@ export const useWatcher = create<WatcherState>(() => ({
 // ---------------------------------------------------------------- what's kept
 
 interface Memory {
-  /** The folder whose files were gone through once, to tell what was there before. */
-  base: string | null;
+  /** The folders whose files were gone through once, to tell what was there before. */
+  bases: string[];
+  /** Folders that aren't watched any more, with what was known: one can come back, also in another place. */
+  past: { path: string; files: Record<string, Known> }[];
   /** Files the owner said are versions of a song. */
   answers: Record<string, string>;
   links: FolderLink[];
@@ -88,7 +99,7 @@ interface Memory {
 }
 
 let index: Index = new Map();
-let memory: Memory = { base: null, answers: {}, links: [], questions: [] };
+let memory: Memory = { bases: [], past: [], answers: {}, links: [], questions: [] };
 
 const read = <T,>(name: string): T | null => {
   try {
@@ -98,13 +109,46 @@ const read = <T,>(name: string): T | null => {
   }
 };
 
+const roots = () => useWatcher.getState().roots;
+const paths = () => roots().map((r) => r.path);
+/** The watched folder it's in. */
+export const rootOf = (path: string) => roots().find((r) => isInside(path, r.path))?.path;
+const patchRoot = (path: string, patch: Partial<Root>) => useWatcher.setState((s) => ({ roots: s.roots.map((r) => (r.path === path ? { ...r, ...patch } : r)) }));
+const newRoot = (path: string, since: number): Root => ({ path, since, active: false, error: null, capped: false, looked: false });
+const saveRoots = () => localStorage.setItem(keyOf(FOLDERS), JSON.stringify(roots().map(({ path, since }) => ({ path, since }))));
+
+function loadRoots(): Root[] {
+  const kept = read<{ path: string; since: number }[]>(FOLDERS);
+  if (kept) return kept.map((r) => newRoot(r.path, r.since));
+  const one = localStorage.getItem(keyOf(FOLDER));
+  return one ? [newRoot(one, Number(localStorage.getItem(keyOf(SINCE)) ?? Date.now()))] : [];
+}
+
 function load() {
-  const { base = null, answers = {}, links = [], questions = [] } = read<Partial<Memory>>(MEMORY) ?? {};
-  memory = { base, answers, links, questions };
+  const { base, bases = [], past = [], answers = {}, links = [], questions = [] } = read<Partial<Memory> & { base?: string | null }>(MEMORY) ?? {};
+  memory = { bases, past, answers, links, questions };
   const kept = read<Record<string, Known>>(INDEX);
   index = new Map(Object.entries(kept ?? {}));
-  if (kept) return;
-  for (const [path, sig] of Object.entries(read<Record<string, string>>(SEEN) ?? {})) index.set(path, { sig });
+  if (!kept) for (const [path, sig] of Object.entries(read<Record<string, string>>(SEEN) ?? {})) index.set(path, { sig });
+  // From when there was one folder.
+  if (base && paths().includes(base)) memory.bases = [base];
+  else if (base) putAside(base);
+  for (const p of index.keys()) if (!rootOf(p)) index.delete(p);
+  saveRoots();
+  localStorage.removeItem(keyOf(FOLDER));
+  localStorage.removeItem(keyOf(SINCE));
+}
+
+/** What's known about a folder that isn't watched any more. */
+function putAside(root: string) {
+  const files: Record<string, Known> = {};
+  for (const [p, k] of index) {
+    if (!isInside(p, root)) continue;
+    files[p] = k;
+    index.delete(p);
+  }
+  memory.bases = memory.bases.filter((b) => b !== root);
+  if (Object.keys(files).length) memory.past = [{ path: root, files }, ...memory.past.filter((x) => x.path !== root)].slice(0, 3);
 }
 
 let saving: ReturnType<typeof setTimeout> | undefined;
@@ -112,6 +156,35 @@ let saving: ReturnType<typeof setTimeout> | undefined;
 function changed() {
   useWatcher.setState({ known: new Map(index), questions: memory.questions, links: memory.links });
   saving ??= setTimeout(saveNow, 400);
+  tellSoon();
+}
+
+/** The phone can look through these folders (stores/folders.ts): tell it when they look different. */
+const TOLD = 'pocket.files.told';
+let telling: ReturnType<typeof setTimeout> | undefined;
+function tellSoon() {
+  clearTimeout(telling);
+  telling = setTimeout(() => void tell(), 6000);
+}
+async function tell() {
+  const mine = session;
+  const list = roots();
+  // With one of them away (a drive unplugged), what the others know of it is better than nothing.
+  if (!owner || !useLibrary.getState().lastSync || list.some((r) => !r.looked || r.error)) return;
+  const names = rootNames(list);
+  const map = mapOf(list.map((r) => ({ path: r.path, name: names.get(r.path) ?? nameOf(r.path) })), audioIn(useWatcher.getState().files), (p) => {
+    const k = index.get(p);
+    return k?.track && !k.gone && !isLocalId(k.track) && exists(k.track) ? k.track : null;
+  });
+  const now = JSON.stringify(map);
+  const sum = `${now.length}.${crc32(new TextEncoder().encode(now))}`;
+  if (localStorage.getItem(keyOf(TOLD)) === sum || (!map.length && !localStorage.getItem(keyOf(TOLD)))) return;
+  try {
+    await api.tellFolders(map);
+    if (mine === session) localStorage.setItem(keyOf(TOLD), sum);
+  } catch {
+    // Offline: with the next change.
+  }
 }
 function saveNow() {
   clearTimeout(saving);
@@ -124,6 +197,7 @@ function saveNow() {
   } catch {
     // Full: let go of files that aren't there any more, and try once more with the next change.
     for (const [p, k] of index) if (k.gone) index.delete(p);
+    memory.past = [];
   }
 }
 
@@ -175,10 +249,10 @@ const isLive = (f: AudioFile) => {
 const isPending = (f: AudioFile) =>
   (index.get(f.path)?.sig !== f.sig || !!index.get(f.path)?.gone) && !checking.has(f.path) && !dismissed.has(f.sig) && !failed.has(f.sig) && !isLive(f);
 
-/** Songs and stems in the cloud (the ones only on this device can't get versions from here). */
+/** Songs and stems that can get versions from here: in the cloud, or only on this device. */
 const songs = () => {
   const { tracks, stems } = useLibrary.getState();
-  return [...tracks, ...stems].filter((t) => !isLocalId(t.id));
+  return [...tracks, ...stems];
 };
 const exists = (id: string | null | undefined): id is string => !!id && !!findTrack(useLibrary.getState(), id);
 
@@ -193,9 +267,10 @@ async function libraryReady() {
 
 // ---------------------------------------------------------------- looking
 
-/** Goes up when the folder or the account changes: answers for the one before are dropped. */
+/** Goes up when the account changes: answers for the one before are dropped. */
 let session = 0;
-let unwatch: (() => void) | null = null;
+/** By folder: stops watching it. */
+const unwatch = new Map<string, () => void>();
 let timer: ReturnType<typeof setTimeout> | undefined;
 let line: Promise<unknown> = Promise.resolve();
 /** Looking and changing files take turns, so a file being moved never looks deleted. */
@@ -214,65 +289,104 @@ function lookSoon(ms = 1200) {
 const looks = new Map<string, { sig: string; still: number; at: number; n: number }>();
 const missingSince = new Map<string, number>();
 
-/** Look at the folder, sort out what moved or went away, and upload what's new. */
+interface Scan {
+  root: string;
+  files: Entry[];
+  folders: Entry[];
+  capped: boolean;
+}
+
+/** Look at the folders, sort out what moved or went away, and upload what's new. */
 async function sync(launch = false): Promise<void> {
   const mine = session;
-  const folder = useWatcher.getState().folder;
-  if (!owner || !folder) return;
-  try {
-    const first = await inTurn(async () => {
-      const scan = await invoke<{ files: Entry[]; folders: Entry[]; capped: boolean }>('scan_folder', { root: folder });
-      if (mine !== session) return null;
-      const files = audioIn(scan.files);
-      const first = firstLook(folder, files);
-      reconcile(folder, files, scan.capped);
-      useWatcher.setState({ files: scan.files, folders: scan.folders, capped: scan.capped, looked: true });
-      changed();
-      return first;
-    });
-    if (mine !== session || first === null) return;
-    void findSongs(first).then(() => fillCollections());
-    await settle(launch);
-  } catch (e) {
-    if (mine !== session) return;
-    console.warn('export folder', e);
-    endWatch();
-    useWatcher.setState({ error: whyNot(e) });
-  }
+  if (!owner || !roots().some((r) => r.active)) return;
+  const first = await inTurn(async () => {
+    const looked = await Promise.all(
+      roots().filter((r) => r.active).map(async ({ path: root }): Promise<Scan | null> => {
+        try {
+          return { root, ...(await invoke<Omit<Scan, 'root'>>('scan_folder', { root })) };
+        } catch (e) {
+          // One that's away (a drive unplugged) doesn't stop the others.
+          if (mine === session) unreachable(root, e);
+          return null;
+        }
+      }),
+    );
+    if (mine !== session) return null;
+    // (One can have been taken off the list meanwhile.)
+    const scans = looked.filter((s): s is Scan => !!s && roots().some((r) => r.path === s.root && r.active));
+    const fresh = scans.filter((s) => !memory.bases.includes(s.root));
+    for (const s of fresh) recall(s.root, audioIn(s.files));
+    reconcile(scans);
+    for (const s of fresh) startFrom(s.root, audioIn(s.files));
+    const files = scans.flatMap((s) => s.files);
+    useWatcher.setState((st) => ({
+      files,
+      folders: scans.flatMap((s) => s.folders),
+      roots: st.roots.map((r) => {
+        const s = scans.find((x) => x.root === r.path);
+        return s ? { ...r, capped: s.capped, looked: true } : r;
+      }),
+    }));
+    changed();
+    return fresh.map((s) => s.root);
+  });
+  if (mine !== session || !first) return;
+  void findSongs(first).then(() => fillCollections());
+  await settle(launch);
 }
 
-/** The first time: what's there already isn't a new export. True when it was the first time. */
-function firstLook(folder: string, files: AudioFile[]): boolean {
-  if (memory.base === folder) return false;
-  const before = memory.base;
-  if (before && !isInside(before, folder) && !isInside(folder, before)) {
-    // The same folder in another place (moved, or another drive letter)? Its files are still the ones they were.
-    for (const f of files) {
-      const k = index.get(pathAfter(f.path, folder, before));
-      if (k?.sig === f.sig) index.set(f.path, { ...k });
+function unreachable(root: string, e: unknown) {
+  console.warn('export folder', e);
+  endWatch(root);
+  patchRoot(root, { error: whyNot(e) });
+}
+
+/** A folder that's new here may be one from before, in the same place or (moved, or another drive letter) in another. */
+function recall(root: string, files: AudioFile[]) {
+  const here = new Set(files.map((f) => f.path));
+  memory.past = memory.past.filter((was) => {
+    if (was.path === root || isInside(was.path, root) || isInside(root, was.path)) {
+      // What went away while nobody looked isn't asked about, but its song is still known.
+      for (const [p, k] of Object.entries(was.files)) if (isInside(p, root) && !index.has(p)) index.set(p, here.has(p) ? k : { ...k, gone: true });
+      return isInside(root, was.path);
     }
-    memory.links = memory.links.map((l) => ({ ...l, path: pathAfter(l.path, before, folder), waiting: l.waiting.map((p) => pathAfter(p, before, folder)) }));
-    memory.answers = Object.fromEntries(Object.entries(memory.answers).map(([p, t]) => [pathAfter(p, before, folder), t]));
-  }
-  for (const p of index.keys()) if (!isInside(p, folder)) index.delete(p);
-  const since = Number(localStorage.getItem(keyOf(SINCE)) ?? Date.now());
+    let same = 0;
+    for (const f of files) {
+      const k = was.files[pathAfter(f.path, root, was.path)];
+      if (k?.sig !== f.sig || index.has(f.path)) continue;
+      index.set(f.path, { ...k });
+      same++;
+    }
+    if (!same) return true;
+    memory.links = memory.links.map((l) => ({ ...l, path: pathAfter(l.path, was.path, root), waiting: l.waiting.map((p) => pathAfter(p, was.path, root)) }));
+    memory.answers = Object.fromEntries(Object.entries(memory.answers).map(([p, t]) => [pathAfter(p, was.path, root), t]));
+    return false;
+  });
+}
+
+/** The first time: what's there already isn't a new export. */
+function startFrom(root: string, files: AudioFile[]) {
+  const since = roots().find((r) => r.path === root)!.since;
   for (const f of files) {
     // Exported while Pocket was closed. (Folders inside weren't looked at before: that's asked about.)
-    if (index.has(f.path) || (dirOf(f.path) === folder && f.mtime > since)) continue;
+    if (index.has(f.path) || (dirOf(f.path) === root && f.mtime > since)) continue;
     index.set(f.path, { sig: f.sig, skip: true });
   }
-  memory.base = folder;
-  return true;
+  memory.bases = [...memory.bases, root];
 }
 
-function reconcile(folder: string, files: AudioFile[], capped: boolean) {
+function reconcile(scans: Scan[]) {
+  const files = audioIn(scans.flatMap((s) => s.files));
+  // With a part of a folder unread, a file that isn't in the list may well be there.
+  const partly = scans.filter((s) => s.capped).map((s) => s.root);
   const here = new Set(files.map((f) => f.path));
   for (const f of live) {
     if (here.has(f.path)) continue;
     const now = files.find((x) => x.sig === f.sig && !index.has(x.path) && !isLive(x));
     if (now) f.path = now.path;
   }
-  const { moves, copies, missing, back } = whatChanged(folder, files, index);
+  const { moves, copies, missing, back } = whatChanged(scans.map((s) => s.root), files, index);
   for (const [from, to] of moves) applyMove(from, to);
   for (const [path, of] of copies) index.set(path, { ...index.get(of)!, ...(index.get(of)!.track ? { copy: true as const } : {}) });
   for (const p of back) delete index.get(p)!.gone;
@@ -281,8 +395,8 @@ function reconcile(folder: string, files: AudioFile[], capped: boolean) {
   const found = new Set([...moves.flat(), ...back]);
   for (const p of missingSince.keys()) if (here.has(p) || found.has(p)) missingSince.delete(p);
   const lost: { path: string; track: string }[] = [];
-  // With a part of the folder unread, a file that isn't in the list may well be there.
-  for (const p of capped ? [] : missing) {
+  for (const p of missing) {
+    if (partly.some((r) => isInside(p, r))) continue;
     // Saving over a file, or moving it to another disk and back, takes it away for a moment.
     const since = missingSince.get(p) ?? now;
     missingSince.set(p, since);
@@ -311,7 +425,7 @@ function reconcile(folder: string, files: AudioFile[], capped: boolean) {
   memory.questions = questions;
 }
 
-/** A file in the folder that this song came from. */
+/** A file in the folders that this song came from. */
 const fileOf = (track: string) => [...index].find(([, k]) => k.track === track && !k.gone)?.[0];
 
 /** A file, or a folder with everything in it, is somewhere else now. */
@@ -383,9 +497,9 @@ function songLike(f: AudioFile): string | null {
 
 /** The server goes by name, size and date. The same name in another folder can be another song of the same length: look inside. */
 async function isThatSong(f: AudioFile, track: string): Promise<{ copy: boolean } | null> {
-  const root = useWatcher.getState().folder;
-  const others = [...index].filter(([p, k]) => k.track === track && !k.gone && p !== f.path && k.sig.startsWith(`${f.size}:`) && nameOf(p).toLowerCase() === f.name.toLowerCase());
-  for (const [p] of others) if (await invoke<boolean>('same_files', { root, a: f.path, b: p }).catch(() => false)) return { copy: true };
+  const reachable = roots().filter((r) => r.active).map((r) => r.path);
+  const others = [...index].filter(([p, k]) => reachable.some((r) => isInside(p, r)) && k.track === track && !k.gone && p !== f.path && k.sig.startsWith(`${f.size}:`) && nameOf(p).toLowerCase() === f.name.toLowerCase());
+  for (const [p] of others) if (await invoke<boolean>('same_files', { roots: paths(), a: f.path, b: p }).catch(() => false)) return { copy: true };
   return others.length ? null : { copy: false };
 }
 
@@ -416,8 +530,8 @@ async function notInPocket(files: AudioFile[]): Promise<AudioFile[]> {
   return files.filter((f) => !found.has(f));
 }
 
-/** After an update or choosing a folder: find the songs of files that were there already. */
-async function findSongs(first: boolean) {
+/** After an update or choosing a folder: find the songs of files that were there already. `first`: folders looked at for the first time. */
+async function findSongs(first: string[]) {
   const mine = session;
   const unknown = audioIn(useWatcher.getState().files).filter((f) => index.get(f.path)?.sig === f.sig && index.get(f.path)!.track === undefined);
   if (unknown.length) {
@@ -431,8 +545,8 @@ async function findSongs(first: boolean) {
     }
     changed();
   }
-  if (!first || chosen) return;
-  const inside = outside().filter((f) => dirOf(f.path) !== useWatcher.getState().folder);
+  const asked = first.filter((r) => !chosen.has(r));
+  const inside = outside().filter((f) => asked.some((r) => isInside(f.path, r) && dirOf(f.path) !== r));
   if (inside.length) ask({ kind: 'subfolders', songs: inside.length, folders: new Set(inside.map((f) => dirOf(f.path))).size });
 }
 
@@ -523,14 +637,14 @@ function fileSource(f: AudioFile, quiet: boolean): UploadSource {
     analyze: async () => analyzeFile(await get()),
     place: async () => {
       await libraryReady();
-      const place = placeFor(f.path, useWatcher.getState().folder ?? '', index, songs(), memory.answers);
+      const place = placeFor(f.path, rootOf(f.path) ?? '', index, songs(), memory.answers);
       like = place.as === 'apart' ? place.like : [];
       return place.as === 'version' ? { trackId: place.track } : place.as === 'apart' ? { newSong: titleFromFilename(f.name) } : {};
     },
     onUploaded: (track) => {
       live.delete(f);
       file = null; // the list keeps finished uploads for a moment; don't hold a whole WAV with them
-      if (mine !== session) return;
+      if (mine !== session || !rootOf(f.path)) return;
       index.set(f.path, { sig: f.sig, track: track.id });
       if (like.length) ask({ kind: 'version', path: f.path, track: track.id, like });
       useWatcher.setState((st) => ({ uploadedCount: st.uploadedCount + 1 }));
@@ -548,7 +662,7 @@ function enqueueAll(files: AudioFile[]) {
 }
 
 /** Files here that were never uploaded, and aren't about to be. */
-const outside = () => audioIn(useWatcher.getState().files).filter((f) => (!index.has(f.path) || index.get(f.path)!.skip) && !isLive(f));
+const outside = (root?: string) => audioIn(useWatcher.getState().files).filter((f) => (!root || isInside(f.path, root)) && (!index.has(f.path) || index.get(f.path)!.skip) && !isLive(f));
 
 /** Upload these now, whatever was chosen before. Resolves with how many weren't in Pocket. */
 export async function uploadFiles(paths: string[]): Promise<number> {
@@ -639,13 +753,12 @@ export async function folderToCollection(folder: string, name: string, deep: boo
 
 /** One after another, stopping at the first that doesn't work. Resolves with the ones that did. */
 export async function moveFiles(pairs: [from: string, to: string][]): Promise<{ done: [string, string][]; error: string | null }> {
-  const root = useWatcher.getState().folder;
   const done: [string, string][] = [];
   let error: string | null = null;
   await inTurn(async () => {
     for (const [from, to] of pairs) {
       try {
-        await invoke('move_path', { root, from, to });
+        await invoke('move_path', { roots: paths(), from, to });
         applyMove(from, to);
         done.push([from, to]);
       } catch (e) {
@@ -662,7 +775,7 @@ export async function moveFiles(pairs: [from: string, to: string][]): Promise<{ 
 
 /** Resolves with what went wrong, if something did. */
 export async function makeFolder(path: string): Promise<string | null> {
-  const error = await inTurn(() => invoke('make_folder', { root: useWatcher.getState().folder, path })).then(() => null, messageOf);
+  const error = await inTurn(() => invoke('make_folder', { roots: paths(), path })).then(() => null, messageOf);
   await sync();
   return error;
 }
@@ -676,14 +789,13 @@ export function songsOnlyIn(paths: string[]): Track[] {
 }
 
 /** To the Trash. What happens to their songs has been asked already. Resolves with what went wrong. */
-export async function trashFiles(paths: string[]): Promise<string | null> {
-  const root = useWatcher.getState().folder;
+export async function trashFiles(items: string[]): Promise<string | null> {
   let error: string | null = null;
   await inTurn(async () => {
     try {
-      await invoke('move_to_trash', { root, paths });
-      for (const [p, k] of index) if (paths.some((x) => p === x || isInside(p, x))) k.gone = true;
-      memory.links = memory.links.filter((l) => !paths.some((x) => l.path === x || isInside(l.path, x)));
+      await invoke('move_to_trash', { roots: paths(), paths: items });
+      for (const [p, k] of index) if (items.some((x) => p === x || isInside(p, x))) k.gone = true;
+      memory.links = memory.links.filter((l) => !items.some((x) => l.path === x || isInside(l.path, x)));
     } catch (e) {
       error = messageOf(e);
     }
@@ -693,10 +805,10 @@ export async function trashFiles(paths: string[]): Promise<string | null> {
   return error;
 }
 
-export const showInFinder = (path: string) => invoke('reveal', { root: useWatcher.getState().folder, path }).catch((e) => ui.toast(messageOf(e)));
+export const showInFinder = (path: string) => invoke('reveal', { roots: rootOf(path) || paths().includes(path) ? paths() : [dirOf(path)], path }).catch((e) => ui.toast(messageOf(e)));
 
 /** The Files page opened, or "Try again": show what's there now. */
-export const lookNow = () => (useWatcher.getState().active ? sync() : watchFolder());
+export const lookNow = () => (roots().every((r) => r.active) ? sync() : watchAll());
 
 /** New songs in the folder don't go to its collection any more. */
 export function stopAdding(link: FolderLink) {
@@ -706,18 +818,19 @@ export function stopAdding(link: FolderLink) {
 
 // ---------------------------------------------------------------- starting, stopping, choosing
 
-/** The folder was just picked, so what's in it is asked about right there (askAboutExisting). */
-let chosen = false;
+/** Folders that were just picked: what's in them is asked about right there (askAboutExisting). */
+const chosen = new Set<string>();
 
 export async function startWatcher(userId: string): Promise<void> {
   if (!isDesktop) return;
   forget();
   owner = userId;
   adoptOldSettings();
+  useWatcher.setState({ ...nothing, roots: loadRoots() });
   load();
-  useWatcher.setState({ ...nothing, folder: localStorage.getItem(keyOf(FOLDER)), mode: localStorage.getItem(keyOf(SINCE)) === '0' ? 'all' : 'new', known: new Map(index), questions: memory.questions, links: memory.links });
+  useWatcher.setState({ known: new Map(index), questions: memory.questions, links: memory.links });
   installRecovery();
-  await watchFolder();
+  await watchAll();
 }
 
 let recovering = false;
@@ -726,10 +839,9 @@ function installRecovery() {
   if (recovering) return;
   recovering = true;
   const again = () => {
-    const { folder, active, error } = useWatcher.getState();
-    if (!owner || !folder) return;
-    if (!active && error) void watchFolder();
-    else if (active && failed.size) {
+    if (!owner) return;
+    if (roots().some((r) => !r.active && r.error)) void watchAll();
+    else if (failed.size) {
       failed.clear();
       void sync(true);
     }
@@ -739,56 +851,58 @@ function installRecovery() {
   window.addEventListener('pagehide', saveNow);
 }
 
-async function watchFolder(): Promise<void> {
-  const folder = useWatcher.getState().folder;
-  if (!folder) return;
-  endWatch();
-  const mine = session;
-  try {
-    const fs = await import('@tauri-apps/plugin-fs');
-    const stop = await fs.watch(folder, () => lookSoon(), { recursive: true, delayMs: 500 });
-    if (mine !== session) return stop();
-    unwatch = stop;
-    useWatcher.setState({ active: true, error: null });
-  } catch (e) {
-    console.warn('export folder', e);
-    if (mine === session) useWatcher.setState({ active: false, error: whyNot(e) });
-    return;
-  }
+/** The ones that aren't watched yet, or couldn't be. */
+async function watchAll(): Promise<void> {
+  await Promise.all(roots().filter((r) => !r.active).map((r) => watchRoot(r.path)));
   await sync(true);
 }
 
-/** Signed out: nothing from this folder may go to the next account. */
+async function watchRoot(root: string): Promise<void> {
+  endWatch(root);
+  const mine = session;
+  const wanted = () => mine === session && roots().some((r) => r.path === root);
+  try {
+    const fs = await import('@tauri-apps/plugin-fs');
+    const stop = await fs.watch(root, () => lookSoon(), { recursive: true, delayMs: 500 });
+    if (!wanted() || unwatch.has(root)) return stop();
+    unwatch.set(root, stop);
+    patchRoot(root, { active: true, error: null });
+  } catch (e) {
+    if (wanted()) unreachable(root, e);
+  }
+}
+
+/** Signed out: nothing from these folders may go to the next account. */
 export function stopWatcher() {
   if (owner) saveNow();
-  endWatch();
   forget();
   owner = '';
-  useWatcher.setState({ ...nothing, folder: null, known: new Map(), questions: [], links: [] });
+  useWatcher.setState({ ...nothing, roots: [], known: new Map(), questions: [], links: [] });
 }
 
 function forget() {
   session++;
+  for (const root of [...unwatch.keys()]) endWatch(root);
+  clearTimeout(timer);
+  clearTimeout(telling);
   clearTimeout(saving);
   saving = undefined;
-  chosen = false;
   index = new Map();
-  memory = { base: null, answers: {}, links: [], questions: [] };
-  for (const s of [live, checking, dismissed, failed, looks, missingSince]) s.clear();
+  memory = { bases: [], past: [], answers: {}, links: [], questions: [] };
+  for (const s of [live, checking, dismissed, failed, looks, missingSince, chosen]) s.clear();
 }
 
-function endWatch() {
-  unwatch?.();
-  unwatch = null;
-  clearTimeout(timer);
-  useWatcher.setState({ active: false });
+function endWatch(root: string) {
+  unwatch.get(root)?.();
+  unwatch.delete(root);
+  patchRoot(root, { active: false });
 }
 
 /** Switch between uploading only new exports and everything in the folder. */
-export async function setWatchMode(mode: WatchMode): Promise<void> {
-  localStorage.setItem(keyOf(SINCE), mode === 'all' ? '0' : String(Date.now()));
-  useWatcher.setState({ mode });
-  const left = outside();
+export async function setWatchMode(root: string, mode: WatchMode): Promise<void> {
+  patchRoot(root, { since: mode === 'all' ? 0 : Date.now() });
+  saveRoots();
+  const left = outside(root);
   if (mode === 'new') {
     for (const f of left) index.set(f.path, { ...index.get(f.path), sig: f.sig, skip: true });
     changed();
@@ -799,48 +913,102 @@ export async function setWatchMode(mode: WatchMode): Promise<void> {
  * What to upload: only new exports, or everything already in the folder too. After choosing a
  * folder it only asks when there's something to bring in; from settings it always opens.
  */
-export async function askAboutExisting(always = false): Promise<void> {
-  const n = outside().length;
-  if (!n && !always) return;
-  const mode = useWatcher.getState().mode;
+export async function askAboutExisting(root: string, always = false): Promise<void> {
+  const r = roots().find((x) => x.path === root);
+  const n = outside(root).length;
+  if (!r || (!n && !always)) return;
   ui.actions({
-    title: n ? `${n} song${n === 1 ? '' : 's'} in this folder ${n === 1 ? 'isn’t' : 'aren’t'} in Pocket` : 'Upload from this folder',
+    title: n ? `${n} song${n === 1 ? '' : 's'} in “${nameOf(root)}” ${n === 1 ? 'isn’t' : 'aren’t'} in Pocket` : `Upload from “${nameOf(root)}”`,
     subtitle: 'New exports upload either way.',
     actions: [
-      { label: 'Only new exports', selected: mode === 'new', onPress: () => void setWatchMode('new') },
-      { label: n ? `Upload all ${n} too` : 'Everything in the folder', selected: mode === 'all', onPress: () => void setWatchMode('all') },
+      { label: 'Only new exports', selected: modeOf(r) === 'new', onPress: () => void setWatchMode(root, 'new') },
+      { label: n ? `Upload all ${n} too` : 'Everything in the folder', selected: modeOf(r) === 'all', onPress: () => void setWatchMode(root, 'all') },
     ],
   });
 }
 
-export async function chooseWatchFolder(): Promise<void> {
+/** Another folder to watch. `instead`: of this one, when it was moved. */
+export async function pickFolder(title: string, at?: string | null): Promise<string | null> {
   const { open } = await import('@tauri-apps/plugin-dialog');
-  const dir = await open({ directory: true, multiple: false, title: 'Choose your export folder' });
-  if (typeof dir !== 'string') return;
-  localStorage.setItem(keyOf(FOLDER), dir);
+  const dir = await open({ directory: true, multiple: false, title, ...(at ? { defaultPath: at } : {}) });
+  return typeof dir === 'string' ? dir : null;
+}
+/** Not being able to tell counts as there. */
+export const fileThere = async (path: string) => (await import('@tauri-apps/plugin-fs')).exists(path).catch(() => true);
+
+export async function chooseWatchFolder(instead?: string): Promise<void> {
+  const dir = await pickFolder('Choose an export folder');
+  if (!dir) return;
+  const has = roots();
+  if (has.some((r) => r.path === dir)) {
+    await lookNow();
+    return ui.toast(`“${nameOf(dir)}” is already on the list`);
+  }
+  const around = has.find((r) => r.path !== instead && isInside(dir, r.path));
+  if (around) return ui.toast(`“${nameOf(dir)}” is inside “${nameOf(around.path)}”, so Pocket watches it already`);
+  // A folder around one that's watched takes its place.
+  for (const r of has) if (r.path === instead || isInside(r.path, dir)) removeWatchFolder(r.path);
+  chosen.add(dir);
   // Default: only what's exported from now on. askAboutExisting offers what's there.
-  localStorage.setItem(keyOf(SINCE), String(Date.now()));
-  session++;
-  memory.questions = memory.questions.filter((q) => q.kind !== 'subfolders');
-  for (const s of [checking, looks, missingSince]) s.clear();
-  useWatcher.setState({ ...nothing, folder: dir, mode: 'new', questions: memory.questions });
-  chosen = true;
-  await watchFolder();
-  await findSongs(false);
-  await askAboutExisting();
+  useWatcher.setState((s) => ({ roots: [...s.roots, newRoot(dir, Date.now())] }));
+  saveRoots();
+  await watchRoot(dir);
+  await sync(true);
+  await findSongs([]);
+  await askAboutExisting(dir);
 }
 
-export function clearWatchFolder() {
-  endWatch();
-  session++;
-  localStorage.removeItem(keyOf(FOLDER));
-  useWatcher.setState({ ...nothing, folder: null });
-}
-
-/** A file Pocket itself saved into the watched folder isn't a new export. */
-export async function markSaved(path: string, track: string | null) {
-  const { folder } = useWatcher.getState();
-  if (!owner || !folder || !isInside(path, folder)) return;
-  index.set(path, { sig: (await statFile(path)).sig, track: track && isLocalId(track) ? null : track, ...(track && fileOf(track) ? { copy: true as const } : {}) });
+/** Stops watching it. The folder and the songs from it stay. */
+export function removeWatchFolder(root: string) {
+  endWatch(root);
+  putAside(root);
+  chosen.delete(root);
+  memory.questions = memory.questions.flatMap((q): Question[] => {
+    if (q.kind === 'version') return isInside(q.path, root) ? [] : [q];
+    if (q.kind !== 'deleted') return [];
+    const files = q.files.filter((f) => !isInside(f.path, root));
+    return files.length ? [{ ...q, files }] : [];
+  });
+  const other = (e: Entry) => !isInside(e.path, root);
+  useWatcher.setState((s) => ({ roots: s.roots.filter((r) => r.path !== root), files: s.files.filter(other), folders: s.folders.filter(other) }));
+  saveRoots();
   changed();
+}
+
+// ---------------------------------------------------------------- files from Pocket
+
+/** A file Pocket itself saved into a watched folder isn't a new export. */
+export async function markSaved(path: string, track: string | null) {
+  if (!owner || !rootOf(path)) return;
+  index.set(path, { sig: (await statFile(path)).sig, track, ...(track && fileOf(track) ? { copy: true as const } : {}) });
+  changed();
+}
+
+/** Puts a song's file in a folder: a watched one, one inside that, or any other that was chosen. Never over something else. Resolves with where it is. */
+export async function putFile(dir: string, name: string, bytes: Uint8Array, track: string, date: number): Promise<string> {
+  const mine = session;
+  // In turn, so nobody sees it half written and takes it for a new export.
+  const path = await inTurn(async () => {
+    const root = roots().find((r) => dir === r.path || isInside(dir, r.path));
+    const fs = await import('@tauri-apps/plugin-fs');
+    if (mine !== session || (root ? !root.active : !(await fs.exists(dir).catch(() => false)))) throw new Error(`Pocket can’t get to “${nameOf(dir)}” right now.`);
+    const allowed = root ? paths() : [dir];
+    const taken = new Set<string>();
+    let target: string;
+    while (await fs.exists((target = joinPath(dir, freeName(name, (n) => taken.has(n)))))) taken.add(nameOf(target));
+    try {
+      await fs.writeFile(target, bytes);
+      // The date it was exported on: that's how any computer tells it's this version, and not a newer one.
+      await invoke('set_file_date', { roots: allowed, path: target, ms: Math.round(date) }).catch(() => {});
+      if (root) index.set(target, { sig: (await statFile(target)).sig, track, ...(fileOf(track) ? { copy: true as const } : {}) });
+    } catch (e) {
+      // Half a file (the disk is full?) must not be uploaded as an export.
+      await invoke('move_to_trash', { roots: allowed, paths: [target] }).catch(() => {});
+      throw new Error(messageOf(e), { cause: e });
+    }
+    changed();
+    return target;
+  });
+  await sync();
+  return path;
 }

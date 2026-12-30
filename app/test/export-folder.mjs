@@ -55,16 +55,19 @@ const stubs = {
   '@tauri-apps/plugin-fs': `const at = (p) => { const f = __t.disk.get(p); if (!f) throw new Error('gone'); return f; };
     export const stat = async (p) => ({ size: at(p).size, mtime: new Date(at(p).at) });
     export const readFile = async (p) => new Uint8Array(at(p).size);
+    export const exists = async (p) => __t.disk.has(p);
+    export const writeFile = async (p, b) => { __t.disk.set(p, { size: b.length, at: Date.now() }); __t.event?.(); if (__t.full) throw new Error('No space left'); };
     export const watch = async (_, f) => { __t.event = f; return () => {}; };`,
   '@tauri-apps/api/core': `const up = (p) => p.slice(0, p.lastIndexOf('/'));
     export const invoke = async (c, a) => {
       const d = __t.disk;
       if (c === 'scan_folder') {
-        if (__t.unplugged) throw 'gone';
+        if (__t.unplugged === true || __t.unplugged === a.root) throw 'gone';
         const files = [...d].filter(([p]) => p.startsWith(a.root + '/')).map(([path, f]) => ({ path, size: f.size, mtime: f.at }));
         return { files, folders: [...new Set(files.map((f) => up(f.path)))].filter((p) => p !== a.root).map((path) => ({ path, size: 0, mtime: 0 })), capped: false };
       }
       if (c === 'same_files') return (d.get(a.a).body ?? a.a) === (d.get(a.b).body ?? a.b);
+      if (c === 'set_file_date') return void (d.get(a.path).at = a.ms);
       if (c === 'move_path') { for (const [p, f] of [...d]) if (p === a.from || p.startsWith(a.from + '/')) { d.delete(p); d.set(a.to + p.slice(a.from.length), f); } return; }
       if (c === 'move_to_trash') { for (const p of [...d.keys()]) if (a.paths.some((x) => p === x || p.startsWith(x + '/'))) d.delete(p); return; }
       throw 'no ' + c;
@@ -186,7 +189,7 @@ is('exported again: still its song, and nothing to ask', [T.uploads, questions()
 T.disk.delete('/fl/Zack/renamed.wav'); T.event(); await wait();
 is('another file of that song is left: no question', questions(), []);
 const all = T.disk; T.unplugged = true; T.event(); await wait();
-is('the drive unplugged: no question, and it says so', [questions(), !!w.useWatcher.getState().error], [[], true]);
+is('the drive unplugged: no question, and it says so', [questions(), !!w.useWatcher.getState().roots[0].error], [[], true]);
 T.unplugged = false;
 await w.trashFiles(['/fl/Copies']); await wait();
 is('deleted in Pocket (it asked already): no question', questions(), []);
@@ -260,12 +263,70 @@ T.pick = '/new'; clean();
 await w.chooseWatchFolder(); await wait(150);
 is('its files are still known', [T.uploads, T.menus, w.useWatcher.getState().known.get('/new/Q/one.wav')?.track], [[], [], 'a']);
 
+// ---- several folders
+const at = (p) => w.useWatcher.getState().known.get(p);
+const folders = () => w.useWatcher.getState().roots.map((r) => `${r.path} ${w.modeOf(r)}${r.active ? '' : ' away'}`);
+const put = async (p, f = {}, ms) => { clean(); T.disk.set(p, { size: ++size, at: Date.now(), ...f }); T.event(); await wait(ms); };
+await setUp({ tracks: [song('a', 'alba', ['alba.wav', 100, now - 2 * DAY])], disk: { '/fl/alba.wav': { size: 100, at: now - 3 * DAY }, '/two/bora.wav': { size: 60, at: now - DAY }, '/two/In/coda.wav': { size: 61, at: now - DAY } } });
+is('the folder from before there could be several', [folders(), JSON.parse(kept.get('pocket.watch.folders.u')).length, kept.has('pocket.watch.folder.u')], [['/fl new'], 1, false]);
+T.pick = '/two'; clean();
+await w.chooseWatchFolder(); await wait(100);
+is('a second one: what’s in it is asked about, nothing uploads', [folders(), T.uploads, T.menus, questions()], [['/fl new', '/two new'], [], ['2 songs in “two” aren’t in Pocket'], []]);
+await put('/two/dusk.wav');
+is('new exports in the second', T.uploads, ['dusk.wav > t1 v1']);
+await put('/fl/echo.wav');
+is('and still in the first', T.uploads, ['echo.wav > t2 v1']);
+await put('/two/alba.wav');
+is('the same name in both: a song of its own, and a question', [T.uploads, questions().length], [['alba.wav > t3 v1'], 1]);
+w.answered(questions()[0]);
+clean(); T.disk.set('/two/In/echo.wav', T.disk.get('/fl/echo.wav')); T.disk.delete('/fl/echo.wav'); T.event(); await wait();
+is('moved from one to the other: keeps its song', [T.uploads, at('/two/In/echo.wav').track, at('/fl/echo.wav'), questions()], [[], 't2', undefined, []]);
+is('moved back in Pocket', [(await w.moveFiles([['/two/In/echo.wav', '/fl/echo.wav']])).error, at('/fl/echo.wav').track], [null, 't2']);
+await w.setWatchMode('/two', 'all'); await wait(150);
+is('everything in one of them', [folders(), T.uploads.length, at('/fl/alba.wav').track], [['/fl new', '/two all'], 2, 'a']);
+T.unplugged = '/two'; clean(); T.event(); await wait();
+is('one unplugged: no question, and the other goes on', [folders(), questions()], [['/fl new', '/two all away'], []]);
+await put('/fl/fado.wav');
+is('uploading', T.uploads, ['fado.wav > t6 v1']);
+T.unplugged = false; clean(); await w.lookNow(); await wait();
+is('back again', [folders(), T.uploads, questions()], [['/fl new', '/two all'], [], []]);
+await setUp({ keep: true });
+is('after a restart', [folders(), T.uploads, at('/two/dusk.wav').track], [['/fl new', '/two all'], [], 't1']);
+T.pick = '/two/In'; await w.chooseWatchFolder();
+is('one inside another isn’t added', [folders().length, T.toasts], [2, ['“In” is inside “two”, so Pocket watches it already']]);
+T.pick = '/two'; clean(); await w.chooseWatchFolder();
+is('nor the same one twice', [folders().length, T.toasts], [2, ['“two” is already on the list']]);
+w.removeWatchFolder('/two'); await put('/two/gala.wav');
+is('taken off the list: nothing from it any more', [folders(), T.uploads, at('/two/dusk.wav'), w.useWatcher.getState().files.some((f) => f.path.startsWith('/two'))], [['/fl new'], [], undefined, false]);
+for (const [p, f] of [...T.disk]) if (p.startsWith('/two/') && !p.includes('gala')) { T.disk.delete(p); T.disk.set(p.replace('/two/', '/moved/'), f); }
+T.disk.delete('/two/gala.wav');
+T.pick = '/moved'; clean(); await w.chooseWatchFolder(); await wait(150);
+is('in another place later: its files are still known', [T.uploads, T.menus, at('/moved/dusk.wav').track], [[], [], 't1']);
+
+// ---- songs from elsewhere, put in a folder
+T.lib.tracks = [...T.lib.tracks, song('p', 'phone', ['phone.wav', 12, now - 5000])]; clean();
+is('put in a folder', await w.putFile('/fl', 'phone.wav', new Uint8Array(12), 'p', now - 5000), '/fl/phone.wav');
+await wait();
+is('it isn’t uploaded again', [T.uploads, T.toasts, at('/fl/phone.wav').track, T.disk.get('/fl/phone.wav').at], [[], [], 'p', now - 5000]);
+is('never over something', await w.putFile('/moved/In', 'coda.wav', new Uint8Array(9), 'p', now - 5000), '/moved/In/coda 2.wav');
+T.full = true;
+is('a full disk leaves nothing half', [await w.putFile('/fl', 'x.wav', new Uint8Array(9), 'p', now).catch((e) => e.message), T.disk.has('/fl/x.wav')], ['No space left', false]);
+T.full = false; await wait();
+is('and nothing goes up', T.uploads, []);
+is('only in a watched folder', await w.putFile('/elsewhere', 'x.wav', new Uint8Array(9), 'p', now).catch(() => 'no'), 'no');
+await put('/fl/phone.wav');
+is('exported there later: its next version', T.uploads, ['phone.wav > p v2']);
+kept.delete('pocket.files.index.u'); w.stopWatcher(); kept.delete('pocket.files.index.u'); kept.delete('pocket.files.memory.u'); T.disk.set('/fl/phone.wav', { size: 12, at: now - 5000 });
+await setUp({ keep: true }); await w.setWatchMode('/fl', 'all'); await wait(200);
+is('a computer that knows nothing about it recognizes it by its date', [T.uploads.filter((x) => x.startsWith('phone')), at('/fl/phone.wav').track], [[], 'p']);
+
 // ---- another account
 await w.startWatcher('someone else'); await wait(60);
-is('someone else’s folder isn’t theirs', [w.useWatcher.getState().folder, w.useWatcher.getState().known.size], [null, 0]);
+is('someone else’s folder isn’t theirs', [w.useWatcher.getState().roots, w.useWatcher.getState().known.size], [[], 0]);
 
 // ---- small rules
 is('names', ['a/b', 'con.wav', 'ok.wav', '.x', 'x ', ''].map((n) => !rules.nameProblem(n)), [false, false, true, false, false, false]);
+is('two folders with one name', [...rules.rootNames([{ path: '/a/Exports' }, { path: '/b/Exports' }, { path: '/c/Beats' }]).values()], ['Exports (a)', 'Exports (b)', 'Beats']);
 is('a free name', rules.freeName('beat.wav', (n) => ['beat.wav', 'beat 2.wav'].includes(n)), 'beat 3.wav');
 is('windows paths', [rules.nameOf('C:\\FL\\a.wav'), rules.dirOf('C:\\FL\\a.wav'), rules.joinPath('C:\\FL', 'b'), rules.isInside('C:\\FL2\\a', 'C:\\FL'), rules.pathAfter('C:\\FL\\A\\x', 'C:\\FL\\A', 'C:\\FL\\B')], ['a.wav', 'C:\\FL', 'C:\\FL\\b', false, 'C:\\FL\\B\\x']);
 

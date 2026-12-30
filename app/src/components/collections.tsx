@@ -1,15 +1,16 @@
 // Collections: a producer's beat pack, an artist's playlist. Create, add to, rename, share, delete.
 import { type Collection, type Track, TRACK_STATUSES, type TrackStatus } from '@shared/types';
 import { router } from 'expo-router';
-import { ArrowDownToLine, ArrowUpToLine, Check, Circle, GripVertical, Hash, Link2, ListPlus, Pencil, Plus, Search, Trash2 } from 'lucide-react-native';
+import { ArrowDownToLine, ArrowUpToLine, Check, Circle, FileArchive, GripVertical, Hash, Link2, Minus, Pencil, Plus, Search, Trash2 } from 'lucide-react-native';
 import { type ReactNode, useMemo, useState } from 'react';
 import { Platform, ScrollView, View } from 'react-native';
 
 import { api, ApiError } from '@/lib/api';
 import { moveTo } from '@/lib/libraryView';
-import { trackById, useLibrary } from '@/stores/library';
+import { zipSongs } from '@/lib/zipSongs';
+import { awaySong, trackById, useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
-import { type SheetAction, ui, useUi } from '@/stores/ui';
+import { type MenuDialog, type SheetAction, ui, useUi } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
 import { Cover } from './Cover';
 import { Field, Text, Touchable } from './primitives';
@@ -25,12 +26,13 @@ const report = (e: unknown) => ui.toast(e instanceof ApiError ? e.message : 'Som
 export const collectionById = (id: string) => useLibrary.getState().collections.find((c) => c.id === id);
 export const useCollection = (id: string | undefined) => useLibrary((s) => s.collections.find((c) => c.id === id));
 
-/** The collection's tracks in its order (stems included; deleted ones dropped). */
+/** The collection's tracks in its order (stems included; deleted ones dropped). The ones only on another device have `onlyOn`. */
 export function useCollectionTracks(c: Collection | undefined): Track[] {
   const tracks = useLibrary((s) => s.tracks);
   const stems = useLibrary((s) => s.stems);
+  const away = useLibrary((s) => s.deviceSongs);
   if (!c) return [];
-  const byId = new Map([...tracks, ...stems].map((t) => [t.id, t]));
+  const byId = new Map([...away.filter((d) => !d.hidden).map(awaySong), ...tracks, ...stems].map((t) => [t.id, t]));
   return c.trackIds.map((id) => byId.get(id)).filter((t): t is Track => !!t);
 }
 
@@ -74,30 +76,36 @@ export async function addToCollection(c: Collection, trackIds: string[]) {
 export const removeFromCollection = (c: Collection, trackId: string) => save(c, { trackIds: c.trackIds.filter((id) => id !== trackId) });
 export const removeTracksFromCollection = (c: Collection, trackIds: string[]) => save(c, { trackIds: c.trackIds.filter((id) => !trackIds.includes(id)) });
 
-let ordering: Promise<unknown> = Promise.resolve();
-let orders = 0;
+let sending: Promise<unknown> = Promise.resolve();
+const latest = new Map<string, number>();
 /**
- * New order for the songs shown. Every move shows at once; they're sent one after another, and only the
- * last answer counts, so moving several songs quickly can't end in an older order.
+ * Which songs are in it, in order. It shows at once; changes are sent one after another, and only a collection's last
+ * answer counts, so several quick ones can't end in an older state.
  */
-export function orderCollection(id: string, shown: string[]) {
+function setSongs(id: string, trackIds: string[]) {
   const c = collectionById(id);
-  if (!c) return;
-  // Songs this device doesn't know (yet) keep their place at the end.
-  const trackIds = [...shown.filter((x) => c.trackIds.includes(x)), ...c.trackIds.filter((x) => !shown.includes(x))];
-  if (trackIds.join() === c.trackIds.join()) return;
-  useLibrary.getState().upsertCollection({ ...c, trackIds });
-  const mine = ++orders;
-  ordering = ordering.then(async () => {
-    if (mine !== orders) return;
+  if (!c || trackIds.join() === c.trackIds.join()) return;
+  useLibrary.getState().upsertCollection({ ...c, trackIds, updatedAt: Date.now() });
+  const mine = (latest.get(id) ?? 0) + 1;
+  latest.set(id, mine);
+  const last = () => latest.get(id) === mine;
+  sending = sending.then(async () => {
+    if (!last()) return;
     try {
       const saved = await api.updateCollection(id, { trackIds });
-      if (mine === orders) useLibrary.getState().upsertCollection(saved);
+      if (last()) useLibrary.getState().upsertCollection(saved);
     } catch (e) {
-      if (mine === orders) void useLibrary.getState().refresh();
+      if (last()) void useLibrary.getState().refresh();
       report(e);
     }
   });
+}
+
+/** New order for the songs shown. */
+export function orderCollection(id: string, shown: string[]) {
+  const c = collectionById(id);
+  // Songs this device doesn't know (yet) keep their place at the end.
+  if (c) setSongs(id, [...shown.filter((x) => c.trackIds.includes(x)), ...c.trackIds.filter((x) => !shown.includes(x))]);
 }
 
 /** Put a song at any spot. `shown`: the songs as listed. `drag`: the phone's page for dragging them. */
@@ -124,26 +132,76 @@ export function openMoveInCollection(c: Collection, t: Track, shown: string[], d
   });
 }
 
-/** "Add to collection…" for one or more tracks. */
-export function openAddToCollection(trackIds: string[]) {
-  const { collections } = useLibrary.getState();
-  const one = trackIds.length === 1 ? trackById(trackIds[0]!) : undefined;
-  ui.actions({
-    title: 'Add to collection',
-    subtitle: one?.title,
-    actions: [
-      ...collections.map<SheetAction>((c) => {
-        const inIt = trackIds.every((id) => c.trackIds.includes(id));
-        return {
-          label: c.name,
-          icon: inIt ? <Check {...ic} /> : <ListPlus {...ic} />,
-          selected: inIt,
-          onPress: () => void addToCollection(c, trackIds),
-        };
-      }),
-      { label: 'New collection…', icon: <Plus {...ic} />, separatorBefore: collections.length > 0, onPress: () => void createCollection(trackIds, false) },
-    ],
-  });
+/** Which collections the songs are in, to change that. It stays open, so they can go in several. */
+export const collectionMenu = (trackIds: string[]): MenuDialog => ({
+  kind: 'custom',
+  title: trackIds.length > 1 ? `Add ${songCount(trackIds.length)} to` : 'Add to collection',
+  width: 280,
+  render: () => <CollectionPicker trackIds={trackIds} />,
+});
+export const openAddToCollection = (trackIds: string[]) => ui.menu(collectionMenu(trackIds));
+
+const ART = web ? 34 : 46;
+function CollectionPicker({ trackIds }: { trackIds: string[] }) {
+  const all = useLibrary((s) => s.collections);
+  // The last one changed goes first in the library. Not in here, or a row would jump away from under the pointer.
+  const [order] = useState(() => new Map(all.map((c, i) => [c.id, i])));
+  const collections = useMemo(() => [...all].sort((a, b) => (order.get(a.id) ?? -1) - (order.get(b.id) ?? -1)), [all, order]);
+  const toggle = (c: Collection, inIt: boolean) =>
+    setSongs(c.id, inIt ? c.trackIds.filter((id) => !trackIds.includes(id)) : [...c.trackIds, ...trackIds.filter((id) => !c.trackIds.includes(id))]);
+  return (
+    <SheetScroll max={web ? 380 : 460}>
+      <PickerRow title="New collection" art={<View style={{ width: ART, height: ART, borderRadius: Math.round(ART * 0.16), alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceHigh }}><Plus size={web ? 16 : 22} color={colors.text} strokeWidth={1.8} /></View>} onPress={() => void createCollection(trackIds, false)} />
+      {collections.map((c) => {
+        const n = trackIds.filter((id) => c.trackIds.includes(id)).length;
+        const all = n === trackIds.length;
+        return (
+          <PickerRow
+            key={c.id}
+            title={c.name}
+            about={n && !all ? `${n} of the ${trackIds.length} are in it` : songCount(c.trackIds.length)}
+            art={<CollectionCover collection={c} size={ART} />}
+            state={all ? 'in' : n ? 'some' : 'out'}
+            onPress={() => toggle(c, all)}
+          />
+        );
+      })}
+    </SheetScroll>
+  );
+}
+
+function PickerRow({ title, about, art, state, onPress }: { title: string; about?: string; art: ReactNode; state?: 'in' | 'some' | 'out'; onPress: () => void }) {
+  return (
+    <Touchable
+      onPress={onPress}
+      haptics
+      hint=""
+      accessibilityRole={state ? 'checkbox' : 'button'}
+      accessibilityLabel={title}
+      accessibilityState={state ? { checked: state === 'some' ? 'mixed' : state === 'in' } : undefined}
+      style={{ flexDirection: 'row', alignItems: 'center', gap: web ? 10 : 14, paddingVertical: web ? 5 : 8, paddingHorizontal: web ? 4 : 0 }}>
+      {art}
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Text numberOfLines={1} style={{ fontFamily: fonts.medium, fontSize: web ? 13 : 16, color: colors.text }}>
+          {title}
+        </Text>
+        {about ? <Text numberOfLines={1} style={{ fontSize: web ? 11.5 : 13, color: colors.textDim, marginTop: 1 }}>{about}</Text> : null}
+      </View>
+      {state ? <InCircle state={state} /> : null}
+    </Touchable>
+  );
+}
+
+/** Amber with a check: it's in there. Amber with a line: some of them are. */
+function InCircle({ state }: { state: 'in' | 'some' | 'out' }) {
+  const size = web ? 18 : 24;
+  if (state === 'out') return <View style={{ width: size, height: size, borderRadius: size / 2, borderWidth: 1.5, borderColor: colors.textFaint }} />;
+  const Mark = state === 'in' ? Check : Minus;
+  return (
+    <View style={{ width: size, height: size, borderRadius: size / 2, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.on }}>
+      <Mark size={web ? 12 : 16} color={colors.accentText} strokeWidth={3} />
+    </View>
+  );
 }
 
 export async function renameCollection(c: Collection) {
@@ -179,6 +237,7 @@ export function openCollectionActions(c: Collection, extra: SheetAction[] = []) 
       ...extra,
       { label: 'Share…', icon: <Link2 {...ic} />, onPress: () => openShareSheet(c.id, c.name, 'pack') },
       { label: 'Rename', icon: <Pencil {...ic} />, onPress: () => void renameCollection(c) },
+      ...(c.trackIds.length ? [{ label: 'Download as a zip', icon: <FileArchive {...ic} />, onPress: () => void zipSongs(c.name, c.trackIds, true) }] : []),
       { label: 'Delete', icon: <Trash2 {...ic} color={colors.danger} />, destructive: true, separatorBefore: true, onPress: () => void deleteCollection(c) },
     ],
   });
@@ -206,7 +265,7 @@ export function CollectionCover({ collection, size }: { collection: Collection; 
 export function playCollection(c: Collection) {
   const ids = c.trackIds.filter((id) => trackById(id)?.currentVersion);
   if (ids.length) void usePlayer.getState().playTracks(ids, undefined, `/collections/${c.id}`);
-  else ui.toast(`${c.name} is empty.`);
+  else ui.toast(c.trackIds.length ? `The songs in ${c.name} are only on another device.` : `${c.name} is empty.`);
 }
 
 /** Pick several songs at once to add to a collection. Desktop: a window over the page you can drag around. */
@@ -249,7 +308,7 @@ function AddSongs({ collectionId }: { collectionId: string }) {
       {list.slice(0, 500).map((t) => {
         const already = c.trackIds.includes(t.id);
         const isPicked = !already && picked.includes(t.id);
-        const meta = [statusLabel(t.status), tempoKeyText(t.currentVersion)].filter(Boolean).join(' · ');
+        const meta = [t.status === 'none' ? null : statusLabel(t.status), tempoKeyText(t.currentVersion)].filter(Boolean).join(' · ');
         const markSize = web ? 16 : 20;
         return (
           <Touchable

@@ -7,7 +7,8 @@ import { Platform, StyleSheet, type TextInput, View } from 'react-native';
 
 import { api, ApiError } from '@/lib/api';
 import { trackMerged } from '@/lib/exportWatcher';
-import { trackById, useLibrary } from '@/stores/library';
+import { isLocalId } from '@/lib/localLibrary';
+import { replaceInCollections, trackById, useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
 import { ui, useUi } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
@@ -83,6 +84,7 @@ export const fileUnder = (track: Track, song: Track) => setParent(track, song.id
 /** Fold one track into a song; the library, player, tabs and open pages follow. Throws on failure. */
 async function foldInto(track: Track, song: Track, title?: string): Promise<Track> {
   const merged = await api.mergeAsVersion(track.id, song.id, title);
+  if (isLocalId(track.id)) await replaceInCollections(track.id, song.id, merged).catch(() => {});
   const lib = useLibrary.getState();
   // Upsert the merged song and re-point the player BEFORE removing the old track id so the player bar never blanks out.
   lib.upsertTrack(merged);

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Image, Platform, StyleSheet, View } from 'react-native';
 
-import { type AppIcon, appIconSupported, currentAppIcon, setAppIcon } from '@/lib/appIcon';
+import { type AppIcon as Variant, appIconSupported, currentAppIcon, setAppIcon } from '@/lib/appIcon';
 import { isDesktop, isMacDesktop } from '@/lib/desktop';
 import { ui } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
@@ -9,10 +9,16 @@ import { Text, Touchable } from './primitives';
 
 /** On Windows the icon is a circle, not a tile. */
 const round = isDesktop && !isMacDesktop;
-const OPTIONS: { name: AppIcon; label: string; image: number }[] = [
+const OPTIONS: { name: Variant; label: string; image: number }[] = [
   { name: 'dark', label: 'Dark', image: round ? require('../../assets/images/icon-windows-dark.png') : require('../../assets/images/icon-dark.png') },
   { name: 'light', label: 'Light', image: round ? require('../../assets/images/icon-windows-light.png') : require('../../assets/images/icon.png') },
 ];
+
+/** The one that's in use, as a picture. */
+export function AppIcon({ size }: { size: number }) {
+  const { image } = OPTIONS.find((o) => o.name === currentAppIcon())!;
+  return <Image source={image} style={{ width: size, height: size, borderRadius: round ? size / 2 : size * 0.225 }} />;
+}
 
 const web = Platform.OS === 'web';
 const SIZE = web ? 48 : 58;
@@ -23,10 +29,10 @@ const SIZE = web ? 48 : 58;
  * Home Screen is one seamless black zoom. `bare`: only the icons, for a row that has its own label.
  */
 export function AppIconPicker({ bare }: { bare?: boolean }) {
-  const [current, setCurrent] = useState<AppIcon>(currentAppIcon);
+  const [current, setCurrent] = useState<Variant>(currentAppIcon);
   if (!appIconSupported) return null;
 
-  const choose = async (name: AppIcon) => {
+  const choose = async (name: Variant) => {
     if (name === current) return;
     const prev = current;
     setCurrent(name);

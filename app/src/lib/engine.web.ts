@@ -384,7 +384,11 @@ export const engine: Engine = {
   },
   setVolume(v) {
     volume = v;
-    if (master && ctx) master.gain.setTargetAtTime(v, ctx.currentTime, 0.01);
+    if (!master || !ctx) return;
+    master.gain.cancelScheduledValues(ctx.currentTime);
+    // Between two versions there's nothing to glide: the next one starts at its own level.
+    if (playing) master.gain.setTargetAtTime(v, ctx.currentTime, 0.01);
+    else master.gain.setValueAtTime(v, ctx.currentTime);
   },
   stop() {
     loads++;

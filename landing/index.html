@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pocket: every song you're working on, and every version of it</title>
+<meta name="description" content="Pocket keeps your bounces, versions, notes and stems in one place. Take notes on the bar, compare mixes on the beat, and send a link to get feedback.">
+<meta name="theme-color" content="#0A0A0B">
+<meta name="color-scheme" content="dark">
+<meta property="og:title" content="Pocket">
+<meta property="og:description" content="Every song you're working on, and every version of it.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="{{origin}}/landing/og.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/landing/icon.svg" type="image/svg+xml">
+<script>
+// Signed in on this browser: straight to the app. The cookie lets the server do it next time.
+try {
+  if (location.pathname === '/' && localStorage.getItem('pocket.token')) {
+    document.cookie = 'pocket_app=1; path=/; max-age=31536000; samesite=lax' + (location.protocol === 'https:' ? '; secure' : '');
+    if (/(^|; )pocket_app=1/.test(document.cookie)) location.reload();
+  }
+} catch {}
+</script>
+<link rel="preload" href="/landing/fonts/inter-tight-500.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/landing/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+
+<header class="nav" id="top">
+  <div class="wrap nav-in">
+    <a class="brand" href="#top"><img src="/landing/icon.svg" alt="" width="26" height="26">Pocket</a>
+    <nav aria-label="Page">
+      <a href="#sharing">Sharing</a>
+      <a href="#phone">Phone</a>
+      <a href="#more">Features</a>
+      <a href="#questions">Questions</a>
+    </nav>
+    <div class="nav-end">
+      <a class="btn quiet" href="/sign-in">Sign in</a>
+      <a class="btn white" href="/sign-in?new">Get started</a>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+  <section class="hero wrap">
+    <h1><span>Every song </span><span>you’re working on, </span><span>in your Pocket</span></h1>
+    <p class="lead">Pocket keeps every bounce and every version of it, with your notes on the exact bar. Play them anywhere, compare mixes on the beat, and send a link when it’s ready.</p>
+    <div class="cta">
+      <a class="btn white big" href="/sign-in?new">Get started</a>
+      <a class="btn dark big" href="#demo">
+        <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M4 2.6v10.8c0 .5.5.8.9.5l8.4-5.4a.6.6 0 0 0 0-1L4.900 2.100a.6.6 0 0 0-.9.5z" fill="currentColor"/></svg>
+        See it work
+      </a>
+    </div>
+    <p class="fine">Runs in your browser. Mac, Windows and iPhone apps are on the way.</p>
+  </section>
+
+  <section class="demo" id="demo" aria-label="Pocket being used">
+    <div class="tabs-scroll">
+      <div class="tabs" role="tablist" aria-label="Demos">
+        <button role="tab" id="t-library" aria-controls="screen" data-clip="library" data-x="50" data-say="Sort by BPM or key, or press ⌘K and type a few letters.">Find any song</button>
+        <button role="tab" id="t-notes" aria-controls="screen" data-clip="notes" data-x="50" data-say="A note remembers its bar. Click it later and you’re back there.">Notes on the bar</button>
+        <button role="tab" id="t-compare" aria-controls="screen" data-clip="compare" data-x="50" data-say="Switch between mixes, or a mix and a stem, without losing the beat.">Compare versions</button>
+        <button role="tab" id="t-import" aria-controls="screen" data-clip="import" data-x="50" data-say="With the computer app, a new FL Studio export becomes the next version by itself.">Export and go</button>
+        <button role="tab" id="t-editor" aria-controls="screen" data-clip="editor" data-x="50" data-say="Slice on the bar, take the break out, lay one part over another.">Cut and rearrange</button>
+        <button role="tab" id="t-share" aria-controls="screen" data-clip="share" data-x="50" data-then="3.95 12" data-say="They press play in the browser and comment on the exact second.">Send a link</button>
+      </div>
+    </div>
+    <div class="stage wrap-wide">
+      <div class="phone peek" aria-hidden="true">
+        <div class="phone-in">
+          <div class="bar"><span>9:41</span><svg viewBox="0 0 66 14" width="66" height="14"><g fill="currentColor"><rect x="0" y="8" width="3" height="5" rx="1"/><rect x="4.600" y="5.500" width="3" height="7.500" rx="1"/><rect x="9.200" y="3" width="3" height="10" rx="1"/><rect x="13.800" y=".5" width="3" height="12.500" rx="1"/><path d="M29.500 3.200c2.300 0 4.400.9 6 2.400l1.200-1.300A10.300 10.300 0 0 0 29.500 1.500c-2.800 0-5.300 1-7.200 2.800l1.200 1.300a8.700 8.700 0 0 1 6-2.400zm0 4c1.200 0 2.400.5 3.200 1.300l1.200-1.300a6.400 6.400 0 0 0-8.800 0l1.200 1.300c.8-.8 2-1.300 3.200-1.300zm0 3.600L31.200 12l-1.700 1.700L27.800 12z"/><rect x="45.200" y="3.200" width="14.600" height="7.600" rx="1.800"/></g><rect x="43.500" y="1.500" width="18" height="11" rx="3.200" fill="none" stroke="currentColor" stroke-opacity=".45"/><path d="M63 5.200v3.600c.9-.3 1.400-1 1.400-1.800S63.900 5.500 63 5.200z" fill="currentColor" fill-opacity=".5"/></svg></div>
+          <video data-lazy src="" data-src="/landing/media/phone2.mp4" poster="/landing/media/phone2.jpg" muted loop playsinline preload="none" width="786" height="1596"></video>
+        </div>
+      </div>
+      <div class="window" id="screen" role="tabpanel" tabindex="-1">
+        <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+      </div>
+    </div>
+    <div class="say">
+      <p id="say" aria-live="off"></p>
+      <button id="hold" type="button" aria-label="Pause the demo" aria-pressed="false">
+        <svg class="i-pause" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4.500 3h2.300v10H4.500zM9.200 3h2.300v10H9.200z" fill="currentColor"/></svg>
+        <svg class="i-play" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M5 3v10l8-5z" fill="currentColor"/></svg>
+      </button>
+    </div>
+  </section>
+
+  <section class="files wrap">
+    <p>Made for FL Studio. Takes the audio from anything else.</p>
+    <ul>
+      <li>FL Studio tempo and markers</li><li>WAV</li><li>MP3</li><li>FLAC</li><li>AIFF</li><li>M4A</li><li>AAC</li><li>OGG</li><li>Opus</li><li>Stems</li>
+    </ul>
+  </section>
+
+  <section class="wrap" id="sharing">
+    <div class="card">
+      <div class="card-text">
+        <h2>Send a link.<br>Get an answer.</h2>
+        <p class="lead">No more “which part do you mean?” over text. Whoever you send it to just opens the page, and their comments show up in Pocket, on the song.</p>
+        <div class="points" role="group" aria-label="Parts of the demo">
+          <button type="button" data-at="0"><b>You set the rules</b><span>Turn downloads and comments on or off, add a password, or let the link run out.</span></button>
+          <button type="button" data-at="3.95"><b>They press play</b><span>No account and nothing to install. Your cover, your sections, the whole waveform.</span></button>
+          <button type="button" data-at="6.6"><b>Comments know the second</b><span>Answer in the thread, tick it off, or make it a to-do.</span></button>
+        </div>
+      </div>
+      <div class="card-clip"><video id="share-clip" data-x="50" data-then="3.95 12" data-lazy data-src="/landing/media/share.mp4" poster="/landing/media/share.jpg" muted loop playsinline preload="none" width="2560" height="1600" aria-label="A share link being copied, opened by a listener and commented on"></video></div>
+    </div>
+  </section>
+
+  <section class="wrap split" id="phone">
+    <div>
+      <h2>Finish it at the desk.<br>Hear it in the car.</h2>
+      <p class="lead">Open Pocket on your phone and it’s all there: the same songs, versions and notes. Write a note on the bus and it’s waiting on your computer when you sit down.</p>
+      <ul class="ticks">
+        <li>Listen mode, with nothing on it but the cover and the controls</li>
+        <li>Swipe the cover for the next song</li>
+        <li>Review, with the waveform, notes and versions</li>
+        <li>A simple touch editor for quick cuts</li>
+      </ul>
+    </div>
+    <div class="phone">
+      <div class="phone-in">
+        <div class="bar"><span>9:41</span><svg viewBox="0 0 66 14" width="66" height="14" aria-hidden="true"><g fill="currentColor"><rect x="0" y="8" width="3" height="5" rx="1"/><rect x="4.600" y="5.500" width="3" height="7.500" rx="1"/><rect x="9.200" y="3" width="3" height="10" rx="1"/><rect x="13.800" y=".5" width="3" height="12.500" rx="1"/><path d="M29.500 3.200c2.300 0 4.400.9 6 2.400l1.200-1.300A10.300 10.300 0 0 0 29.500 1.500c-2.800 0-5.300 1-7.200 2.800l1.200 1.300a8.700 8.700 0 0 1 6-2.400zm0 4c1.200 0 2.400.5 3.200 1.300l1.200-1.300a6.400 6.400 0 0 0-8.800 0l1.200 1.300c.8-.8 2-1.300 3.200-1.300zm0 3.600L31.200 12l-1.700 1.700L27.800 12z"/><rect x="45.200" y="3.200" width="14.600" height="7.600" rx="1.800"/></g><rect x="43.500" y="1.500" width="18" height="11" rx="3.200" fill="none" stroke="currentColor" stroke-opacity=".45"/><path d="M63 5.200v3.600c.9-.3 1.400-1 1.400-1.800S63.900 5.500 63 5.200z" fill="currentColor" fill-opacity=".5"/></svg></div>
+        <video data-lazy data-src="/landing/media/phone1.mp4" poster="/landing/media/phone1.jpg" muted loop playsinline preload="none" width="786" height="1596" aria-label="Pocket on a phone: scrolling the library, playing a song and swiping to the next one"></video>
+      </div>
+    </div>
+  </section>
+
+  <section class="wrap" id="more">
+    <h2>Made for the hundredth export</h2>
+    <p class="lead">Most songs aren’t done on the first bounce. These are the parts you use every day in between.</p>
+    <div class="grid">
+      <article><video data-hover data-src="/landing/media/search.mp4" data-from="2.2" poster="/landing/media/search.jpg" muted loop playsinline preload="none" width="1272" height="954" aria-hidden="true"></video><h3>One search for everything</h3><p>Press ⌘K for a song, a person, a tag or an old file name. Enter opens it.</p></article>
+      <article><video data-hover data-src="/landing/media/todo.mp4" data-from="0" poster="/landing/media/todo.jpg" muted loop playsinline preload="none" width="1272" height="954" aria-hidden="true"></video><h3>One to-do list</h3><p>Every fix you still owe every song, with the bar it’s about.</p></article>
+      <article><video data-hover data-src="/landing/media/stems.mp4" data-from="1.2" poster="/landing/media/stems.jpg" muted loop playsinline preload="none" width="1272" height="954" aria-hidden="true"></video><h3>Stems stay with the song</h3><p>Play them one at a time or all together. They follow the version they were made for.</p></article>
+      <article><video data-hover data-src="/landing/media/collect.mp4" data-from="2.4" poster="/landing/media/collect.jpg" muted loop playsinline preload="none" width="1272" height="954" aria-hidden="true"></video><h3>Collections</h3><p>An EP, a beat pack, a folder of ideas for someone. Send the whole thing as one link.</p></article>
+      <article><video data-hover data-src="/landing/media/tags.mp4" data-from="2.6" poster="/landing/media/tags.jpg" muted loop playsinline preload="none" width="1272" height="954" aria-hidden="true"></video><h3>Tags and status</h3><p>From idea to done. Pocket sets the status as a song grows, and you can always pick your own.</p></article>
+      <article><video data-hover data-src="/landing/media/listen.mp4" data-from="2.5" poster="/landing/media/listen.jpg" muted loop playsinline preload="none" width="1272" height="954" aria-hidden="true"></video><h3>Just listen</h3><p>Hide everything and hear your songs the way everyone else will.</p></article>
+    </div>
+  </section>
+
+  <section class="wrap faq" id="questions">
+    <h2>Questions</h2>
+    <details><summary>What is Pocket?</summary><p>A home for the music you’re making. It keeps every song, every version of it, the stems, and what you and others said about it, and plays them on your computer and your phone.</p></details>
+    <details><summary>Do I need FL Studio?</summary><p>No. Pocket works with any audio file. FL Studio gets a bit extra: when a WAV has its tempo and markers in it, Pocket reads them and shows the bars and sections by itself.</p></details>
+    <details><summary>How do my songs get in?</summary><p>Drop them on the page. With the Mac or Windows app you can also point Pocket at your export folder, and new exports come in by themselves.</p></details>
+    <details><summary>What happens when I export the same song again?</summary><p>It becomes the next version. The old ones stay, each with its own notes, and you can switch between them on the same bar.</p></details>
+    <details><summary>Does Pocket change my files?</summary><p>No. What you upload is kept as it is. The editor and matching the volume of two versions never touch the original.</p></details>
+    <details><summary>Who can hear my songs?</summary><p>Only you, until you make a link. You decide if a link allows downloads or comments, whether it has a password, and when it stops working.</p></details>
+    <details><summary>Can I get everything out again?</summary><p>Yes. Download any version, or a whole collection as a zip.</p></details>
+  </section>
+
+  <section class="end wrap">
+    <img src="/landing/icon.svg" alt="" width="72" height="72">
+    <h2>Put it in your Pocket</h2>
+    <p class="lead">Start with the last thing you exported.</p>
+    <div class="cta">
+      <a class="btn white big" href="/sign-in?new">Get started</a>
+      <a class="btn dark big" href="/sign-in">Sign in</a>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap foot">
+    <a class="brand" href="#top"><img src="/landing/icon.svg" alt="" width="22" height="22">Pocket</a>
+    <nav aria-label="Footer"><a href="#sharing">Sharing</a><a href="#phone">Phone</a><a href="#more">Features</a><a href="#questions">Questions</a><a href="/sign-in">Sign in</a></nav>
+    <span>© 2026 Pocket</span>
+  </div>
+</footer>
+<script src="/landing/page.js" defer></script>
+</body>
+</html>

@@ -1,7 +1,7 @@
 // One search bar over everything (⌘K, or the magnifier in the sidebar): type to find a song, a page or something to
 // do. Only the bar until there's something typed. (⌘F searches the list that's on screen.)
 import { type Collection, producersOf, type Track, TRACK_STATUSES, versionFile } from '@shared/types';
-import { AudioLines, Folder, FolderPlus, History, Layers, Library, ListTodo, PanelLeft, PanelTop, Pause, Play, Plus, Settings, Shuffle, SkipBack, SkipForward, Tag as TagIcon, Trash2, UserRound } from 'lucide-react-native';
+import { AudioLines, Folder, FolderPlus, History, Layers, Library, ListTodo, MessageSquare, PanelLeft, PanelTop, Pause, Play, Plus, Settings, Shuffle, SkipBack, SkipForward, Tag as TagIcon, Trash2, UserRound } from 'lucide-react-native';
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Text as Plain, TextInput, View } from 'react-native';
 
@@ -25,7 +25,7 @@ import { dom, noSelect } from './dom';
 import { closePalette, usePalette } from './paletteStore';
 import { goTo, importFiles, playAllSongs, playPerson, playRecent, playStatus, playTag } from './Sidebar';
 import { tabBarKeys } from './TabBar';
-import { openListening, openTrackInNewTab, toggleSidebar, toggleTabBar, trackIdOf, useTabs } from './tabs';
+import { openListening, openInTab, personOf, toggleSidebar, toggleTabBar, trackIdOf, useTabs } from './tabs';
 
 /** How many it lists; about this many fit without scrolling. */
 const MAX = 40;
@@ -42,12 +42,14 @@ interface Item {
   kind: string;
   /** Also found by these. */
   words?: string;
+  /** What its files are called. Found by one of those, that's shown beside the title. */
+  files?: string[];
   /** The song it's a stem of. With only that typed, the song will do. */
   of?: string;
   /** Goes before others that match as well. */
   weight: number;
   icon: () => ReactNode;
-  /** A page. A song's has a tab of its own. */
+  /** A page. A song's or a person's has a tab of its own. */
   path?: string;
   /** Something to do. */
   run?: () => void;
@@ -91,7 +93,8 @@ function songItem(t: Track, weight = 10): Item {
     about: of?.title ?? t.artist ?? undefined,
     kind: of ? 'Stem' : 'Song',
     of: of?.title,
-    words: [of?.title, t.artist, t.album, producersOf(t).join(' '), t.vocalist, t.currentVersion && versionFile(t.currentVersion)].filter(Boolean).join(' '),
+    words: [of?.title, t.artist, t.album, producersOf(t).join(' '), t.vocalist].filter(Boolean).join(' '),
+    files: t.files ?? (t.currentVersion ? [t.currentVersion.filename, versionFile(t.currentVersion)] : []),
     weight: of ? 2 : weight,
     icon: () => <Cover title={t.title} url={t.coverUrl ?? of?.coverUrl ?? null} size={ART} radius={6} />,
     path: `/track/${t.id}`,
@@ -162,25 +165,26 @@ function Bar({ tab, groupId }: { tab: boolean; groupId?: string }) {
   const all = useMemo(() => {
     const places = [
       { ...page('/', 'Library', Library, 'all songs home', playAllSongs), kind: `${modKey}L` },
-      ...(isDesktop ? [page('/files', 'Files', Folder, 'export folder finder')] : []),
-      page('/todo', 'To-do', ListTodo, 'todo tasks notes list'),
-      page('/recent', 'Recently played', History, 'history last', playRecent),
-      page('/editor', 'Editor', AudioLines, 'cut trim chop arrange'),
+      ...(isDesktop ? [{ ...page('/files', 'Files', Folder, 'export folder finder'), kind: shiftKeys('F') }] : []),
+      page('/comments', 'Comments', MessageSquare, 'comments links shared listeners feedback'),
+      { ...page('/todo', 'To-do', ListTodo, 'todo tasks notes list'), kind: shiftKeys('T') },
+      { ...page('/recent', 'Recently played', History, 'history last', playRecent), kind: `${modKey}R` },
+      { ...page('/editor', 'Editor', AudioLines, 'cut trim chop arrange'), kind: `${modKey}E` },
       ...(unsorted ? [page('/review', 'Unsorted', Layers, 'stems review')] : []),
       page('/deleted', 'Recently deleted', Trash2, 'trash bin restore'),
     ];
     const items = [
       ...tracks.map((t) => songItem(t)),
       ...stems.map((t) => songItem(t)),
-      // Only songs have tabs.
+      // Only songs and people have tabs.
       ...(tab ? [] : collections.map(collectionItem)),
       ...(tab ? [] : places),
       ...(tab ? [] : TRACK_STATUSES).map((s): Item => ({ key: s.id, title: s.label, kind: 'Status', weight: 5, icon: () => <StatusIcon status={s.id} size={18} />, path: `/status/${s.id}`, play: () => playStatus(s.id) })),
       ...(tab ? [] : tags).map((t): Item => ({ key: t.id, title: t.name, kind: 'Tag', weight: 5, icon: () => <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: t.color }} />, path: `/tag/${t.id}`, play: () => playTag(t.id) })),
-      ...(tab ? [] : peopleIn([...tracks, ...stems])).map((p): Item => ({ key: `person:${p.name}`, title: p.name, about: () => partsOf(p.name, songsWith(p.name, { tracks, stems })), kind: 'Person', weight: 9, icon: icon(UserRound), path: personPath(p.name), play: () => playPerson(p.name) })),
+      ...peopleIn([...tracks, ...stems]).map((p): Item => ({ key: `person:${p.name}`, title: p.name, about: () => partsOf(p.name, songsWith(p.name, { tracks, stems })), kind: 'Person', weight: 9, icon: icon(UserRound), path: personPath(p.name), play: () => playPerson(p.name) })),
       ...(tab ? [] : deeds()),
     ];
-    return items.map((item) => ({ item, title: plain(item.title), words: plain(item.words ?? ''), of: plain(item.of ?? '') }));
+    return items.map((item) => ({ item, title: plain(item.title), words: plain([item.words, ...(item.files ?? [])].join(' ')), files: item.files?.map((f) => ({ name: f, plain: plain(f) })), of: plain(item.of ?? '') }));
   }, [tracks, stems, collections, tags, unsorted, tab]);
 
   const typed = plain(text).trim();
@@ -193,11 +197,16 @@ function Bar({ tab, groupId }: { tab: boolean; groupId?: string }) {
       return last.slice(0, 6).map((t) => songItem(t));
     }
     return all
-      .map((x) => ({ item: x.item, score: x.of.includes(typed) && !x.title.includes(typed) ? 0 : fit(x.title, x.words, typed) }))
+      .map((x) => ({ x, item: x.item, score: x.of.includes(typed) && !x.title.includes(typed) ? 0 : fit(x.title, x.words, typed) }))
       .filter((x) => x.score)
       .sort((a, b) => b.score + b.item.weight - a.score - a.item.weight || a.item.title.length - b.item.title.length)
       .slice(0, MAX)
-      .map((x) => x.item);
+      .map(({ x, item }) => {
+        // Found by a file's name: which one, or it's a riddle why it's here.
+        const parts = typed.split(/\s+/).filter((p) => !x.title.includes(p) && !plain(item.words ?? '').includes(p));
+        const file = parts.length ? x.files?.find((f) => parts.every((p) => f.plain.includes(p))) : undefined;
+        return file ? { ...item, about: file.name } : item;
+      });
   }, [all, typed, tab]);
 
   useEffect(() => {
@@ -212,10 +221,10 @@ function Bar({ tab, groupId }: { tab: boolean; groupId?: string }) {
     closePalette();
     if (item.run) return item.run();
     const path = item.path!;
-    const song = trackIdOf(path);
-    if (song && behind) return openTrackInNewTab(song, false, groupId);
+    const own = trackIdOf(path) !== null || personOf(path) !== null;
+    if (own && behind) return openInTab(path, false, groupId);
     useUi.setState({ settings: null });
-    if (song) openTrackInNewTab(song, true, groupId);
+    if (own) openInTab(path, true, groupId);
     else goTo(path);
   };
   const play = (item: Item) => {
@@ -249,7 +258,7 @@ function Bar({ tab, groupId }: { tab: boolean; groupId?: string }) {
       {/* A click beside it puts it away, and does nothing else. */}
       <View {...dom({ onPointerDown: (e: PointerEvent) => { e.preventDefault(); closePalette(); } })} style={StyleSheet.absoluteFill} />
       <View {...dom({ role: 'dialog', 'aria-label': tab ? 'New tab' : 'Search', dataSet: { palette: '' } })} style={styles.panel}>
-        <SearchField value={text} onChange={type} onKey={onKey} placeholder={tab ? 'Open a song in a new tab' : 'Search or do anything'} count={found.length} at={at} />
+        <SearchField value={text} onChange={type} onKey={onKey} placeholder={tab ? 'Open a song or person in a new tab' : 'Search or do anything'} count={found.length} at={at} />
         {found.length ? (
           <ScrollView ref={scroller} nativeID="palette-list" {...({ role: 'listbox' } as object)} keyboardShouldPersistTaps="always" style={styles.list} contentContainerStyle={{ paddingBottom: 9 }}>
             {found.map((item, i) => (

@@ -90,6 +90,17 @@ near('nothing known: same time', B.mapTime(20, { bpm: 120, bpmManual: false, bar
 near('sections but no tempo', B.mapTime(20, v(null, [[16, 'Verse']], { startMs: null }), v(null, [[32, 'verse']], { startMs: null })), 36);
 near('one unnamed marker more: not guessed', B.mapTime(20, v(120, [[16, '']]), v(120, [[8, ''], [32, '']])), 20);
 near('chorus moved to the front', B.mapTime(50, old, v(120, [[0, 'Chorus'], [32, 'Intro'], [48, 'Verse']])), 2);
+const heard = (bpm, durationMs, more = {}) => ({ bpm, bpmManual: false, bars: { ...B.NO_BARS }, durationMs, ...more });
+near('no tempo in the files, only measured: as many beats in', B.mapTime(20, heard(120, 100_000), heard(150, 80_000)), 16);
+near('and back', B.mapTime(16, heard(150, 80_000), heard(120, 100_000)), 20);
+near('bar 1 known in one of them', B.mapTime(20, v(120), heard(150, 80_000)), 16);
+near('typed tempos', B.mapTime(20, heard(120, null, { bpmManual: true }), heard(160, null, { bpmManual: true })), 15);
+near('measured one off: the same song', B.mapTime(60, heard(129, 100_000), heard(130, 104_000)), 60);
+near('just as long: measured wrong', B.mapTime(60, heard(120, 100_000), heard(90, 100_050)), 60);
+near('measured at half the tempo', B.mapTime(20, heard(75, 100_000), heard(150, 98_000)), 20);
+near('at half, and faster too', B.mapTime(20, heard(60, 100_000), heard(150, 80_000)), 16);
+near('100 to 150 is not mistaken for that', B.mapTime(30, heard(100, 90_000), heard(150, 60_000)), 20);
+is('a loop of as many beats', B.mapLoop({ start: 20, end: 40 }, heard(120, 100_000), heard(150, 80_000)), { start: 16, end: 32 });
 is('the loop comes along', B.mapLoop({ trackId: 'x', start: 16, end: 24 }, old, longer), { trackId: 'x', start: 32, end: 40 });
 
 // ---- a new version

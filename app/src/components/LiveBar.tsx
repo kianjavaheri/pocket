@@ -13,6 +13,7 @@ import { Cover } from './Cover';
 import { dom } from './desktop/dom';
 import { DevicesButton, useElsewhere } from './Devices';
 import { useGlide } from './glide';
+import { matchedText, useMatchedDb } from './LevelMatch';
 import { haptic, IconButton, Text } from './primitives';
 import { SongRow, useSkipping } from './skipping';
 
@@ -78,8 +79,9 @@ function Song({ id, current }: { id: string; current: boolean }) {
   const track = useLibrary((s) => findTrack(s, id));
   const playing = usePlayer((s) => (current ? s.queue[s.index]?.version : undefined));
   const device = useElsewhere();
+  const matched = useMatchedDb();
   if (!track) return null;
-  const elsewhere = current ? device : null;
+  const elsewhere = current ? (device ?? (matched == null ? null : matchedText(matched))) : null;
   const about = elsewhere ?? [track.artist, versionText(track, playing ?? track.currentVersion)].filter(Boolean).join(' · ');
   return (
     <View style={styles.song}>

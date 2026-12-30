@@ -32,6 +32,8 @@ export type ToHub =
 export type FromHub =
 	| { type: "changed"; what: string }
 	| { type: "devices"; devices: Device[] }
+	/** A listener commented on a shared song. */
+	| { type: "comment"; id: string; trackId: string; title: string; name: string; text: string }
 	| { type: "from"; client: string; msg: unknown }
 	/** A message couldn't be passed on: that device isn't there anymore. */
 	| { type: "gone"; client: string };

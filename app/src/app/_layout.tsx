@@ -15,8 +15,11 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { LaunchReveal } from '@/components/LaunchReveal';
 import { DropZone } from '@/components/DropZone';
 import { DialogHost, Toast } from '@/components/Sheet';
+import { ZipProgress } from '@/components/ZipProgress';
+import { endBackup, startBackup } from '@/lib/backup';
 import { isDesktop } from '@/lib/desktop';
 import { startWatcher, stopWatcher } from '@/lib/exportWatcher';
+import { startFolderSongs, stopFolderSongs } from '@/lib/folderSongs';
 import { startLive, stopLive } from '@/lib/live';
 import { runPendingAction } from '@/lib/remoteActions';
 import { startWidgetSync } from '@/lib/widget';
@@ -55,12 +58,18 @@ export default function RootLayout() {
     if (status === 'signedIn' && userId) {
       void useLibrary.getState().load(userId).then(() => useUploads.getState().resume());
       startLive();
-      if (isDesktop) void startWatcher(userId);
+      if (isDesktop) {
+        void startWatcher(userId);
+        startFolderSongs(userId);
+        startBackup(userId);
+      }
       runPendingAction();
       return startWidgetSync();
     }
     if (status === 'signedOut') {
       stopLive();
+      stopFolderSongs();
+      endBackup();
       stopWatcher();
       useUploads.getState().reset();
       usePlayer.getState().stop();
@@ -114,6 +123,7 @@ export default function RootLayout() {
         </Stack>
         <DropZone />
         <DialogHost />
+        <ZipProgress />
         <Toast />
         {/* Hides the native splash once it's drawn an identical copy, then plays the launch reveal. */}
         <LaunchReveal />

@@ -1,5 +1,6 @@
 // A song on the phone, just for listening: its cover and the controls on black. Everything else about it
 // is one tap away, in its details (app/(app)/track/[id].tsx).
+import { matchedText, useMatchedDb } from './LevelMatch';
 import { versionTitle } from '@shared/types';
 import { Pause, Play, Repeat, Repeat1, Share, SkipBack, SkipForward } from 'lucide-react-native';
 import { type ReactNode, useEffect, useState } from 'react';
@@ -48,6 +49,7 @@ export function Listen({ id, active, sheet, flight, onClose }: { id: string; /**
   // The covers beside it wait past the edge of the screen (or of their half of it).
   const skipping = useSkipping('listen', id, !cover.size ? 0 : wide ? box.width : width, dismiss.hold);
   const landed = useLanded(flight, 0);
+  const matched = useMatchedDb();
   // Deleted elsewhere while it was open: an empty sheet would block the app.
   const gone = active && !track;
   useEffect(() => {
@@ -57,6 +59,8 @@ export function Listen({ id, active, sheet, flight, onClose }: { id: string; /**
 
   const p = usePlayer.getState();
   const version = item?.version ?? track.currentVersion;
+  /** It isn't played as it is: said in amber. */
+  const said = matched == null || !item ? null : matchedText(matched);
   const about = [track.artist, producerText(track), track.versionCount > 1 && version ? versionTitle(version) : null].filter(Boolean).join(' · ');
   const skip = (on: boolean) => (on ? colors.text : colors.textFaint);
 
@@ -107,7 +111,7 @@ export function Listen({ id, active, sheet, flight, onClose }: { id: string; /**
             <View style={styles.names}>
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Marquee key={`t ${id}`} text={track.title} style={styles.title} active={active} />
-                {about ? <Marquee key={`a ${id}`} text={about} style={styles.about} active={active} /> : null}
+                {said || about ? <Marquee key={`a ${id}${said}`} text={said || about!} style={[styles.about, said ? { color: colors.on } : null]} active={active} /> : null}
               </View>
               <IconButton label="Share link" size={40} onPress={() => shareLink(track.id, track.title)}>
                 <Share size={21} color={colors.text} strokeWidth={1.7} />

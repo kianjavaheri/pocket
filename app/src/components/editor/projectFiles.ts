@@ -1,4 +1,6 @@
 // Browser and computer: where saved projects are kept, in IndexedDB. projectFiles.native.ts is the iPhone's.
+import type { UploadSource } from '@/lib/source';
+import { fromBrowserFile } from '@/lib/source.web';
 import { thisDevice } from '@/lib/uploadTo';
 import type { Project } from './projects';
 import type { SavedSource } from './sources';
@@ -64,6 +66,17 @@ export async function putFile(project: string, source: string, f: Blob) {
   // A picked file only points at the original, which can be moved or deleted: the copy is of what's in it.
   const copy = f.size > IN_MEMORY ? f : new Blob([await f.arrayBuffer()], { type: f.type });
   await run('readwrite', (_, files) => void files.put(copy, keyOf(project, source)));
+}
+
+/** To read it bit by bit while it's sent to the cloud. */
+export async function toSend(project: string, s: SavedSource): Promise<UploadSource | undefined> {
+  const f = await fileOf(project, s);
+  return f && fromBrowserFile(new File([f], s.file.name, { type: s.file.type }));
+}
+export async function download(project: string, s: SavedSource, url: string) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`“${s.name}” didn’t download.`);
+  await putFile(project, s.id, new Blob([await res.blob()], { type: s.file.type }));
 }
 
 /** The page may be gone after this. */

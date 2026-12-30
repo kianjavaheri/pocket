@@ -1,15 +1,16 @@
-// The export folder as it is on the computer. It works like Finder or File Explorer: moving things
+// The export folders as they are on the computer. It works like Finder or File Explorer: moving things
 // here moves the real files (view.ts), and their songs in Pocket stay with them (lib/exportWatcher).
-import { ArrowUpDown, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Ellipsis, FolderOpen, FolderPlus, HardDrive, Layers, ListPlus, Pencil, Play, Square, Trash2, Undo2, Upload, X } from 'lucide-react-native';
+import { ArrowUpDown, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Ellipsis, FolderDown, FolderOpen, FolderPlus, HardDrive, Layers, ListPlus, Pencil, Play, Square, Trash2, Undo2, Upload, X } from 'lucide-react-native';
 import { titleFromFilename } from '@shared/types';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { isDesktop, modKey } from '@/lib/desktop';
-import { dirOf, isInside, nameOf } from '@/lib/exportFiles';
-import { chooseWatchFolder, type Entry, lookNow, showInFinder, stopAdding, uploadFiles, useWatcher } from '@/lib/exportWatcher';
+import { dirOf, isInside, nameOf, rootNames } from '@/lib/exportFiles';
+import { chooseWatchFolder, type Entry, lookNow, removeWatchFolder, type Root, rootOf, showInFinder, stopAdding, uploadFiles, useWatcher } from '@/lib/exportWatcher';
+import { missingSongs } from '@/lib/folderSongs';
 import { pageKeys } from '@/lib/pageKeys';
-import { monogram } from '@/theme';
+import { colors, monogram } from '@/theme';
 import { findTrack, useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
 import { type SheetAction, ui } from '@/stores/ui';
@@ -18,8 +19,9 @@ import { collectionById } from '../collections';
 import { openTrack } from '../stems';
 import { installFilesCss, ROW } from './css';
 import { openFolderToCollection } from './dialogs';
+import { openMissing } from './Missing';
 import { type Slide, slideOf, useSlide } from './slide';
-import { canDrop, clearFilter, type FileFilter, FINDER, fold, goTo, isFiltering, moveInto, newFolder, nextFileSort, pick, picked, placeNow, redo, rename, setFilter, type SortBy, type SortOf, step, trash, TRASH, undo, useFiles } from './view';
+import { above, canDrop, clearFilter, type FileFilter, FINDER, fold, goTo, HOME, isFiltering, labelOf, moveInto, newFolder, nextFileSort, pick, picked, placeNow, redo, rename, setFilter, type SortBy, type SortOf, step, topOf, trash, TRASH, undo, useFiles } from './view';
 
 installFilesCss();
 
@@ -52,28 +54,30 @@ interface Row {
 /** ".aif" and ".aiff" are the same thing. */
 const typeOf = (name: string) => (extOf(name) === 'aiff' ? 'aif' : extOf(name));
 
-/** The songs that pass, and every folder above them with how many it holds. Null without a filter. */
+/** The songs that pass, and every folder above them (up to the watched one) with how many it holds. Null without a filter. */
 interface Matches {
   files: Entry[];
   folders: Map<string, number>;
 }
-function matchesOf(files: Entry[], root: string, filter: FileFilter, isIn: (path: string) => boolean): Matches {
+function matchesOf(files: Entry[], filter: FileFilter, isIn: (path: string) => boolean): Matches {
   const folders = new Map<string, number>();
   const pass = files.filter((f) => isAudioFile(nameOf(f.path)) && (!filter.type || typeOf(nameOf(f.path)) === filter.type) && (!filter.pocket || isIn(f.path) === (filter.pocket === 'in')));
-  for (const f of pass) for (let dir = dirOf(f.path); dir !== root && isInside(dir, root); dir = dirOf(dir)) folders.set(dir, (folders.get(dir) ?? 0) + 1);
+  for (const f of pass) for (let dir = above(f.path); dir !== HOME; dir = above(dir)) folders.set(dir, (folders.get(dir) ?? 0) + 1);
   return { files: pass, folders };
 }
 
 /** The list as it's shown: the folder's things, with those of unfolded folders under them. */
-function rowsOf(at: string, allFolders: Entry[], allFiles: Entry[], open: Set<string>, sort: SortOf, matches: Matches | null): Row[] {
+function rowsOf(at: string, allFolders: Entry[], allFiles: Entry[], open: Set<string>, sort: SortOf, matches: Matches | null, roots: Root[]): Row[] {
+  const names = rootNames(roots);
   const files = matches?.files ?? allFiles;
   const folders = matches ? allFolders.filter((f) => matches.folders.has(f.path)) : allFolders;
   const inDir = new Map<string, Row[]>();
   const add = (e: Entry, folder: boolean) => {
-    const dir = dirOf(e.path);
+    const dir = above(e.path);
     if (!inDir.has(dir)) inDir.set(dir, []);
-    inDir.get(dir)!.push({ path: e.path, name: nameOf(e.path), depth: 0, folder, mtime: e.mtime, size: e.size, holds: 0 });
+    inDir.get(dir)!.push({ path: e.path, name: names.get(e.path) ?? nameOf(e.path), depth: 0, folder, mtime: e.mtime, size: e.size, holds: 0 });
   };
+  if (at === HOME) roots.forEach((r) => add({ path: r.path, size: 0, mtime: 0 }, true));
   folders.forEach((f) => add(f, true));
   files.forEach((f) => add(f, false));
   const order = (a: Row, b: Row) => {
@@ -96,15 +100,15 @@ function rowsOf(at: string, allFolders: Entry[], allFiles: Entry[], open: Set<st
 }
 
 export function Files() {
-  const folder = useWatcher((s) => s.folder);
-  const error = useWatcher((s) => s.error);
-  const looked = useWatcher((s) => s.looked);
+  const roots = useWatcher((s) => s.roots);
+  const some = roots.length > 0;
   useEffect(() => {
-    if (folder) void lookNow();
-  }, [folder]);
+    if (some) void lookNow();
+  }, [some]);
 
-  if (!isDesktop) return <None title="Files is in the desktop app" text="It shows the export folder on your computer. A browser can’t look in there." />;
-  if (!folder)
+  if (!isDesktop) return <None title="Files is in the desktop app" text="It shows the export folders on your computer. A browser can’t look in there." />;
+  const [root] = roots;
+  if (!root)
     return (
       <None title="Your export folder, right here" text="Choose the folder you export your songs to. You can put them in folders here, and new exports in it upload to Pocket by themselves.">
         <button className="fs-main" title="The folder you export your songs to" onClick={() => void chooseWatchFolder()}>
@@ -112,20 +116,21 @@ export function Files() {
         </button>
       </None>
     );
-  if (error)
+  // (With several, the ones that can be opened are shown, and it says so at the others.)
+  if (roots.length === 1 && root.error)
     return (
-      <None title={`Can’t open “${nameOf(folder)}”`} text={`${error} It was at ${folder}`}>
+      <None title={`Can’t open “${nameOf(root.path)}”`} text={`${root.error} It was at ${root.path}`}>
         <button className="fs-main" onClick={() => void lookNow()}>
           Try again
         </button>
       </None>
     );
-  if (looked) return <Browser root={folder} />;
+  if (roots.some((r) => r.looked || r.error)) return <Browser roots={roots} />;
   return (
     <div className="fs">
       <div className="fs-none fs-soon">
-        <h2>Looking in “{nameOf(folder)}”…</h2>
-        <p>If your computer asks whether Pocket may open this folder, choose Allow.</p>
+        <h2>Looking in {roots.length > 1 ? 'your folders' : `“${nameOf(root.path)}”`}…</h2>
+        <p>If your computer asks whether Pocket may open {roots.length > 1 ? 'them' : 'this folder'}, choose Allow.</p>
       </div>
     </div>
   );
@@ -150,12 +155,13 @@ interface Drag {
   over: string | null;
 }
 
-function Browser({ root }: { root: string }) {
+function Browser({ roots }: { roots: Root[] }) {
   const files = useWatcher((s) => s.files);
   const folders = useWatcher((s) => s.folders);
-  const capped = useWatcher((s) => s.capped);
   const { at: wantedAt, back, forward, open, selected, sort, naming, filter } = useFiles();
-  const at = placeNow(wantedAt, root, folders);
+  const at = placeNow(wantedAt, roots, folders);
+  const top = topOf(roots);
+  const capped = roots.some((r) => r.capped && (at === HOME || at === r.path || isInside(at, r.path)));
   const known = useWatcher((s) => s.known);
   const tracks = useLibrary((s) => s.tracks);
   const stems = useLibrary((s) => s.stems);
@@ -164,11 +170,11 @@ function Browser({ root }: { root: string }) {
     return (path: string) => have.has(known.get(path)?.track ?? '');
   }, [known, tracks, stems]);
   const filtering = isFiltering(filter);
-  const matches = useMemo(() => (isFiltering(filter) ? matchesOf(files, root, filter, isIn) : null), [files, root, filter, isIn]);
-  const rows = useMemo(() => rowsOf(at, folders, files, open, sort, matches), [at, folders, files, open, sort, matches]);
+  const matches = useMemo(() => (isFiltering(filter) ? matchesOf(files, filter, isIn) : null), [files, filter, isIn]);
+  const rows = useMemo(() => rowsOf(at, folders, files, open, sort, matches, roots), [at, folders, files, open, sort, matches, roots]);
   const choose = (patch: Partial<FileFilter>) => {
     const next = { ...filter, ...patch };
-    setFilter(next, new Set(matchesOf(files, root, next, isIn).folders.keys()));
+    setFilter(next, new Set(matchesOf(files, next, isIn).folders.keys()));
   };
   // What stops passing (it was just uploaded, say) isn't picked anymore: nothing happens to files you don't see.
   useEffect(() => {
@@ -204,7 +210,7 @@ function Browser({ root }: { root: string }) {
 
   const [drag, setDrag] = useState<Drag | null>(null);
   const playingId = usePlayer((s) => s.queue[s.index]?.trackId);
-  useKeys(rows, root, at, list);
+  useKeys(rows, top, at, list);
 
   const click = (e: React.MouseEvent, r: Row) => {
     const s = useFiles.getState();
@@ -225,7 +231,7 @@ function Browser({ root }: { root: string }) {
     // Pressing one of several picked ones may be the start of dragging them all: only letting go picks just that one.
     const plain = !e.shiftKey && !e.metaKey && !e.ctrlKey;
     if (!was || !plain) click(e, r);
-    startDrag(e, () => (useFiles.getState().selected.has(r.path) ? picked() : [r.path]), list.current!, setDrag, () => {
+    startDrag(e, () => (useFiles.getState().selected.has(r.path) ? picked() : [r.path]).filter((p) => above(p) !== HOME), list.current!, setDrag, () => {
       if (was && plain) pick([r.path]);
     });
   };
@@ -240,8 +246,9 @@ function Browser({ root }: { root: string }) {
     if (slide.opening) rows.slice(down, down + n).forEach((row, i) => down + i >= last && shown.push({ row, i: down + i, gone: false }));
     else slide.kids.slice(0, n).forEach((row, i) => shown.push({ row, i: slide.from + i, gone: true }));
   }
-  const trail = [root];
-  if (at !== root) for (const part of at.slice(root.length).split(/[\\/]/).filter(Boolean)) trail.push(`${trail.at(-1)}${root.includes('\\') ? '\\' : '/'}${part}`);
+  const trail = [at];
+  while (trail[0] !== top && trail[0] !== HOME) trail.unshift(above(trail[0]!));
+  const missing = useMemo(() => missingSongs(tracks, { files, known }).length, [tracks, files, known]);
 
   return (
     <div className="fs">
@@ -253,7 +260,13 @@ function Browser({ root }: { root: string }) {
         <button className="fs-tool" title={`Forward (${modKey}])`} disabled={!forward.length} onClick={() => step('forward')}>
           <ChevronRight size={18} color="currentColor" />
         </button>
-        <h1>{nameOf(at)}</h1>
+        <h1>{labelOf(at)}</h1>
+        {missing ? (
+          <button className="fs-tool" title="Songs that are in Pocket, but have no file in your folders" onClick={openMissing}>
+            <FolderDown size={16} color="currentColor" />
+            <i>{missing === 1 ? '1 song isn’t here' : `${missing} songs aren’t here`}</i>
+          </button>
+        ) : null}
         <button className="fs-pill" title="Only one kind of file" data-on={!!filter.type} data-menu-anchor="left" onClick={() => openTypeFilter(files, filter.type, (type) => choose({ type }))}>
           {filter.type ? `.${filter.type}` : 'Type'}
           <ChevronDown size={12} color="currentColor" strokeWidth={2.2} />
@@ -262,14 +275,21 @@ function Browser({ root }: { root: string }) {
           {filter.pocket === 'in' ? 'In Pocket' : filter.pocket === 'out' ? 'Not in Pocket' : 'All files'}
           <ChevronDown size={12} color="currentColor" strokeWidth={2.2} />
         </button>
-        <button className="fs-tool" title={`New folder (${isMac ? '⇧⌘N' : 'Ctrl+Shift+N'})`} onClick={() => void newFolder(at)}>
-          <FolderPlus size={16} color="currentColor" />
-          <i>New folder</i>
-        </button>
+        {at === HOME ? (
+          <button className="fs-tool" title="Watch another folder" onClick={() => void chooseWatchFolder()}>
+            <FolderPlus size={16} color="currentColor" />
+            <i>Add folder</i>
+          </button>
+        ) : (
+          <button className="fs-tool" title={`New folder (${isMac ? '⇧⌘N' : 'Ctrl+Shift+N'})`} onClick={() => void newFolder(at)}>
+            <FolderPlus size={16} color="currentColor" />
+            <i>New folder</i>
+          </button>
+        )}
         <button className="fs-tool" title={`Undo (${modKey}Z)`} onClick={() => void undo()}>
           <Undo2 size={16} color="currentColor" />
         </button>
-        <button className="fs-tool" title="More" data-menu-anchor="right" onClick={() => openPlaceMenu(at, root)}>
+        <button className="fs-tool" title="More" data-menu-anchor="right" onClick={() => openPlaceMenu(at)}>
           <Ellipsis size={17} color="currentColor" />
         </button>
       </div>
@@ -279,16 +299,16 @@ function Browser({ root }: { root: string }) {
         className="fs-list"
         role="listbox"
         aria-multiselectable
-        aria-label={nameOf(at)}
-        data-drop={at}
-        data-over={drag?.over === at}
+        aria-label={labelOf(at)}
+        data-drop={at || undefined}
+        data-over={!!drag && drag.over === at}
         onScroll={(e) => setView({ top: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight })}
         onPointerDown={(e) => e.target === e.currentTarget && e.button === 0 && pick([])}
         onContextMenu={(e) => {
           e.preventDefault();
           if (e.target !== e.currentTarget) return;
           pick([]);
-          openPlaceMenu(at, root);
+          openPlaceMenu(at);
         }}>
         <div style={{ height: (rows.length - (slide?.opening ? slide.kids.length : 0)) * ROW + 40, pointerEvents: 'none' }} />
         <div className="fs-room" style={{ pointerEvents: 'none' }} />
@@ -308,13 +328,13 @@ function Browser({ root }: { root: string }) {
             onPress={press}
             onMenu={() => {
               if (!useFiles.getState().selected.has(r.path)) pick([r.path]);
-              openMenu(picked(), root);
+              openMenu(picked());
             }}
           />
         ))}
         {rows.length ? null : filtering ? (
           <div className="fs-none" style={{ position: 'absolute', inset: 0 }}>
-            No songs in {nameOf(at)} match
+            No songs in {labelOf(at)} match
             <button className="fs-main" onClick={clearFilter}>
               Show all files
             </button>
@@ -332,7 +352,7 @@ function Browser({ root }: { root: string }) {
         <span className="fs-count">
           {capped ? 'Not everything in here is shown · ' : ''}
           {selected.size > 1 ? `${selected.size} of ` : ''}
-          {filtering ? songCount(matches!.files.filter((f) => isInside(f.path, at)).length) : rows.length === 1 ? '1 item' : `${rows.length} items`}
+          {filtering ? songCount(matches!.files.filter((f) => at === HOME || isInside(f.path, at)).length) : rows.length === 1 ? '1 item' : `${rows.length} items`}
         </span>
       </div>
       {drag ? (
@@ -377,9 +397,9 @@ function RealFiles() {
 function PathPart({ path, last, over }: { path: string; last: boolean; over: boolean }) {
   return (
     <>
-      <button title={`Go to ${nameOf(path)}`} data-drop={path} data-over={over} onClick={() => goTo(path)}>
-        <FolderIcon size={14} name={nameOf(path)} />
-        {nameOf(path)}
+      <button title={`Go to ${labelOf(path)}`} data-drop={path || undefined} data-over={over} onClick={() => goTo(path)}>
+        <FolderIcon size={14} name={labelOf(path)} />
+        {labelOf(path)}
       </button>
       {last ? null : <ChevronRight size={11} color="currentColor" />}
     </>
@@ -441,7 +461,7 @@ function FileRow({ row: r, top, gone, open, selected, naming, over, moving, play
         {r.folder ? <FolderIcon name={r.name} /> : <FileIcon path={r.path} />}
         {naming ? <NameField row={r} /> : <b>{r.name}</b>}
       </span>
-      <span className="fs-mid">{when(r.mtime)}</span>
+      <span className="fs-mid">{r.mtime ? when(r.mtime) : ''}</span>
       <span className="fs-wide fs-num">{!r.folder ? bytes(r.size) : isFiltering(useFiles.getState().filter) ? songCount(r.holds) : r.holds === 1 ? '1 item' : `${r.holds} items`}</span>
       <span className="fs-wide">{r.folder ? 'Folder' : kindOf(r.name)}</span>
       {r.folder ? <FolderStatus path={r.path} /> : isAudioFile(r.name) ? <Status row={r} /> : <span />}
@@ -468,8 +488,15 @@ function Status({ row: r }: { row: Row }) {
 }
 
 function FolderStatus({ path }: { path: string }) {
+  const problem = useWatcher((s) => s.roots.find((x) => x.path === path)?.error);
   const id = useWatcher((s) => s.links.find((l) => l.path === path && l.keep)?.collection);
   const name = useLibrary((s) => s.collections.find((c) => c.id === id)?.name);
+  if (problem)
+    return (
+      <span className="fs-in" title={problem} style={{ color: colors.danger }}>
+        <i>Can’t open it</i>
+      </span>
+    );
   return name ? (
     <span className="fs-in" title={`New songs in here join ${name}`}>
       <Layers size={12} color="currentColor" />
@@ -570,8 +597,10 @@ function notInPocket(r: Row) {
 
 const ic = { size: 18, color: '#C9C9CE', strokeWidth: 1.7 };
 
-function openMenu(paths: string[], root: string) {
-  const { folders, files, links } = useWatcher.getState();
+function openMenu(paths: string[]) {
+  const { folders, files, links, roots } = useWatcher.getState();
+  const watched = roots.filter((r) => paths.includes(r.path));
+  if (watched.length) return watched.length === 1 && paths.length === 1 ? openRootMenu(watched[0]!) : undefined;
   const one = paths.length === 1 ? paths[0]! : null;
   const isDir = !!one && folders.some((f) => f.path === one);
   const track = one && !isDir ? trackOf(one) : undefined;
@@ -579,7 +608,9 @@ function openMenu(paths: string[], root: string) {
   const missing = inside.filter((f) => !trackOf(f.path)).map((f) => f.path);
   const link = isDir ? links.find((l) => l.path === one && l.keep) : undefined;
   const linked = link && collectionById(link.collection);
-  const dir = one ? dirOf(one) : useFiles.getState().at;
+  // (Several can be from different folders: then it's made where the page is.)
+  const dirs = new Set(paths.map(dirOf));
+  const dir = dirs.size === 1 ? [...dirs][0]! : useFiles.getState().at || rootOf(paths[0]!)!;
   const groups: SheetAction[][] = [
     [
       ...(isDir ? [{ label: 'Open', icon: <FolderOpen {...ic} />, onPress: () => goTo(one!) }] : []),
@@ -590,7 +621,7 @@ function openMenu(paths: string[], root: string) {
       ...(link && linked ? [{ label: `Stop adding to ${linked.name}`, icon: <Layers {...ic} />, onPress: () => stopAdding(link) }] : []),
     ],
     [
-      { label: paths.length === 1 ? 'New folder with this' : `New folder with these ${paths.length}`, icon: <FolderPlus {...ic} />, onPress: () => void newFolder(dir === root || folders.some((f) => f.path === dir) ? dir : root, paths) },
+      { label: paths.length === 1 ? 'New folder with this' : `New folder with these ${paths.length}`, icon: <FolderPlus {...ic} />, onPress: () => void newFolder(dir, paths) },
       ...(one ? [{ label: 'Rename', icon: <Pencil {...ic} />, onPress: () => useFiles.setState({ naming: one }) }] : []),
       ...(one ? [{ label: `Show in ${FINDER}`, icon: <HardDrive {...ic} />, onPress: () => void showInFinder(one) }] : []),
     ],
@@ -599,14 +630,32 @@ function openMenu(paths: string[], root: string) {
   ui.actions({ title: one ? nameOf(one) : `${paths.length} items`, actions: groups.filter((g) => g.length).flatMap((g) => g.map((a, i) => ({ ...a, separatorBefore: i === 0 }))) });
 }
 
-function openPlaceMenu(at: string, root: string) {
+/** A watched folder, among the others. */
+function openRootMenu(r: Root) {
+  ui.actions({
+    title: labelOf(r.path),
+    subtitle: r.error ?? r.path,
+    actions: [
+      ...(r.error ? [{ label: 'Try again', icon: <FolderOpen {...ic} />, onPress: () => void lookNow() }, { label: 'Find it…', icon: <HardDrive {...ic} />, onPress: () => void chooseWatchFolder(r.path) }] : []),
+      ...(r.error ? [] : [
+        { label: 'Open', icon: <FolderOpen {...ic} />, onPress: () => goTo(r.path) },
+        { label: 'New folder in it', icon: <FolderPlus {...ic} />, onPress: () => void newFolder(r.path) },
+        { label: `Show in ${FINDER}`, icon: <HardDrive {...ic} />, onPress: () => void showInFinder(r.path) },
+      ]),
+      { label: 'Stop watching', icon: <X {...ic} />, separatorBefore: true, onPress: () => removeWatchFolder(r.path) },
+    ],
+  });
+}
+
+function openPlaceMenu(at: string) {
   const { sort } = useFiles.getState();
   ui.actions({
-    title: nameOf(at),
+    title: labelOf(at),
     actions: [
-      { label: 'New folder', icon: <FolderPlus {...ic} />, onPress: () => void newFolder(at) },
-      ...(at !== root ? [{ label: 'Turn into a collection…', icon: <ListPlus {...ic} />, onPress: () => openFolderToCollection(at) }] : []),
-      { label: `Show in ${FINDER}`, icon: <HardDrive {...ic} />, onPress: () => void showInFinder(at) },
+      ...(at === HOME ? [] : [{ label: 'New folder', icon: <FolderPlus {...ic} />, onPress: () => void newFolder(at) }]),
+      { label: 'Watch another folder…', icon: <FolderPlus {...ic} />, onPress: () => void chooseWatchFolder() },
+      ...(at !== HOME && above(at) !== HOME && rootOf(at) ? [{ label: 'Turn into a collection…', icon: <ListPlus {...ic} />, onPress: () => openFolderToCollection(at) }] : []),
+      ...(at === HOME ? [] : [{ label: `Show in ${FINDER}`, icon: <HardDrive {...ic} />, onPress: () => void showInFinder(at) }]),
       ...COLUMNS.map((c, i) => ({ label: `Sort by ${c.label.toLowerCase()}`, icon: i ? undefined : <ArrowUpDown {...ic} />, separatorBefore: !i, selected: sort?.by === c.by, onPress: () => useFiles.setState({ sort: sort?.by === c.by ? null : { by: c.by, up: c.by === 'name' || c.by === 'kind' } }) })),
     ],
   });
@@ -714,7 +763,7 @@ function reveal(el: HTMLElement | null, index: number) {
 
 let typed = { text: '', at: 0 };
 
-function useKeys(rows: Row[], root: string, at: string, list: React.RefObject<HTMLDivElement | null>) {
+function useKeys(rows: Row[], top: string, at: string, list: React.RefObject<HTMLDivElement | null>) {
   useFocusEffect(
     useCallback(() => {
       const keys = (e: KeyboardEvent): boolean => {
@@ -735,11 +784,11 @@ function useKeys(rows: Row[], root: string, at: string, list: React.RefObject<HT
         };
         if (mod && key === 'z') return void (e.shiftKey ? redo() : undo()), true;
         if (mod && key === 'y' && !isMac) return void redo(), true;
-        if (mod && e.shiftKey && key === 'n') return void newFolder(at), true;
+        if (mod && e.shiftKey && key === 'n') return at !== HOME && void newFolder(at), true;
         if (mod && key === 'a') return pick(rows.filter(several).map((r) => r.path)), true;
         if (mod && !e.shiftKey && (key === '[' || key === ']')) return step(key === '[' ? 'back' : 'forward');
         if (isMac ? mod && e.key === 'Backspace' : e.key === 'Delete') return void trash(paths), true;
-        if (e.key === 'ArrowUp' && (isMac ? mod : e.altKey)) return at !== root && goTo(dirOf(at)), true;
+        if (e.key === 'ArrowUp' && (isMac ? mod : e.altKey)) return at !== top && goTo(above(at)), true;
         if (e.key === 'ArrowDown' && mod) return row && openRow(row), true;
         if (e.metaKey || e.ctrlKey || e.altKey) return false;
         if (e.key === 'ArrowDown') return go(lead < 0 ? 0 : Math.min(rows.length - 1, lead + 1));
@@ -749,10 +798,10 @@ function useKeys(rows: Row[], root: string, at: string, list: React.RefObject<HT
         if (e.key === 'ArrowRight' && row?.folder) return fold(row.path, true), true;
         if (e.key === 'ArrowLeft' && row) {
           if (row.folder && s.open.has(row.path)) fold(row.path, false);
-          else if (row.depth) go(rows.findIndex((r) => r.path === dirOf(row.path)));
+          else if (row.depth) go(rows.findIndex((r) => r.path === above(row.path)));
           return true;
         }
-        if (e.key === 'F2' || (e.key === 'Enter' && isMac)) return paths.length === 1 && useFiles.setState({ naming: paths[0]! }), true;
+        if (e.key === 'F2' || (e.key === 'Enter' && isMac)) return paths.length === 1 && above(paths[0]!) !== HOME && useFiles.setState({ naming: paths[0]! }), true;
         if (e.key === 'Enter') return row && openRow(row), true;
         if (e.key === 'Escape' && s.selected.size) return pick([]), true;
         // Typing the start of a name goes to it.
@@ -767,6 +816,6 @@ function useKeys(rows: Row[], root: string, at: string, list: React.RefObject<HT
       return () => {
         if (pageKeys.current === keys) pageKeys.current = null;
       };
-    }, [rows, root, at, list]),
+    }, [rows, top, at, list]),
   );
 }

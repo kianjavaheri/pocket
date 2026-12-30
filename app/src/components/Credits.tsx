@@ -4,9 +4,11 @@ import { Disc3, MicVocal } from 'lucide-react-native';
 import { type ReactNode, useContext, useState } from 'react';
 import { Platform, StyleSheet, TextInput, View } from 'react-native';
 
+import { partsOf } from '@/lib/links';
 import { ui } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
 import { dom } from './desktop/dom';
+import { LinkButton } from './LinkButton';
 import { patchAll } from './patchAll';
 import { OnColor, SHADE, Text, Touchable } from './primitives';
 import { openVocalists } from './producers';
@@ -51,9 +53,32 @@ function Samples({ track }: { track: Track }) {
           }}
         />
       ) : (
-        <Text style={[styles.value, !text && styles.empty]}>{text || 'Add what you sampled'}</Text>
+        <Written text={text} />
       )}
     </Row>
+  );
+}
+
+/** As it was written, with the links in it as buttons. */
+function Written({ text }: { text: string }) {
+  const lines = text.split('\n').map(partsOf);
+  if (!lines.some((l) => l.some((p) => 'link' in p))) return <Text style={[styles.value, !text && styles.empty]}>{text || 'Add what you sampled'}</Text>;
+  return (
+    <View style={styles.lines}>
+      {lines.map((parts, i) => (
+        <View key={i} style={styles.line}>
+          {parts.map((p, j) =>
+            'link' in p ? (
+              <LinkButton key={j} link={p.link} />
+            ) : (
+              <Text key={j} style={[styles.value, { flexShrink: 1 }]}>
+                {p.text}
+              </Text>
+            ),
+          )}
+        </View>
+      ))}
+    </View>
   );
 }
 
@@ -130,6 +155,9 @@ const styles = StyleSheet.create({
   head: { width: web ? 78 : 92, flexDirection: 'row', alignItems: 'center', gap: web ? 7 : 8, height: web ? 18 : 22 },
   label: { fontFamily: fonts.medium, fontSize: web ? 12 : 14, color: colors.textDim },
   value: { fontFamily: fonts.regular, fontSize: web ? 12.5 : 15, lineHeight: web ? 18 : 22, color: colors.text },
+  // A button is higher than a line of text: its first one still lines up with the label.
+  lines: { gap: 5, marginVertical: web ? -3 : -5 },
+  line: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 7, rowGap: 5, minHeight: web ? 18 : 22 },
   empty: { color: colors.textFaint },
   field: { padding: 0, borderWidth: 0, backgroundColor: 'transparent', outlineStyle: 'none', resize: 'none', fieldSizing: 'content', overflow: 'hidden' } as object,
   pill: { flexShrink: 1, minWidth: 0, height: 20, paddingHorizontal: 9, borderRadius: 10, flexDirection: 'row', alignItems: 'center', gap: 4 },

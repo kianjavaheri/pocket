@@ -1,8 +1,9 @@
-// iPhone: clips as a WAV, made by the same code that plays them (EditMixer.swift).
+// iPhone: clips as a file, made by the same code that plays them (EditMixer.swift).
 import * as E from '@shared/edit';
 
 import { placeFor } from '@/lib/wavFiles';
 import { type EditPiece, nativePlayer } from '../../../modules/pocket-player';
+import { extOfKind, formatOf, MIME } from './kinds';
 import type { Make } from './make';
 import { fileAt, sourceOf } from './sources.native';
 
@@ -17,18 +18,26 @@ export async function piecesFor(edit: E.Edit): Promise<{ pieces: EditPiece[]; fo
 }
 
 export function maker(): Make {
-  return async (edit, name, onBytes) => {
+  return async (edit, name, onBytes, kind) => {
     if (!nativePlayer?.editWrite) throw new Error(TOO_OLD);
-    const { pieces, format } = await piecesFor(edit);
-    const to = placeFor(`${name}.wav`);
+    const { pieces, format: from } = await piecesFor(edit);
+    const format = formatOf(kind, from);
+    const ext = extOfKind(kind);
+    if (ext !== 'wav' && !nativePlayer.compress) throw new Error('Update Pocket on this iPhone for this kind of file.');
+    const to = placeFor(`${name}.${ext}`, MIME[ext]);
+    const wav = ext === 'wav' ? null : placeFor(`${name}.wav`);
     try {
-      await nativePlayer.editWrite(pieces, format.rate, format.channels, format.bits, format.float, to.uri);
+      await nativePlayer.editWrite(pieces, format.rate, format.channels, format.bits, format.float, (wav ?? to).uri);
+      if (wav) await nativePlayer.compress!(wav.uri, to.uri);
     } catch (e) {
       to.dispose();
       throw e;
+    } finally {
+      wav?.dispose();
     }
     const file = to.ready();
     onBytes(file.size);
-    return { ...file, bars: E.barsOf(edit, sourceOf) };
+    // How loud it got isn't told here.
+    return { file: { ...file, bars: E.barsOf(edit, sourceOf) }, peak: 0 };
   };
 }

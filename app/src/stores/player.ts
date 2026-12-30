@@ -1,7 +1,8 @@
 import { type Track, type TrackVersion, versionTag } from '@shared/types';
 import { useEffect, useRef } from 'react';
 import { Platform } from 'react-native';
-import { mapLoop } from '@shared/bars';
+import { mapLoop, type Timed } from '@shared/bars';
+import { gainOf } from '@shared/loudness';
 import { create } from 'zustand';
 
 import { api, type VersionPatch } from '@/lib/api';
@@ -34,6 +35,8 @@ interface PlayerState {
   muted: boolean;
   /** A/B loop on one track (seconds). Switching versions of that track keeps it on the same bars. */
   loop: Loop | null;
+  /** This song's versions are played equally loud, each turned down by some dB. Ends with the song: never on by itself. */
+  matched: { trackId: string; gains: Record<string, number> } | null;
   /** The list plays in a random order (a toggle, like Spotify's). */
   shuffle: boolean;
   /** Desktop: when true, an open track page switches its tab to follow the currently playing song. */
@@ -70,7 +73,7 @@ interface PlayerState {
   setRepeat(mode: RepeatMode): void;
   cycleRepeat(): void;
   /** Also for a stem: a song, its mixes and its stems take each other's place, and the queue around them stays. */
-  playVersion(trackId: string, version: TrackVersion, atSeconds?: number): Promise<void>;
+  playVersion(trackId: string, version: TrackVersion, atSeconds?: number, /** The tempo of what was on and of this one, for the loop. */ tempo?: [Timed | undefined, Timed | undefined]): Promise<void>;
   toggle(): void;
   next(): void;
   /** `song`: always the song before. Otherwise it starts this one over first, unless it only just began. */
@@ -79,6 +82,7 @@ interface PlayerState {
   stop(): void;
   setVolume(v: number): void;
   toggleMute(): void;
+  matchLoudness(matched: PlayerState['matched']): void;
   /** `keepPlayhead` while dragging a handle, so the playhead doesn't jump on every move. */
   setLoop(loop: Loop | null, keepPlayhead?: boolean): void;
   /** Keep playback and the queue intact when `oldTrackId` is merged as a version of `merged`. */
@@ -144,9 +148,22 @@ function metadataFor(item: QueueItem | undefined) {
   };
 }
 
+/** The owner's volume, and what matching takes off the version that's on. */
+function applyVolume() {
+  const { volume, muted, matched, queue, index } = usePlayer.getState();
+  engine.setVolume(muted ? 0 : volume * gainOf(matched?.gains[queue[index]?.version.id ?? ''] ?? 0));
+}
+
 /** Load ahead (next in queue, the A/B partner) so pressing it is instant. Best-effort. */
 export function prefetchVersion(version: TrackVersion | null | undefined) {
   if (version?.url) engine.prepare(sourceOf(version)).catch(() => {});
+}
+
+/** Where the song is this instant. (`position` is up to a fifth of a second old, which is almost half a beat.) */
+export async function positionNow(): Promise<number> {
+  const { position, elsewhere } = usePlayer.getState();
+  if (!loaded || elsewhere) return position;
+  return engine.status().then((s) => s.position, () => position);
 }
 
 /** From here on another device plays: quiet here, and the buttons go to `to`. Null: they work here again. */
@@ -261,6 +278,8 @@ export const usePlayer = create<PlayerState>((set, get) => {
       const loopNow = loopFor(item);
       if (loopNow?.start !== loopAsked?.start || loopNow?.end !== loopAsked?.end) engine.setLoop(loopNow);
       if (seeks !== seeksBefore) engine.seek(get().position);
+      if (get().matched && songOf(item.trackId) !== get().matched!.trackId) set({ matched: null });
+      applyVolume();
       engine.play();
       set({ duration, playing: true, buffering: false });
       startPolling();
@@ -334,6 +353,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     volume: 1,
     muted: false,
     loop: null,
+    matched: null,
     shuffle: false,
     followPlayback: false,
     stayOnTrack: false,
@@ -358,13 +378,13 @@ export const usePlayer = create<PlayerState>((set, get) => {
       await load(line.queue, line.index);
     },
 
-    async playVersion(trackId, version, atSeconds) {
+    async playVersion(trackId, version, atSeconds, tempo = [undefined, undefined]) {
       const pinned = trackById(trackId)?.currentVersion?.id !== version.id;
       const { queue, index, loop } = get();
       const now = queue[index];
       // Comparing versions or stems of the song that's on: swap it in place, the rest of the queue stays.
       if (now && songOf(now.trackId) === songOf(trackId)) {
-        if (loop?.trackId === now.trackId) set({ loop: { ...mapLoop(loop, now.version, version), trackId } });
+        if (loop?.trackId === now.trackId) set({ loop: { ...mapLoop(loop, tempo[0] ?? now.version, tempo[1] ?? version), trackId } });
         // Playing all the stems, it's further along in there already.
         const there = now.trackId === trackId ? -1 : queue.findIndex((q) => q.trackId === trackId);
         const at = there < 0 ? index : there;
@@ -524,13 +544,14 @@ export const usePlayer = create<PlayerState>((set, get) => {
       stopPolling();
       engine.stop();
       setInUse(null);
+      set({ matched: null });
       set({ queue: [], index: 0, from: null, upNext: null, before: null, playing: false, buffering: false, position: 0, duration: 0 });
     },
     setVolume(v) {
       const volume = Math.min(1, Math.max(0, v));
       const muted = volume === 0 ? get().muted : false;
       set({ volume, muted });
-      engine.setVolume(muted ? 0 : volume);
+      applyVolume();
       void kv.set(VOLUME_KEY, { volume, muted });
     },
     setLoop(loop, keepPlayhead) {
@@ -561,8 +582,12 @@ export const usePlayer = create<PlayerState>((set, get) => {
     toggleMute() {
       const muted = !get().muted;
       set({ muted });
-      engine.setVolume(muted ? 0 : get().volume);
+      applyVolume();
       void kv.set(VOLUME_KEY, { volume: get().volume, muted });
+    },
+    matchLoudness(matched) {
+      set({ matched });
+      applyVolume();
     },
     dropMissing() {
       const { queue, index } = get();
@@ -711,7 +736,7 @@ void kv.get<RepeatMode>(REPEAT_KEY).then((mode) => {
 void kv.get<{ volume: number; muted: boolean }>(VOLUME_KEY).then((v) => {
   if (!v) return;
   usePlayer.setState({ volume: v.volume, muted: v.muted });
-  engine.setVolume(v.muted ? 0 : v.volume);
+  applyVolume();
 });
 
 // Song info edited while it plays (title, artist, cover…): the lock screen and car display follow.

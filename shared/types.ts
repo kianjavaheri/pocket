@@ -8,6 +8,10 @@ export interface User {
 	hasApple: boolean;
 	/** Whether a password can sign in to this account (missing from older servers). */
 	hasPassword?: boolean;
+	/** Pocket can email a code to show the address is theirs, and that hasn't happened yet. */
+	confirmEmail?: boolean;
+	/** Bytes this account can store; null for no limit. */
+	storageLimit?: number | null;
 	createdAt: number;
 }
 
@@ -85,7 +89,7 @@ export interface BarInfo {
 }
 
 /** Where a song is. "refining" is where most songs live: endlessly tweaked, rarely "done". */
-export type TrackStatus = "idea" | "wip" | "mixing" | "refining" | "done";
+export type TrackStatus = "idea" | "wip" | "mixing" | "refining" | "done" | "none";
 
 export const TRACK_STATUSES: { id: TrackStatus; label: string }[] = [
 	{ id: "idea", label: "Idea" },
@@ -93,6 +97,8 @@ export const TRACK_STATUSES: { id: TrackStatus; label: string }[] = [
 	{ id: "mixing", label: "Mixing" },
 	{ id: "refining", label: "Refining" },
 	{ id: "done", label: "Done" },
+	// Only ever picked by hand: someone else's song, something to listen to.
+	{ id: "none", label: "No status" },
 ];
 
 /** Shorter than this it's a loop or a sketch; from the second on it has the length of a whole song. */
@@ -116,6 +122,7 @@ export const STATUS_COLORS: Record<TrackStatus, string> = {
 	mixing: "#C3A6F2",
 	refining: "#F29E6D",
 	done: "#9FD8A4",
+	none: "#A09E98",
 };
 
 /** The twelve notes as stored, in pitch order. */
@@ -223,6 +230,10 @@ export interface Track {
 	/** Pocket picks the status from activity until the owner sets one. */
 	statusAuto: boolean;
 	currentVersion: TrackVersion | null;
+	/** File name of the newest version, which isn't always the current one. */
+	latestFile?: string | null;
+	/** What the files of all its versions are called, and the names given to them. Only when there are several. */
+	files?: string[];
 	versionCount: number;
 	tagIds: string[];
 	/** Signed URL for a custom cover image, or null to render the monogram. */
@@ -248,6 +259,8 @@ export interface Track {
 	samples?: string | null;
 	/** Set on stems: the song this is a part of. Stems stay out of the main track list. */
 	parentId: string | null;
+	/** Only in the apps: the name of the device it's on, when that's another one. It can't be played here. */
+	onlyOn?: string;
 	/** Pocket thinks this may be a stem of that song and is waiting for the owner to say. */
 	suggestedParentId: string | null;
 	createdAt: number;
@@ -271,7 +284,10 @@ export interface Pack {
 	id: string;
 	name: string;
 	description: string;
+	/** From the server: the ones in the cloud. (In the apps: everything in it, like `order`.) */
 	trackIds: string[];
+	/** Everything in it, the songs that are only on some device included. */
+	order?: string[];
 	coverUrl: string | null;
 	createdAt: number;
 	updatedAt: number;
@@ -279,15 +295,50 @@ export interface Pack {
 
 export type Collection = Pack;
 
+/** What the other devices know about a song that's only on one of them. */
+export interface DeviceSong {
+	id: string;
+	title: string;
+	artist: string | null;
+	durationMs: number | null;
+	deviceId: string;
+	deviceName: string;
+	/** Deleted there, but it can still be put back. */
+	hidden?: boolean;
+}
+
 export interface Library {
 	tracks: Track[];
 	tags: Tag[];
 	packs: Pack[];
+	/** The ones in a collection. */
+	deviceSongs?: DeviceSong[];
+	/** What the editor's projects take up in the cloud, besides songs. */
+	projectBytes?: number;
 	serverTime: number;
 }
 
 /** "comment" is a plain note (the default, and what listeners leave); "todo" is one marked as something to do. */
 export type NoteKind = "todo" | "comment";
+
+/** An export folder: its songs that are in Pocket, each with its path inside (separated by "/") and its song's id. */
+export interface FolderRoot {
+	name: string;
+	songs: [path: string, trackId: string][];
+}
+/** A computer's export folders, to look through on other devices. */
+export interface FolderMap {
+	deviceId: string;
+	deviceName: string;
+	roots: FolderRoot[];
+	updatedAt: number;
+}
+
+/** Comments from shared links. Newer than `seenAt`: not looked at yet. */
+export interface CommentNews {
+	items: Note[];
+	seenAt: number;
+}
 
 /** Deleted songs and versions can be brought back for this long. */
 export const TRASH_DAYS = 30;
@@ -324,6 +375,8 @@ export interface Note {
 	doneVersionId: string | null;
 	/** Set when someone left it through a share link; null if the owner wrote it. */
 	authorName: string | null;
+	/** An answer to this comment. Never to another answer: those are all in one row under it. */
+	parentId?: string | null;
 	createdAt: number;
 }
 
@@ -337,6 +390,10 @@ export interface Share {
 	hasPassword: boolean;
 	allowDownload: boolean;
 	allowComments: boolean;
+	/** People with the link see what's written on the song: the owner's notes and each other's comments. */
+	showNotes: boolean;
+	/** An A/B link: the two versions it compares. */
+	ab: [string, string] | null;
 	createdAt: number;
 }
 
@@ -347,6 +404,7 @@ export interface ShareSettings {
 	password?: string | null;
 	allowDownload?: boolean;
 	allowComments?: boolean;
+	showNotes?: boolean;
 }
 
 /** Audio facts a client measured while decoding. */
@@ -428,9 +486,21 @@ export interface PublicShare {
 	title: string;
 	ownerName: string;
 	allowComments: boolean;
+	/** What the owner and others wrote is there to read. */
+	showNotes: boolean;
+	/** `tracks` are A and B: two versions (or stems) of one song. */
+	ab: boolean;
 	tracks: {
 		id: string;
+		versionId: string;
 		title: string;
+		/** A/B: what it's called there. "v2", "Drums". */
+		name: string;
+		bpm: number | null;
+		key: string | null;
+		bars: BarInfo | null;
+		bpmManual: boolean;
+		lufs: number | null;
 		durationMs: number | null;
 		peaks: number[] | null;
 		coverUrl: string | null;
@@ -438,6 +508,19 @@ export interface PublicShare {
 		/** Present only when the owner allows downloads. */
 		downloadUrl: string | null;
 	}[];
+}
+
+/** A comment as people with a link see it. */
+export interface PublicNote {
+	id: string;
+	parentId: string | null;
+	versionId: string;
+	atMs: number;
+	endMs: number | null;
+	body: string;
+	/** Null: the owner of the song. */
+	author: string | null;
+	createdAt: number;
 }
 
 export interface ApiError {
@@ -574,4 +657,19 @@ export function titleKey(title: string): string {
 /** Display title from a filename: strip extension and version/render trailers ("julien_5.mp3" → "julien"). */
 export function titleFromFilename(filename: string): string {
 	return stripTitleTrailers(filename);
+}
+
+/** A file a project of the editor needs. `version`: it's this version of a song in the library, so it isn't stored again. */
+export interface ProjectSourceRef {
+	id: string;
+	version?: string;
+}
+/** A project of the editor in the cloud. */
+export interface ProjectRef {
+	id: string;
+	rev: number;
+	/** Which state it is: the same one on a device means there's nothing to fetch. */
+	mark: string;
+	/** Files that aren't in the cloud (any more): a device that has them sends them. */
+	missing: string[];
 }

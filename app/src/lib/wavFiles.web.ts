@@ -118,8 +118,8 @@ async function rateOf(blob: Blob): Promise<number> {
 }
 
 /** A file made of these bytes, ready to add or save. */
-export async function newFile(name: string, blocks: AsyncIterable<Uint8Array>): Promise<UploadSource> {
+export async function newFile(name: string, blocks: AsyncIterable<Uint8Array>, type = 'audio/wav'): Promise<UploadSource> {
   const parts: Blob[] = [];
   for await (const b of blocks) parts.push(new Blob([part(b)]));
-  return fromBrowserFile(new File(parts, name, { type: 'audio/wav' }));
+  return fromBrowserFile(new File(parts, name, { type }));
 }

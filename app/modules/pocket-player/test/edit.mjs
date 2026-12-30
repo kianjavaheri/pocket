@@ -58,9 +58,15 @@ await add('untouched', m.addSources(m.EMPTY, [of(1)], of));
   const e = m.addSources(m.EMPTY, [of(1), of(2)], of);
   await add('a gap', { ...e, joined: false, clips: [e.clips[0], { ...e.clips[1], at: 8.5 }] });
 }
+{
+  // Two layers, the second one starting in the middle of the first, quieter and faded.
+  const e = m.addSources(m.EMPTY, [of(1), of(2)], of);
+  await add('two layers', m.patchClips(m.moveClips(e, [e.clips[1].id], 1.25 - 7, of, 1), [e.clips[1].id], { gain: 0.7, fadeIn: 0.5 }));
+}
 // One channel beside two: becomes both sides. Nothing to compare the file with, but it plays like it's written.
 const mixed = m.addSources(m.EMPTY, [of(7), of(1)], of);
 cases.push({ name: 'one channel next to two', rate: 44100, channels: 2, bits: 24, float: false, exact: false, pieces: m.piecesOf(mixed, of, 44100).map((p) => ({ ...p, path: files[p.src].path })) });
+ff('-f', 'lavfi', '-i', 'anoisesrc=d=3:a=0.4:r=96000', '-ac', '2', '-c:a', 'pcm_s24le', f('high.wav'));
 writeFileSync(f('cases.json'), JSON.stringify(cases));
 
 // swiftc only takes top-level code from a file called main.swift.

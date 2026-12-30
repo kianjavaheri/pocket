@@ -2,20 +2,23 @@
 // clips with a title bar, slice / slip / mute tools, right-click deletes, Shift-drag copies, Ctrl-wheel zooms.
 import { barStart, gridOf } from '@shared/bars';
 import * as E from '@shared/edit';
-import { ArrowLeftToLine, ArrowRightToLine, Copy, RotateCcw, Scissors, SlidersHorizontal, Trash2, Volume2, VolumeX, ZoomIn } from 'lucide-react-native';
+import { ArrowDown, ArrowLeftToLine, ArrowRightToLine, ArrowUp, Copy, RotateCcw, Scissors, SlidersHorizontal, Trash2, Volume2, VolumeX, ZoomIn } from 'lucide-react-native';
 import { createElement } from 'react';
 
 import { ui } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
 import { channelsOf, type Source, sourceOf } from './sources';
+import { barLines, gridOfEdit } from './barClock';
 import { clock } from './look';
-import { before, change, cutFrame, during, duplicate, endDrag, remove, setClips, sliceAt, toggleMute, type Tool, total, useEditor } from './store';
+import { before, change, cutFrame, during, duplicate, endDrag, remove, setClips, shiftLayer, sliceAt, toggleMute, type Tool, total, useEditor } from './store';
 import { position, seek, setHead } from './transport';
 
 const menuIcon = (icon: typeof Copy, color: string = colors.text) => createElement(icon, { size: 20, color, strokeWidth: 1.6 });
 
 const RULER = 24;
-const TITLE = 20;
+/** Between two layers, and how far down a clip is dragged before the next layer opens under it. */
+const GAP = 5;
+const DOWN = 34;
 const MAP = 30;
 const PAD = 12;
 /** Pixels a second: as far in as single samples. */
@@ -33,14 +36,14 @@ type Drag =
   | { kind: 'pan'; x: number; scroll: number }
   | { kind: 'erase' }
   | { kind: 'mute'; on: boolean }
-  | { kind: 'box'; x: number; t: number; keep: string[] }
-  | { kind: 'move'; ids: string[]; id: string; t: number; x: number; live: boolean; copy: boolean; only: boolean }
+  | { kind: 'box'; x: number; y: number; t: number; keep: string[] }
+  | { kind: 'move'; ids: string[]; id: string; t: number; x: number; y: number; live: boolean; open: boolean; copy: boolean; only: boolean }
   | { kind: 'edge'; id: string; edge: 'in' | 'out'; off: number; x: number }
   | { kind: 'slip'; id: string; t: number }
   | { kind: 'fade'; id: string; side: 'fadeIn' | 'fadeOut' };
 
 /** Where a clip is drawn: on its way to where it is. */
-type Shown = { at: number; alpha: number; seen: boolean };
+type Shown = { at: number; lane: number; alpha: number; seen: boolean };
 
 const clamp = (x: number, a: number, b: number) => Math.max(a, Math.min(b, x));
 
@@ -63,6 +66,8 @@ export class Timeline {
   private dpr = 1;
   private shown = new Map<string, Shown>();
   private leaving: { clip: E.Clip; at: number; alpha: number }[] = [];
+  /** How many layers there's room for: on its way to how many there are. */
+  private rows = 1;
   private last: E.Clip[] = [];
   private mouse: { x: number; y: number; alt: boolean } | null = null;
   private drag: Drag | null = null;
@@ -147,8 +152,28 @@ export class Timeline {
   /** A bit further out than everything, for room to pull clips longer. */
   private minZoom = () => Math.min(this.fitZoom() / 4, 40);
   private maxScroll = (zoom = this.zoom) => Math.max(0, total() - (this.room() / zoom) * 0.6);
-  private get lane() {
+  /** Where the clips are, all layers together. */
+  private get area() {
     return { y: RULER + 8, h: Math.max(60, this.h - RULER - MAP - 24) };
+  }
+  private layers() {
+    const n = E.lanesOf(useEditor.getState().edit);
+    const d = this.drag;
+    return d?.kind === 'move' && d.open ? Math.min(E.MAX_LANES, Math.max(n, E.lanesOf(this.copied ?? before()) + 1)) : n;
+  }
+  /** One layer. */
+  private row(lane: number, rows = this.rows) {
+    const { y, h } = this.area;
+    const tall = (h - GAP * (rows - 1)) / rows;
+    return { y: y + lane * (tall + GAP), h: Math.max(8, tall) };
+  }
+  private laneAt(y: number, rows = this.rows) {
+    const { y: top, h } = this.area;
+    return clamp(Math.floor(((y - top + GAP / 2) / (h + GAP)) * rows), 0, Math.ceil(rows) - 1);
+  }
+  /** The bar with a clip's name. */
+  private get title() {
+    return this.row(0).h < 52 ? 15 : 20;
   }
 
   zoomBy(by: number, x?: number) {
@@ -219,6 +244,7 @@ export class Timeline {
       moving = true;
       return from + (to - from) * (1 - Math.exp(-dt * speed));
     };
+    this.rows = ease(this.rows, this.layers(), 24, 0.004);
     const files = useEditor.getState().edit.sources.length;
     // Something new came in: shows it.
     if (files > this.files) this.fit();
@@ -257,7 +283,8 @@ export class Timeline {
     for (const c of clips) {
       now.add(c.id);
       let v = this.shown.get(c.id);
-      if (!v) this.shown.set(c.id, (v = { at: c.at, alpha: this.last.some((p) => p.src === c.src && p.in <= c.in && p.out >= c.out && Math.abs(p.at + (c.in - p.in) / sourceOf(c.src).rate - c.at) < 0.001) ? 1 : 0, seen: true }));
+      if (!v) this.shown.set(c.id, (v = { at: c.at, lane: E.laneOf(c), alpha: this.last.some((p) => p.src === c.src && p.in <= c.in && p.out >= c.out && Math.abs(p.at + (c.in - p.in) / sourceOf(c.src).rate - c.at) < 0.001) ? 1 : 0, seen: true }));
+      v.lane = ease(v.lane, E.laneOf(c), 24, 0.005);
       if (held?.includes(c.id)) continue;
       v.at = this.drag?.kind === 'edge' ? c.at : ease(v.at, c.at, 22, 0.3 / this.zoom);
       v.alpha = ease(v.alpha, 1, 16, 0.02);
@@ -284,11 +311,14 @@ export class Timeline {
   private spot(x: number, y: number): Zone {
     if (y < RULER) return { on: 'ruler' };
     if (y > this.h - MAP - 6) return { on: 'map' };
-    const { y: top, h } = this.lane;
+    const lane = this.laneAt(y);
+    const { y: top, h } = this.row(lane);
+    const TITLE = this.title;
     if (y < top || y > top + h) return { on: 'empty' };
     const { edit, sel, tool } = useEditor.getState();
     let near: Zone | null = null;
     for (const c of edit.clips) {
+      if (E.laneOf(c) !== lane) continue;
       const a = this.x(c.at);
       const b = this.x(E.endOf(c, sourceOf));
       if (x < a - 4 || x > b + 4) continue;
@@ -316,7 +346,7 @@ export class Timeline {
       if (x < a || x > b) continue;
       if (y < top + TITLE && w > 56) {
         if (x < a + 20) return { on: 'menu', clip: c };
-        if (x < a + 44) return { on: 'number', clip: c };
+        if (TITLE > 15 && x < a + 44) return { on: 'number', clip: c };
       }
       return { on: 'clip', clip: c };
     }
@@ -370,7 +400,7 @@ export class Timeline {
         useEditor.setState({ sel: sel.includes(id) ? sel.filter((s) => s !== id) : [...sel, id] });
       } else if (tool === 'select' && 'clip' in at && !e.shiftKey) useEditor.setState({ sel: [at.clip.id] });
       else if (!e.shiftKey && !mod) useEditor.setState({ sel: [] });
-      return start({ kind: 'box', x, t, keep: useEditor.getState().sel });
+      return start({ kind: 'box', x, y, t, keep: useEditor.getState().sel });
     }
     if (!('clip' in at)) return;
     const c = at.clip;
@@ -380,7 +410,7 @@ export class Timeline {
     }
     if (at.on === 'number') {
       useEditor.setState({ sel: [c.id] });
-      return this.onNumber(c, this.x(c.at) + 22, this.lane.y);
+      return this.onNumber(c, this.x(c.at) + 22, this.row(E.laneOf(c)).y);
     }
     if (tool === 'slice') return this.sliceHere(c);
     if (tool === 'mute') {
@@ -410,7 +440,7 @@ export class Timeline {
     const mine = sel.includes(c.id);
     const ids = mine ? sel : [c.id];
     if (!mine) useEditor.setState({ sel: ids });
-    start({ kind: 'move', ids, id: c.id, t, x, live: false, copy: e.shiftKey, only: mine });
+    start({ kind: 'move', ids, id: c.id, t, x, y, live: false, open: false, copy: e.shiftKey, only: mine });
   };
 
   private sliceHere(c: E.Clip) {
@@ -460,7 +490,8 @@ export class Timeline {
       case 'box': {
         if (Math.abs(x - d.x) < 3) return;
         const [a, b] = [Math.min(d.t, t), Math.max(d.t, t)];
-        const hit = useEditor.getState().edit.clips.filter((c) => c.at < b && E.endOf(c, sourceOf) > a).map((c) => c.id);
+        const [top, end] = this.boxed(d.y, y);
+        const hit = useEditor.getState().edit.clips.filter((c) => E.laneOf(c) >= top && E.laneOf(c) <= end && c.at < b && E.endOf(c, sourceOf) > a).map((c) => c.id);
         useEditor.setState({ sel: [...new Set([...d.keep, ...hit])] });
         return;
       }
@@ -474,7 +505,7 @@ export class Timeline {
         const next = E.trimClip(base, d.id, d.edge, f, sourceOf);
         const mine = next.clips.find((k) => k.id === d.id)!;
         during(next);
-        if (next.joined && d.edge === 'in') this.scroll = this.toScroll = this.scroll - (mine.in - now.in) / s.rate;
+        if (next.joined && !c.lane && d.edge === 'in') this.scroll = this.toScroll = this.scroll - (mine.in - now.in) / s.rate;
         this.edgeOut(x);
         useEditor.setState({ peek: { src: c.src, time: Math.max(0, d.edge === 'in' ? mine.in : mine.out - 1) / s.rate } });
         return;
@@ -497,13 +528,19 @@ export class Timeline {
         return during(E.patchClips(base, [d.id], { [d.side]: raw * this.zoom < 4 ? 0 : clamp(raw, 0, most) }));
       }
       case 'move':
-        return this.dragClips(d, x, t, reach);
+        return this.dragClips(d, x, y, t, reach);
     }
   }
+  /** The layers a box from here to there touches. */
+  private boxed(from: number, to: number) {
+    return [this.laneAt(Math.min(from, to)), this.laneAt(Math.max(from, to))] as const;
+  }
 
-  private dragClips(d: Drag & { kind: 'move' }, x: number, t: number, reach: number) {
+  private dragClips(d: Drag & { kind: 'move' }, x: number, y: number, t: number, reach: number) {
+    // Sideways it stays on its layer, however tall that is.
+    if (Math.abs(y - d.y) > DOWN) d.open = true;
     if (!d.live) {
-      if (Math.abs(x - d.x) < 4) return;
+      if (Math.abs(x - d.x) < 4 && !d.open) return;
       const { edit } = useEditor.getState();
       during(edit);
       if (d.copy) {
@@ -511,7 +548,7 @@ export class Timeline {
         const made = E.cloneClips(edit, d.ids, sourceOf);
         if (!made.ids.length) return;
         const from = edit.clips.filter((c) => d.ids.includes(c.id));
-        made.ids.forEach((id, i) => this.shown.set(id, { at: from[i]!.at, alpha: 1, seen: true }));
+        made.ids.forEach((id, i) => this.shown.set(id, { at: from[i]!.at, lane: E.laneOf(from[i]!), alpha: 1, seen: true }));
         d.id = made.ids[Math.max(0, d.ids.indexOf(d.id))]!;
         d.ids = made.ids;
         this.copied = made.edit;
@@ -525,21 +562,36 @@ export class Timeline {
     const off = this.copied ? this.copyOff : 0;
     const mine = base.clips.filter((c) => d.ids.includes(c.id));
     if (!mine.length) return;
+    const down = d.open ? this.laneAt(y, this.layers()) - E.laneOf(base.clips.find((c) => c.id === d.id)!) : 0;
+    // On a first layer without gaps they have an order, not a spot.
+    const inOrder = base.joined && mine.some((c) => E.laneOf(c) + down <= 0);
+    const first = Math.min(...mine.map((c) => c.at));
     let by = t - d.t + off;
-    if (!base.joined && reach && useEditor.getState().snap) {
-      const spots = [0, position(), ...base.clips.filter((c) => !d.ids.includes(c.id)).flatMap((c) => [c.at, E.endOf(c, sourceOf)])];
+    if (!inOrder && reach && useEditor.getState().snap) {
       let best = reach;
-      const a = mine[0]!.at + by;
-      const b = E.endOf(mine[mine.length - 1]!, sourceOf) + by;
+      const a = first + by;
+      const b = Math.max(...mine.map((c) => E.endOf(c, sourceOf))) + by;
+      const rest = base.clips.filter((c) => !d.ids.includes(c.id));
+      const spots = [0, position(), ...rest.flatMap((c) => [c.at, E.endOf(c, sourceOf)])];
+      // Straight down is where it was, and the bars of what it lies on count too.
+      if (d.open) {
+        spots.push(first + off);
+        for (const c of rest) {
+          if (a < c.at || a > E.endOf(c, sourceOf)) continue;
+          const s = sourceOf(c.src);
+          const line = E.linesNear(s, a - c.at + c.in / s.rate, reach);
+          if (line !== null) spots.push(c.at + line - c.in / s.rate);
+        }
+      }
       let pull = 0;
       for (const s of spots) for (const edge of [a, b]) if (Math.abs(s - edge) < best) [best, pull] = [Math.abs(s - edge), s - edge];
       by += pull;
     }
-    by = Math.max(by, -mine[0]!.at);
-    during(E.moveClips(base, d.ids, by, sourceOf), d.ids);
+    by = Math.max(by, -first);
+    during(E.moveClips(base, d.ids, by, sourceOf, down), d.ids);
     for (const c of mine) {
       const v = this.shown.get(c.id);
-      if (v) v.at = c.at + (base.joined ? t - d.t + off : by);
+      if (v) v.at = c.at + (inOrder ? t - d.t + off : by);
     }
     this.edgeOut(x);
   }
@@ -623,6 +675,8 @@ export class Timeline {
             ]
           : []),
         { label: many ? 'Duplicate them' : 'Duplicate', icon: menuIcon(Copy), separatorBefore: inside && !many, onPress: () => duplicate(ids) },
+        ...(E.laneOf(c) ? [{ label: 'To the layer above', icon: menuIcon(ArrowUp), onPress: () => shiftLayer(-1, ids) }] : []),
+        { label: E.lanesOf(edit) > 1 ? 'To the layer below' : 'Play over the others, on a new layer', icon: menuIcon(ArrowDown), onPress: () => shiftLayer(1, ids) },
         { label: c.muted ? 'Unmute' : 'Mute', icon: menuIcon(c.muted ? Volume2 : VolumeX), onPress: () => toggleMute(ids) },
         ...(many || (c.in === 0 && c.out === s.frames) ? [] : [{ label: 'Back to the whole file', icon: menuIcon(RotateCcw), onPress: () => change(E.trimClip(E.trimClip(edit, c.id, 'in', 0, sourceOf), c.id, 'out', s.frames, sourceOf)) }]),
         ...(c.fadeIn || c.fadeOut || c.gain !== 1 ? [{ label: 'Reset volume and fades', icon: menuIcon(SlidersHorizontal), onPress: () => setClips(ids, { gain: 1, fadeIn: 0, fadeOut: 0 }) }] : []),
@@ -653,30 +707,46 @@ export class Timeline {
     const { g, w, h } = this;
     g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     g.clearRect(0, 0, w, h);
-    const { y, h: tall } = this.lane;
+    const { y, h: tall } = this.area;
     const end = total();
-    this.ruler(end);
+    this.ruler(end, s.bars ? gridOfEdit(s.edit) : null);
 
     g.fillStyle = '#121215';
-    g.fillRect(0, y - 4, w, tall + 8);
+    const rows = Math.max(1, Math.ceil(this.rows - 0.01));
+    if (rows === 1) g.fillRect(0, y - 4, w, tall + 8);
+    else
+      for (let l = 0; l < rows; l++) {
+        const box = this.row(l);
+        g.fillRect(0, box.y, w, Math.min(box.h, y + tall - box.y));
+      }
     const held = this.drag?.kind === 'move' && this.drag.live ? this.drag.ids : [];
-    for (const l of this.leaving) this.clip(l.clip, l.at, l.alpha, 0, false, false);
+    for (const l of this.leaving) this.clip(l.clip, l.at, E.laneOf(l.clip), l.alpha, 0, false, false);
     const over = this.mouse && !this.drag && this.mouse.y > y ? this.spot(this.mouse.x, this.mouse.y) : null;
     this.hidden(s, over);
     // What's being dragged is on top.
-    const order = [...s.edit.clips.entries()].sort((a, b) => Number(held.includes(a[1].id)) - Number(held.includes(b[1].id)));
-    for (const [i, c] of order) {
+    const count = new Map<number, number>();
+    const order = s.edit.clips
+      .map((c) => {
+        const n = (count.get(E.laneOf(c)) ?? 0) + 1;
+        count.set(E.laneOf(c), n);
+        return [n, c] as const;
+      })
+      .sort((a, b) => Number(held.includes(a[1].id)) - Number(held.includes(b[1].id)));
+    for (const [n, c] of order) {
       const v = this.shown.get(c.id);
-      if (v) this.clip(c, v.at, v.alpha, i + 1, s.sel.includes(c.id), (over && 'clip' in over && over.clip.id === c.id) || held.includes(c.id), held.includes(c.id));
+      if (v) this.clip(c, v.at, v.lane, v.alpha, n, s.sel.includes(c.id), (over && 'clip' in over && over.clip.id === c.id) || held.includes(c.id), held.includes(c.id));
     }
 
     if (this.drag?.kind === 'box' && this.mouse && Math.abs(this.mouse.x - this.drag.x) > 3) {
       const [a, b] = [Math.min(this.drag.x, this.mouse.x), Math.max(this.drag.x, this.mouse.x)];
       g.fillStyle = 'rgba(242,239,230,0.08)';
-      g.fillRect(a, y - 4, b - a, tall + 8);
+      const [first, last] = this.boxed(this.drag.y, this.mouse.y);
+      const top = this.row(first).y - 4;
+      const high = this.row(last).y + this.row(last).h + 4 - top;
+      g.fillRect(a, top, b - a, high);
       g.strokeStyle = 'rgba(242,239,230,0.45)';
       g.lineWidth = 1;
-      g.strokeRect(a + 0.5, y - 3.5, b - a, tall + 7);
+      g.strokeRect(a + 0.5, top + 0.5, b - a, high - 1);
     }
     if (s.tool === 'slice' && over?.on === 'clip' && this.mouse) this.knife(over.clip);
     this.map(s, end);
@@ -694,7 +764,8 @@ export class Timeline {
     const whole: E.Clip = { ...c, in: 0, out: src.frames, fadeIn: 0, fadeOut: 0 };
     const a = this.x(v.at) - (c.in / src.rate) * this.zoom;
     const wide = (src.frames / src.rate) * this.zoom;
-    const { y, h } = this.lane;
+    const { y, h } = this.row(v.lane);
+    const TITLE = this.title;
     if (a > w || a + wide < 0 || (c.in === 0 && c.out === src.frames)) return;
     g.save();
     g.globalAlpha = 0.28;
@@ -703,11 +774,11 @@ export class Timeline {
     g.clip();
     g.fillStyle = rgba(src.color, 0.12);
     g.fillRect(a, y, wide, h);
-    this.wave(whole, src, a, wide, y + TITLE + 4, h - TITLE - 8, src.color);
+    this.wave(whole, src, a, wide, y + TITLE + 4, Math.max(2, h - TITLE - 8), src.color);
     g.restore();
   }
 
-  private ruler(end: number) {
+  private ruler(end: number, grid: ReturnType<typeof gridOfEdit>) {
     const { g, w } = this;
     const steps = [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800];
     const step = steps.find((k) => k * this.zoom >= 72) ?? 3600;
@@ -716,6 +787,20 @@ export class Timeline {
     g.fillRect(0, 0, w, RULER);
     g.font = `10.5px ${fonts.medium}`;
     g.textBaseline = 'middle';
+    if (grid) {
+      for (const { t, label } of barLines(grid, Math.max(0, this.t(0)), this.t(w), 72 / this.zoom)) {
+        if (t < -1e-6) continue;
+        const x = Math.round(this.x(t));
+        const inside = t <= end + 1e-6;
+        g.fillStyle = inside ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.08)';
+        g.fillRect(x, RULER - (label ? 7 : 3), 1, label ? 7 : 3);
+        if (!label) continue;
+        // The bars stand out from the beats in them.
+        g.fillStyle = !inside ? colors.textFaint : label.includes('.') ? colors.textFaint : colors.textDim;
+        g.fillText(label, x + 4, RULER / 2 - 1);
+      }
+      return;
+    }
     const first = Math.max(0, Math.floor(this.t(0) / step));
     for (let i = first; ; i++) {
       const x = this.x(i * step);
@@ -729,11 +814,12 @@ export class Timeline {
     }
   }
 
-  private clip(c: E.Clip, at: number, alpha: number, n: number, selected: boolean, hover: boolean, lifted = false) {
+  private clip(c: E.Clip, at: number, lane: number, alpha: number, n: number, selected: boolean, hover: boolean, lifted = false) {
     const { g, w } = this;
     const s = sourceOfSafe(c.src);
     if (!s) return;
-    const { y: top, h: tall } = this.lane;
+    const { y: top, h: tall } = this.row(lane);
+    const TITLE = this.title;
     const a = this.x(at);
     const long = ((c.out - c.in) / s.rate) * this.zoom;
     if (a > w || a + long < 0) return;
@@ -770,7 +856,7 @@ export class Timeline {
     g.fillRect(a, top, wide, tall);
     const body = { y: top + TITLE, h: tall - TITLE };
     this.bars(c, s, a, wide, body.y, body.h);
-    this.wave(c, s, a, wide, body.y + 4, body.h - 8, tint);
+    this.wave(c, s, a, wide, body.y + 4, Math.max(2, body.h - 8), tint);
     this.fades(c, s, a, wide, body.y, body.h, tint, (selected || hover) && wide > 40);
 
     g.fillStyle = tint;
@@ -787,7 +873,7 @@ export class Timeline {
       g.lineTo(a + 15, mid - 2.5);
       g.lineTo(a + 11, mid + 2.5);
       g.fill();
-      if (n) {
+      if (n && TITLE > 15) {
         g.beginPath();
         g.roundRect(a + 21, top + 3.5, 20, TITLE - 7, 4);
         g.fill();
@@ -799,7 +885,7 @@ export class Timeline {
       }
       g.fillStyle = 'rgba(0,0,0,0.82)';
       g.font = `11px ${fonts.semibold}`;
-      g.fillText(`${c.muted ? 'Muted · ' : ''}${c.name || s.name}`, from > a + 46 ? from + 6 : a + 47, mid);
+      g.fillText(`${c.muted ? 'Muted · ' : ''}${c.name || s.name}`, from > a + 46 ? from + 6 : a + (TITLE > 15 ? 47 : 21), mid);
     } else if (n && wide > 14) {
       g.font = `10px ${fonts.bold}`;
       g.textAlign = 'center';
@@ -821,7 +907,8 @@ export class Timeline {
       const m = body.y + body.h / 2;
       for (const x of [a + 3, a + wide - 6]) {
         g.beginPath();
-        g.roundRect(x, m - 13, 3, 26, 1.5);
+        const high = Math.min(26, body.h - 6);
+        g.roundRect(x, m - high / 2, 3, high, 1.5);
         g.fill();
       }
     }
@@ -967,7 +1054,7 @@ export class Timeline {
     const s = sourceOf(c.src);
     const f = cutFrame(c, this.t(this.mouse!.x), this.mouse!.alt ? 0 : PULL / this.zoom, position());
     const x = Math.round(this.x(c.at + (f - c.in) / s.rate));
-    const { y, h } = this.lane;
+    const { y, h } = this.row(E.laneOf(c));
     g.fillStyle = colors.on;
     g.fillRect(x, y - 4, 1.5, h + 8);
     const label = clock(c.at + (f - c.in) / s.rate, 3);
@@ -996,14 +1083,17 @@ export class Timeline {
       const a = PAD + (this.shown.get(c.id)?.at ?? c.at) * k;
       const long = Math.max(1, E.lengthOf(c, sourceOf) * k - 1);
       const tint = c.muted ? '#77757A' : src.color;
+      const high = (tall - 6) / this.rows;
+      const top = y + 3 + (this.shown.get(c.id)?.lane ?? 0) * high;
+      const inner = Math.max(1, high - (this.rows > 1 ? 1 : 0));
       g.fillStyle = rgba(tint, s.sel.includes(c.id) ? 0.45 : 0.24);
-      g.fillRect(a, y + 3, long, tall - 6);
+      g.fillRect(a, top, long, inner);
       const p = src.peaks[1];
       g.fillStyle = rgba(tint, 0.85);
       for (let x = 0; x < long; x += 2) {
         const f = c.in + (x / long) * (c.out - c.in);
-        const v = Math.min(1, (p.max[Math.floor(f / p.step)] ?? 0) * c.gain) * (tall - 8);
-        g.fillRect(a + x, y + tall / 2 - v / 2, 1, Math.max(0.5, v));
+        const v = Math.min(1, (p.max[Math.floor(f / p.step)] ?? 0) * c.gain) * Math.max(1, inner - 2);
+        g.fillRect(a + x, top + inner / 2 - v / 2, 1, Math.max(0.5, v));
       }
     }
     const v = this.window();

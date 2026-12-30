@@ -167,6 +167,13 @@ fn toggle_zoom_animated(window: tauri::WebviewWindow, state: tauri::State<'_, Zo
 }
 
 /// What the computer is called, for the list of devices on the others.
+/// A notification from the system, for when the window isn't in front.
+#[tauri::command]
+fn notify(app: tauri::AppHandle, title: String, body: String) -> Result<(), String> {
+  use tauri_plugin_notification::NotificationExt;
+  app.notification().builder().title(title).body(body).show().map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn device_name() -> String {
   #[cfg(target_os = "macos")]
@@ -601,10 +608,12 @@ pub fn run() {
     // Read + watch the export folder the user picks (e.g. FL Studio's render folder).
     .plugin(tauri_plugin_fs::init())
     .plugin(tauri_plugin_dialog::init())
+    .plugin(tauri_plugin_notification::init())
     .invoke_handler(tauri::generate_handler![
       toggle_zoom_animated,
       set_app_icon,
       device_name,
+      notify,
       background::background_settings,
       background::set_open_at_login,
       background::set_keep_running,
@@ -613,7 +622,9 @@ pub fn run() {
       files::make_folder,
       files::move_to_trash,
       files::reveal,
-      files::same_files
+      files::same_files,
+      files::set_file_date,
+      files::open_link
     ])
     .manage(ZoomState::default())
     .manage(background::KeepRunning::default())

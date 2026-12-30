@@ -11,6 +11,7 @@ type Row = {
 	suggested_parent_id: string | null;
 	stem_lock: number;
 	status_auto: number;
+	no_status: number;
 	status: string;
 	notes: string | null;
 	notes_style: string | null;
@@ -33,7 +34,8 @@ export async function mergeTracks(DB: D1Database, bucket: R2Bucket, into: Row, s
 	const stmts: D1PreparedStatement[] = [];
 	let { text, bullets } = notesOfRow(target);
 	let cover = target.cover_key;
-	let manual = target.status_auto ? null : target.status;
+	const picked = (r: Row) => (r.no_status ? "none" : r.status_auto ? null : r.status);
+	let manual = picked(target);
 	const orphanCovers: string[] = [];
 	for (const s of sources) {
 		const theirs = notesOfRow(s);
@@ -41,7 +43,7 @@ export async function mergeTracks(DB: D1Database, bucket: R2Bucket, into: Row, s
 		bullets = joinNotes(bullets, theirs.bullets, "\n");
 		if (!cover && s.cover_key) cover = s.cover_key;
 		else if (s.cover_key) orphanCovers.push(s.cover_key);
-		if (!manual && !s.status_auto) manual = s.status;
+		manual ??= picked(s);
 		stmts.push(
 			DB.prepare("UPDATE track_versions SET track_id = ?1 WHERE track_id = ?2").bind(target.id, s.id),
 			DB.prepare("UPDATE notes SET track_id = ?1 WHERE track_id = ?2").bind(target.id, s.id),
@@ -91,7 +93,8 @@ export async function mergeTracks(DB: D1Database, bucket: R2Bucket, into: Row, s
 			 WHERE id = ?1`,
 		).bind(target.id, text, cover, bullets, style),
 	);
-	if (manual) stmts.push(DB.prepare("UPDATE tracks SET status = ?, status_auto = 0 WHERE id = ?").bind(manual, target.id));
+	if (manual === "none") stmts.push(DB.prepare("UPDATE tracks SET no_status = 1, status_auto = 0 WHERE id = ?").bind(target.id));
+	else if (manual) stmts.push(DB.prepare("UPDATE tracks SET status = ?, status_auto = 0 WHERE id = ?").bind(manual, target.id));
 	await DB.batch(stmts);
 	if (orphanCovers.length) waitUntil(deleteObjects(bucket, orphanCovers));
 	return dropped;

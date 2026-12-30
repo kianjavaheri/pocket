@@ -170,6 +170,11 @@ public class PocketPlayerModule: Module {
       }.value
     }
 
+    AsyncFunction("compress") { (from: String, dest: String) async throws in
+      guard let wav = URL(string: from), wav.isFileURL, let to = URL(string: dest), to.isFileURL else { throw EditFailure("Not a local file: \(dest)") }
+      try await Task.detached(priority: .userInitiated) { try EditMixer.compress(wav, to: to) }.value
+    }
+
     /// Where the sound comes out: a name for headphones, a speaker or a car, empty for the phone itself.
     AsyncFunction("route") { () -> [String: String] in Self.route() }.runOnQueue(.main)
 

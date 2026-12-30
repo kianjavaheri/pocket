@@ -1,6 +1,7 @@
 import type { Collection } from '@shared/types';
-import { router } from 'expo-router';
-import { MoreHorizontal, Plus } from 'lucide-react-native';
+import { router, useFocusEffect } from 'expo-router';
+import { Folder, MoreHorizontal, Plus } from 'lucide-react-native';
+import { useCallback } from 'react';
 import { FlatList, Platform, RefreshControl, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -9,6 +10,7 @@ import { CollectionCover, createCollection, openCollectionActions, songCount } f
 import { PageTitle } from '@/components/PageTitle';
 import { IconButton, Text, Touchable } from '@/components/primitives';
 import { usePullToRefresh } from '@/components/pullToRefresh';
+import { useFolders } from '@/stores/folders';
 import { useLibrary } from '@/stores/library';
 import { colors, fonts } from '@/theme';
 
@@ -21,6 +23,12 @@ export default function CollectionsScreen() {
   const loaded = useLibrary((s) => s.loaded);
   const pull = usePullToRefresh(() => useLibrary.getState().refresh());
   const collections = useLibrary((s) => s.collections);
+  const maps = useFolders((s) => s.maps);
+  useFocusEffect(
+    useCallback(() => {
+      void useFolders.getState().refresh();
+    }, []),
+  );
   const sorted = [...collections].sort((a, b) => b.updatedAt - a.updatedAt);
 
   return (
@@ -30,6 +38,7 @@ export default function CollectionsScreen() {
         keyExtractor={(c) => c.id}
         renderItem={({ item }) => <CollectionRow collection={item} />}
         ListHeaderComponent={
+          <>
           <PageTitle
             title="Collections"
             right={
@@ -40,6 +49,18 @@ export default function CollectionsScreen() {
               </View>
             }
           />
+          {maps.length ? (
+            <Touchable onPress={() => router.push('/collections/folders')} style={styles.row} accessibilityLabel="Open folders">
+              <View style={[styles.tile, { width: web ? 44 : 58, height: web ? 44 : 58 }]}>
+                <Folder size={web ? 18 : 24} color={colors.textDim} strokeWidth={1.7} />
+              </View>
+              <View style={{ flex: 1, gap: 3, minWidth: 0 }}>
+                <Text style={styles.name}>Folders</Text>
+                <Text variant="caption" numberOfLines={1}>{`On ${maps.map((m) => m.deviceName).join(', ')}`}</Text>
+              </View>
+            </Touchable>
+          ) : null}
+          </>
         }
         ListEmptyComponent={loaded ? <Empty /> : undefined}
         contentInsetAdjustmentBehavior="never"
@@ -88,5 +109,6 @@ function Empty() {
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: web ? 6 : 8 },
   name: { fontFamily: fonts.semibold, fontSize: web ? 14 : 16, letterSpacing: -0.2, color: colors.text },
+  tile: { borderRadius: 9, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
   newBtn: { marginTop: 10, flexDirection: 'row', alignItems: 'center', gap: 6, height: 38, paddingHorizontal: 16, borderRadius: 19, backgroundColor: colors.accent },
 });

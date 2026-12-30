@@ -9,12 +9,13 @@ import Animated from 'react-native-reanimated';
 import { create } from 'zustand';
 
 import { openTrackActions } from '@/components/actions';
+import { awayLabel, explainAway } from '@/components/localSongs';
 import { bulkDelete, bulkPlay, openBulkMenu, openBulkStatus, openBulkTags } from '@/components/bulk';
 import { openAddToCollection } from '@/components/collections';
 import { Cover } from '@/components/Cover';
 import { DownloadBadge } from '@/components/DownloadControl';
 import { Field, IconButton, Text } from '@/components/primitives';
-import { openPersonFilter, personFilterLabel } from '@/components/producers';
+import { openPersonFilter, personFilterLabel, type RoleId, ROLES } from '@/components/producers';
 import { AddProducer, ProducerPill } from '@/components/ProducerPill';
 import { ShuffleButton } from '@/components/ShuffleButton';
 import { stemCountLabel } from '@/components/stems';
@@ -60,6 +61,8 @@ export interface TrackTableProps {
   icon?: ReactNode;
   subtitle?: string;
   tracks: Track[];
+  /** They're someone's: with what that person did on them to filter and sort by. */
+  personal?: string;
   /** Keep the given order by default (collections, recently played). */
   manual?: boolean;
   /** Rows can be dragged into another order (while the list shows its own order, unfiltered). */
@@ -93,9 +96,11 @@ interface Settings {
   musicalKey: KeyFilter | null;
   person: string | null;
   tag: string | null;
+  role: RoleId | null;
+  first: RoleId | null;
 }
 const views = new Map<string, Settings>();
-const PLAIN: Settings = { sort: 'manual', query: '', bpm: null, musicalKey: null, person: null, tag: null };
+const PLAIN: Settings = { sort: 'manual', query: '', bpm: null, musicalKey: null, person: null, tag: null, role: null, first: null };
 
 export function TrackTable(props: TrackTableProps) {
   const now = usePathname();
@@ -105,13 +110,24 @@ export function TrackTable(props: TrackTableProps) {
   return <Table key={place} place={place} {...props} />;
 }
 
-function Table({ place, title, icon, subtitle, tracks, manual, onOrder, rowActions, actions, empty, footer, banner, bulkActions }: TrackTableProps & { place: string }) {
+function Table({ place, title, icon, subtitle, tracks: given, personal, manual, onOrder, rowActions, actions, empty, footer, banner, bulkActions }: TrackTableProps & { place: string }) {
   const globalSort = useSort((s) => s.sort);
   const [was] = useState(() => views.get(place) ?? PLAIN);
   const [manualSort, setManualSort] = useState<ListSort>(was.sort);
   const sort: ListSort = manual ? manualSort : globalSort;
   // In a list with an order of its own, newest first is a sort like any other: its column shows it.
-  const setSort = (s: ListSort) => (manual ? setManualSort(s === 'recent' ? 'added' : s) : s !== 'manual' && useSort.getState().set(s));
+  const sortBy = (s: ListSort) => (manual ? setManualSort(s === 'recent' ? 'added' : s) : s !== 'manual' && useSort.getState().set(s));
+  // A person's page: only what they produced or sing on, or that at the top.
+  const [role, setRole] = useState(was.role);
+  const [first, setFirst] = useState(was.first);
+  const roles = useMemo(() => (personal ? ROLES.map((r) => ({ ...r, ids: new Set(given.filter((t) => r.did(t, personal)).map((t) => t.id)) })) : []), [personal, given]);
+  const only = roles.find((r) => r.id === role);
+  const top = roles.find((r) => r.id === first && r.ids.size);
+  const tracks = useMemo(() => (only ? given.filter((t) => only.ids.has(t.id)) : given), [given, only]);
+  const setSort = (s: ListSort) => {
+    setFirst(null);
+    sortBy(s);
+  };
   const [query, setQuery] = useState(was.query);
   const [bpm, setBpm] = useState(was.bpm);
   const [musicalKey, setMusicalKey] = useState(was.musicalKey);
@@ -121,8 +137,8 @@ function Table({ place, title, icon, subtitle, tracks, manual, onOrder, rowActio
   const tag = useLibrary((s) => (tagId ? s.tags.find((t) => t.id === tagId) : undefined));
   const tagFilter = tag?.id ?? null;
   useEffect(() => {
-    views.set(place, { sort: manualSort, query, bpm, musicalKey, person, tag: tagId });
-  }, [place, manualSort, query, bpm, musicalKey, person, tagId]);
+    views.set(place, { sort: manualSort, query, bpm, musicalKey, person, tag: tagId, role, first });
+  }, [place, manualSort, query, bpm, musicalKey, person, tagId, role, first]);
   const [width, setWidth] = useState(900);
   const files = useDownloads((s) => s.files);
   const loaded = useLibrary((s) => s.loaded);
@@ -153,16 +169,19 @@ function Table({ place, title, icon, subtitle, tracks, manual, onOrder, rowActio
     };
   }, []);
 
-  const visible = useMemo(() => filterTracks(tracks, { query, sort, bpm, musicalKey, person, tagFilter }, files), [tracks, query, sort, bpm, musicalKey, person, tagFilter, files]);
+  const visible = useMemo(() => {
+    const list = filterTracks(tracks, { query, sort, bpm, musicalKey, person, tagFilter }, files);
+    return top ? [...list.filter((t) => top.ids.has(t.id)), ...list.filter((t) => !top.ids.has(t.id))] : list;
+  }, [tracks, query, sort, bpm, musicalKey, person, tagFilter, files, top]);
   const stemCounts = useMemo(() => {
     const m = new Map<string, number>();
     for (const s of stems) if (s.parentId) m.set(s.parentId, (m.get(s.parentId) ?? 0) + 1);
     return m;
   }, [stems]);
-  const hasTempoKey = tracks.some((t) => t.currentVersion?.bpm || t.currentVersion?.key);
-  const hasProducers = tracks.some((t) => t.producer);
-  const hasPeople = hasProducers || tracks.some((t) => t.vocalist || t.artist);
-  const filtered = !!(query || bpm || musicalKey || person !== null || tagFilter);
+  const hasTempoKey = given.some((t) => t.currentVersion?.bpm || t.currentVersion?.key);
+  const hasProducers = given.some((t) => t.producer);
+  const hasPeople = hasProducers || given.some((t) => t.vocalist || t.artist);
+  const filtered = !!(query || bpm || musicalKey || person !== null || tagFilter || only);
   // Who produced them has a column as long as there's room (else it's beside the name). The others then
   // go a little sooner, so the name isn't what pays for it.
   const more = hasProducers ? 80 : 0;
@@ -270,13 +289,20 @@ function Table({ place, title, icon, subtitle, tracks, manual, onOrder, rowActio
     else if (top + ROW_H > el.scrollTop + el.clientHeight) el.scrollTop = top + ROW_H - el.clientHeight;
   };
 
-  // Enter (also with ⌘ or ⇧) is for the song you point at, else the picked one. In select mode: ⌘A ticks everything, Escape leaves.
+  // Enter (also with ⌘ or ⇧) is for the song you point at, else the picked one. S starts and ends select mode; in there ⌘A ticks everything and Escape leaves too.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
       const { dialog, settings } = useUi.getState();
       if ((el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) || dialog || settings || usePalette.getState().asked || useTabs.getState().listening) return;
-      if (selecting) {
+      if (e.key.toLowerCase() === 's' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        if (e.repeat) return;
+        // What was clicked last still has the focus: a key would draw its frame.
+        (document.activeElement as HTMLElement | null)?.blur();
+        if (selecting) stopSelecting();
+        else if (visible.length) startSelecting();
+      } else if (selecting) {
         if (e.key === 'Escape') stopSelecting();
         else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
           e.preventDefault();
@@ -316,7 +342,7 @@ function Table({ place, title, icon, subtitle, tracks, manual, onOrder, rowActio
             <Text numberOfLines={1} style={styles.title}>
               {title}
             </Text>
-            <Text style={styles.subtitle}>{subtitle ?? `${tracks.length} ${tracks.length === 1 ? 'song' : 'songs'}`}</Text>
+            <Text style={styles.subtitle}>{subtitle ?? `${given.length} ${given.length === 1 ? 'song' : 'songs'}`}</Text>
           </View>
           {actions ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>{actions}</View> : null}
         </Animated.View>
@@ -394,13 +420,15 @@ function Table({ place, title, icon, subtitle, tracks, manual, onOrder, rowActio
                 </View>
               ) : null}
             </View>
+            {personal ? <ToolPill menu bare={small} label={only?.label ?? 'Role'} hint="Only what they produced, or have vocals on" active={!!only} onPress={() => ui.actions({ title: 'Role', actions: [{ label: 'Any', selected: !only, onPress: () => setRole(null) }, ...roles.map((r, i) => ({ label: `${r.label} · ${r.ids.size}`, separatorBefore: !i, selected: r === only, onPress: () => setRole(r.id) }))] })} /> : null}
             {hasTempoKey || bpm || musicalKey ? (
               <>
                 <ToolPill menu bare={small} label={bpm ? bpmLabel(bpm) : 'BPM'} hint="Only songs in a BPM range" active={!!bpm} onPress={() => openBpmFilter(bpm, setBpm)} />
                 <ToolPill menu bare={small} label={musicalKey ? keyLabel(musicalKey) : 'Key'} hint="Only songs in a certain key" active={!!musicalKey} onPress={() => openKeyFilter(musicalKey, setMusicalKey)} />
               </>
             ) : null}
-            {hasPeople || person !== null ? (
+            {/* (No room for it beside someone's Role.) */}
+            {(hasPeople && !(small && personal)) || person !== null ? (
               <ToolPill menu bare={small} label={small && person === null ? '' : personFilterLabel(person)} hint="Only songs someone is part of" icon={small ? <UserRound size={13} color={person === null ? colors.textDim : colors.accentText} strokeWidth={2} /> : undefined} active={person !== null} onPress={() => openPersonFilter(tracks, person, setPerson)} />
             ) : null}
             {tag ? <ToolPill clears label={tag.name} hint="Show all songs again" color={tag.color} active onPress={() => setTag(null)} /> : null}
@@ -408,7 +436,7 @@ function Table({ place, title, icon, subtitle, tracks, manual, onOrder, rowActio
             <QuietButton
               label="Select"
               iconOnly={small}
-              title="Pick songs to change several at once"
+              title={`Pick songs to change several at once${isPhoneBrowser ? '' : ' (S)'}`}
               icon={<CircleCheck size={12} color={colors.textDim} strokeWidth={2} />}
               onPress={startSelecting}
               disabled={!visible.length}
@@ -416,28 +444,27 @@ function Table({ place, title, icon, subtitle, tracks, manual, onOrder, rowActio
             <QuietButton
               label="Sort by"
               iconOnly={small}
-              title={`Sorted by ${SORT_ALL[sort].toLowerCase()}`}
+              title={`Sorted by ${(top?.first ?? SORT_ALL[sort]).toLowerCase()}`}
               icon={<ArrowUpDown size={12} color={colors.textDim} strokeWidth={2} />}
               onPress={() =>
                 ui.actions({
                   title: 'Sort by',
-                  actions: [...(manual ? (['manual'] as const) : []), ...sortChoices(sort)].map((s) => ({
-                    label: SORT_ALL[s],
-                    selected: s === inMenu(sort),
-                    onPress: () => setSort(s),
-                  })),
+                  actions: [
+                    ...[...(manual ? (['manual'] as const) : []), ...sortChoices(sort)].map((s) => ({ label: SORT_ALL[s], selected: !top && s === inMenu(sort), onPress: () => setSort(s) })),
+                    ...roles.map((r, i) => ({ label: r.first, separatorBefore: !i, selected: r === top, onPress: () => setFirst(r.id) })),
+                  ],
                 })
               }
             />
           </View>
         )}
         <View style={styles.colHead}>
-          <Text style={[styles.colText, { width: 28, textAlign: 'right' }]}>#</Text>
-          <View style={[styles.colCell, { flex: 1, paddingLeft: 52 }]}>
+          <Text style={[styles.colText, { width: NUM_W, textAlign: 'center' }]}>#</Text>
+          <View style={[styles.colCell, { flex: 1, justifyContent: 'flex-start', paddingLeft: 52 }]}>
             <ColumnHead label="Title" {...head('title')} />
           </View>
           {cols.producer ? (
-            <View style={[styles.colCell, { width: cols.producer, paddingLeft: PILL_PAD }]}>
+            <View style={[styles.colCell, { width: cols.producer }]}>
               <ColumnHead label={producerHead(cols.producer)} {...head('producer')} />
             </View>
           ) : null}
@@ -448,7 +475,7 @@ function Table({ place, title, icon, subtitle, tracks, manual, onOrder, rowActio
           ) : null}
           {cols.tempo ? (
             <View style={[styles.colCell, { width: 132, gap: 4 }]}>
-              <ColumnHead label="BPM" {...head('bpm')} />
+              <ColumnHead caretFirst label="BPM" {...head('bpm')} />
               <Text style={styles.colText}>·</Text>
               <ColumnHead label="Key" {...head('key')} />
             </View>
@@ -463,8 +490,8 @@ function Table({ place, title, icon, subtitle, tracks, manual, onOrder, rowActio
               <ColumnHead label="Added" {...head('added')} />
             </View>
           ) : null}
-          <View style={[styles.colCell, { width: 48, justifyContent: 'flex-end' }]}>
-            <ColumnHead right label="Time" {...head('time')} />
+          <View style={[styles.colCell, { width: 48 }]}>
+            <ColumnHead caretFirst label="Time" {...head('time')} />
           </View>
           <View style={{ width: 30 }} />
         </View>
@@ -499,7 +526,7 @@ function Table({ place, title, icon, subtitle, tracks, manual, onOrder, rowActio
           />
           );
           return isPhoneBrowser ? (
-            <SwipeToQueue id={item.id} off={selecting}>
+            <SwipeToQueue id={item.id} off={selecting || !!item.onlyOn}>
               {row}
             </SwipeToQueue>
           ) : (
@@ -527,7 +554,11 @@ function Table({ place, title, icon, subtitle, tracks, manual, onOrder, rowActio
 
 /** What can be done with a row. Played, the rest of the list comes after it. */
 const rowOf = (list: Track[], index: number): Pointed => {
-  const { id } = list[index]!;
+  const { id, onlyOn } = list[index]!;
+  if (onlyOn) {
+    const why = () => explainAway(list[index]!);
+    return { open: why, behind: why, play: why };
+  }
   return {
     open: () => router.push(`/track/${id}`),
     behind: () => openTrackInNewTab(id, false),
@@ -535,8 +566,8 @@ const rowOf = (list: Track[], index: number): Pointed => {
   };
 };
 
-/** The names in the producer column start under its title, inside their pills. */
-const PILL_PAD = 9;
+/** The song's number, or what takes its place. */
+const NUM_W = 28;
 const producerHead = (width: number) => (width < 130 ? 'Producer' : 'Produced by');
 
 const Row = memo(function Row({
@@ -592,6 +623,7 @@ const Row = memo(function Row({
   const prodWidth = askHere ? 40 : prodMax && Math.min(prodMax, 24 + (tight ? 0 : 30) + people.join(', ').length * 6) + 10;
 
   const it = useMemo(() => rowOf(list, index), [list, index]);
+  const away = !!track.onlyOn;
   const { open, behind, play } = it;
   useEffect(() => {
     if (!hover || selecting) return;
@@ -599,6 +631,7 @@ const Row = memo(function Row({
     return () => pointAway(it);
   }, [hover, selecting, it]);
   const menu = () =>
+    away ? openTrackActions(track, { extra }) :
     openTrackActions(track, {
       withPlay: true,
       play: { onPress: play, keys: ROW_KEYS.play },
@@ -654,24 +687,24 @@ const Row = memo(function Row({
   return (
     <View {...events} style={[styles.row, selected ? { backgroundColor: selecting ? '#242428' : colors.surfaceHigh } : isCurrent ? { backgroundColor: playingBg } : hover ? { backgroundColor: colors.hover } : null]}>
       {line ? <View pointerEvents="none" style={[styles.dropLine, line === 'above' ? { top: -1 } : { bottom: -1 }]} /> : null}
-      <View style={{ width: 28, alignItems: 'flex-end' }}>
+      <View style={{ width: NUM_W, alignItems: 'center' }}>
         {selecting ? (
           <Animated.View style={tickIn}>
             <View style={[styles.tick, selected ? styles.tickOn : hover && { borderColor: colors.textDim }]}>
               {selected ? <Check size={11} color={colors.accentText} strokeWidth={3} /> : null}
             </View>
           </Animated.View>
-        ) : hover ? (
+        ) : hover && !away ? (
           <IconButton label={`Play ${track.title}`} size={22} onPress={play}>
             <Play size={12} color={colors.text} fill={colors.text} strokeWidth={0} />
           </IconButton>
         ) : playing ? (
-          <Volume2 size={13} color={colors.on} strokeWidth={2} style={{ marginRight: 4 }} />
+          <Volume2 size={13} color={colors.on} strokeWidth={2} />
         ) : (
           <Text style={[styles.num, isCurrent && { color: colors.on }]}>{index + 1}</Text>
         )}
       </View>
-      <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 10, paddingLeft: 10, paddingRight: 12 }}>
+      <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 10, paddingLeft: 10, paddingRight: 12, opacity: away ? 0.5 : 1 }}>
         <Cover title={track.title} url={track.coverUrl} size={32} radius={5} />
         <View style={{ flex: 1, minWidth: 0 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -687,34 +720,26 @@ const Row = memo(function Row({
             ) : null}
             {track.tagIds.length ? <RowTags ids={track.tagIds} room={titleRoom - prodWidth - Math.min(track.title.length * 7.5, titleRoom * 0.55) - (stemCount ? (tight ? 40 : 70) : 0)} max={tight ? 72 : 120} onPick={onTag} /> : null}
           </View>
-          {parent ? (
-            <Text numberOfLines={1} style={{ fontSize: 11, color: colors.textFaint, marginTop: 1 }}>
-              Stem of {parent.title}
+          {parent || away ? (
+            <Text numberOfLines={1} style={{ fontSize: 11, color: away ? colors.textDim : colors.textFaint, marginTop: 1 }}>
+              {away ? awayLabel(track) : `Stem of ${parent!.title}`}
             </Text>
           ) : null}
         </View>
-        {prodMax ? <ProducerPill track={track} max={prodMax} short={tight} edit={!selecting} /> : askHere ? <AddProducer track={track} off={selecting} /> : null}
+        {away ? null : prodMax ? <ProducerPill track={track} max={prodMax} short={tight} edit={!selecting} /> : askHere ? <AddProducer track={track} off={selecting} /> : null}
       </View>
       {cols.producer ? (
-        <View style={{ width: cols.producer, paddingRight: 14, alignItems: 'flex-start' }}>
-          {people.length ? <ProducerPill track={track} max={cols.producer - 14} short edit={!selecting} /> : (
-            // In the middle under the column's title, which this is as wide as.
-            <View style={{ alignItems: 'center', paddingHorizontal: PILL_PAD }}>
-              <Text aria-hidden style={[styles.colText, { height: 0, overflow: 'hidden' }]}>
-                {producerHead(cols.producer)}
-              </Text>
-              <AddProducer track={track} off={selecting} />
-            </View>
-          )}
+        <View style={{ width: cols.producer, alignItems: 'center' }}>
+          {away ? null : people.length ? <ProducerPill track={track} max={cols.producer - 14} short edit={!selecting} /> : <AddProducer track={track} off={selecting} />}
         </View>
       ) : null}
       {cols.status ? (
-        <Text numberOfLines={1} style={[styles.cell, { width: 92, color: track.parentId ? colors.textFaint : statusInk(track.status) }]}>
-          {track.parentId ? 'Stem' : statusLabel(track.status)}
+        <Text numberOfLines={1} style={[styles.cell, { width: 92, color: track.parentId || away ? colors.textFaint : statusInk(track.status) }]}>
+          {away || (track.status === 'none' && !track.parentId) ? '–' : track.parentId ? 'Stem' : statusLabel(track.status)}
         </Text>
       ) : null}
       {cols.tempo ? (
-        <Text numberOfLines={1} style={[styles.cell, { width: 132, paddingRight: 8 }]}>
+        <Text numberOfLines={1} style={[styles.cell, { width: 132 }]}>
           {tempoKeyText(v) || '–'}
         </Text>
       ) : null}
@@ -725,10 +750,10 @@ const Row = memo(function Row({
       ) : null}
       {cols.added ? (
         <Text numberOfLines={1} style={[styles.cell, { width: 84 }]}>
-          {fmtDate(track.createdAt)}
+          {away ? '–' : fmtDate(track.createdAt)}
         </Text>
       ) : null}
-      <Text style={[styles.cell, { width: 48, textAlign: 'right', fontVariant: ['tabular-nums'] }]}>{formatDuration(v?.durationMs)}</Text>
+      <Text style={[styles.cell, { width: 48, fontVariant: ['tabular-nums'] }]}>{formatDuration(v?.durationMs)}</Text>
       <View style={{ width: 30, alignItems: 'flex-end' }}>
         {(hover || isPhoneBrowser) && !selecting ? (
           <IconButton label={`Options for ${track.title}`} size={isPhoneBrowser ? 34 : 24} onPress={menu}>
@@ -791,7 +816,7 @@ function RowTag({ tag, max, onPick }: { tag: TagType; max: number; onPick?: (id:
 }
 
 /** A column's name: click to sort by it, again to reverse, once more to stop. The caret shows which way it runs. */
-function ColumnHead({ label, column, sort, right, onPress }: { label: string; /** Lined up on the right: the caret goes before the name, so the name stays put. */ right?: boolean; column: SortColumn; sort: ListSort; onPress: () => void }) {
+function ColumnHead({ label, column, sort, caretFirst, onPress }: { label: string; /** No room for the caret behind the name. */ caretFirst?: boolean; column: SortColumn; sort: ListSort; onPress: () => void }) {
   const [hover, setHover] = useState(false);
   const active = sort !== 'manual' && (COLUMN_SORTS[column] as readonly Sort[]).includes(sort);
   const Caret = active && !isDescending(sort) ? ChevronUp : ChevronDown;
@@ -802,9 +827,14 @@ function ColumnHead({ label, column, sort, right, onPress }: { label: string; /*
       onHoverOut={() => setHover(false)}
       accessibilityLabel={active ? `${label}, sorted: ${SORT_LABEL[sort]}` : `Sort by ${label}`}
       {...dom({ title: active ? `Sorted: ${SORT_LABEL[sort]}` : `Sort by ${label === 'BPM' ? label : label.toLowerCase()}` })}
-      style={[styles.colBtn, right && { flexDirection: 'row-reverse' }]}>
+      style={styles.colBtn}>
       <Text style={[styles.colText, (active || hover) && { color: colors.text }]}>{label}</Text>
-      {active ? <Caret size={12} color={colors.text} strokeWidth={2.4} /> : null}
+      {/* Beside it, so the name stays where it is. */}
+      {active ? (
+        <View pointerEvents="none" style={[styles.caret, caretFirst ? { right: '100%', marginRight: 2 } : { left: '100%', marginLeft: 2 }]}>
+          <Caret size={12} color={colors.text} strokeWidth={2.4} />
+        </View>
+      ) : null}
     </Pressable>
   );
 }
@@ -851,7 +881,7 @@ function BulkBar({
 }) {
   return (
     <View style={[styles.toolbar, styles.bulk]}>
-      <IconButton label="Done selecting (Esc)" size={28} onPress={onDone}>
+      <IconButton label="Done selecting (S)" size={28} onPress={onDone}>
         <X size={14} color={colors.text} strokeWidth={2} />
       </IconButton>
       <Text style={styles.bulkCount}>{count ? `${count} selected` : 'Pick songs'}</Text>
@@ -880,8 +910,8 @@ function BulkButton({ action, compact, disabled }: { action: BulkAction; compact
       style={[
         styles.bulkBtn,
         compact && { paddingHorizontal: 0, width: 28, justifyContent: 'center' },
-        hover && !disabled && { backgroundColor: colors.border },
-        disabled && { opacity: 0.35 },
+        hover && !disabled && { backgroundColor: '#303036' },
+        disabled && { opacity: 0.6 },
       ]}>
       {action.icon}
       {compact ? null : <Text style={{ fontFamily: fonts.medium, fontSize: 12, color: action.danger ? colors.danger : colors.text }}>{action.label}</Text>}
@@ -962,11 +992,11 @@ const styles = StyleSheet.create({
   } as object,
   searchIcon: { position: 'absolute', left: 0, top: 0, width: 30, height: 30, borderRadius: 6, alignItems: 'center', justifyContent: 'center', cursor: 'default' as 'auto' },
   quiet: { height: 26, borderRadius: 6, paddingHorizontal: 8, flexDirection: 'row', alignItems: 'center', gap: 6, cursor: 'default' as 'auto' },
-  bulk: { height: 32, backgroundColor: colors.surface, borderRadius: 9, paddingLeft: 2, paddingRight: 4, gap: 4 },
+  bulk: { height: 32, backgroundColor: colors.surfaceHigh, borderRadius: 9, paddingLeft: 2, paddingRight: 4, gap: 4 },
   bulkCount: { fontFamily: fonts.semibold, fontSize: 12.5, color: colors.text, marginRight: 4 },
   bulkBtn: { height: 26, borderRadius: 6, paddingHorizontal: 9, flexDirection: 'row', alignItems: 'center', gap: 6, cursor: 'default' as 'auto' },
   statusIcon: { width: 9, height: 9, borderRadius: 5, borderWidth: 1.5, borderColor: colors.text },
-  tick: { width: 16, height: 16, borderRadius: 8, borderWidth: 1.5, borderColor: colors.textFaint, alignItems: 'center', justifyContent: 'center', marginRight: 2 },
+  tick: { width: 16, height: 16, borderRadius: 8, borderWidth: 1.5, borderColor: colors.textFaint, alignItems: 'center', justifyContent: 'center' },
   tickOn: { backgroundColor: colors.text, borderColor: colors.text },
   pill: { maxWidth: 170, flexShrink: 1, height: 26, borderRadius: 13, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: colors.surface, cursor: 'default' as 'auto' },
   colHead: {
@@ -980,13 +1010,15 @@ const styles = StyleSheet.create({
     userSelect: 'none',
     WebkitUserSelect: 'none',
   } as object,
-  colCell: { flexDirection: 'row', alignItems: 'center' },
-  colBtn: { flexDirection: 'row', alignItems: 'center', gap: 2, height: 28, cursor: 'default' as 'auto' },
+  // Everything but the name is in the middle of its column.
+  colCell: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
+  colBtn: { flexDirection: 'row', alignItems: 'center', height: 28, cursor: 'default' as 'auto' },
+  caret: { position: 'absolute', top: 8 },
   colText: { fontFamily: fonts.medium, fontSize: 11, color: colors.textDim },
   row: { flexDirection: 'row', alignItems: 'center', height: ROW_H, paddingHorizontal: 8, marginHorizontal: -8, borderRadius: 7, cursor: 'default' as 'auto', userSelect: 'none', WebkitUserSelect: 'none' } as object,
   dropLine: { position: 'absolute', left: 8, right: 8, height: 2, borderRadius: 1, backgroundColor: colors.on },
-  num: { fontSize: 12, color: colors.textFaint, fontVariant: ['tabular-nums'], marginRight: 4 },
-  cell: { fontSize: 12, color: colors.textDim },
+  num: { fontSize: 12, color: colors.textFaint, fontVariant: ['tabular-nums'] },
+  cell: { fontSize: 12, color: colors.textDim, textAlign: 'center' },
   chip: { flexDirection: 'row', alignItems: 'center', gap: 4, height: 18, paddingHorizontal: 6, borderRadius: 5, backgroundColor: colors.surface },
   // Full size: the name beside them is what gets cut short.
   tags: { flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 0 },

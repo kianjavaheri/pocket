@@ -17,6 +17,13 @@ const HANDLE_HIT = 28;
 const LINE_H = 32;
 const clamp01 = (f: number) => Math.min(1, Math.max(0, f));
 const web = Platform.OS === 'web';
+let alt = false;
+if (web && typeof window !== 'undefined') {
+  const look = (e: Event) => void (alt = !!(e as KeyboardEvent).altKey);
+  for (const name of ['pointermove', 'pointerdown', 'keydown', 'keyup', 'blur']) window.addEventListener(name, look, { capture: true, passive: true });
+}
+/** ⌥ or Alt is down: things go where you put them, not onto a bar line. */
+export const altHeld = () => alt;
 const native = !web;
 
 export interface WaveMark {
@@ -64,7 +71,8 @@ export function Waveform({
   bars?: { grid: Grid | null; sections: number[]; duration: number };
   /** Loop region as fractions. */
   loop?: { start: number; end: number } | null;
-  onLoopChange?: (start: number, end: number, final: boolean) => void;
+  /** `free`: Alt is held. */
+  onLoopChange?: (start: number, end: number, final: boolean, free: boolean) => void;
   /** iPhone: a gesture on a parent that must keep running alongside this one (the sheet's "finger on the waveform" guard). */
   holdGesture?: LongPressGesture;
   /** The part of the song that's shown; `peaks` are of all of it. */
@@ -173,8 +181,8 @@ export function Waveform({
     if (!t.loop) return;
     const f = clamp01((x - t.grab) / t.width);
     const gap = 8 / t.width;
-    if (t.mode === 'start') onLoopChange?.(Math.min(f, t.loop.end - gap), t.loop.end, final);
-    else onLoopChange?.(t.loop.start, Math.max(f, t.loop.start + gap), final);
+    if (t.mode === 'start') onLoopChange?.(Math.min(f, t.loop.end - gap), t.loop.end, final, false);
+    else onLoopChange?.(t.loop.start, Math.max(f, t.loop.start + gap), final, false);
   }
 
   const lines = useMemo(() => (grid?.grid ? barsToShow(grid.grid, grid.duration, width, LINE_GAP).map((n) => barStart(grid.grid!, n) / grid.duration) : []), [grid, width]);
@@ -386,9 +394,10 @@ function LoopHandle({
   loop: { start: number; end: number };
   width: number;
   height: number;
-  onChange?: (start: number, end: number, final: boolean) => void;
+  onChange?: (start: number, end: number, final: boolean, free: boolean) => void;
 }) {
   const origin = useRef(0);
+  const free = useRef(false);
   const minGap = 8 / width; // keep the handles from crossing
   const at = side === 'start' ? loop.start : loop.end;
   const left = at * width - HANDLE_HIT / 2;
@@ -396,7 +405,9 @@ function LoopHandle({
   const move = (e: GestureResponderEvent, final: boolean) => {
     const f = Math.min(1, Math.max(0, (e.nativeEvent.pageX - origin.current) / width));
     const next = side === 'start' ? { start: Math.min(f, loop.end - minGap), end: loop.end } : { start: loop.start, end: Math.max(f, loop.start + minGap) };
-    onChange?.(next.start, next.end, final);
+    // Let go together with the mouse, Alt still counts.
+    if (!final) free.current = altHeld();
+    onChange?.(next.start, next.end, final, free.current);
   };
 
   return (
@@ -410,6 +421,7 @@ function LoopHandle({
       onResponderGrant={(e) => {
         // Container's page x: where the finger is, minus where it landed inside this handle.
         origin.current = e.nativeEvent.pageX - left - e.nativeEvent.locationX;
+        free.current = altHeld();
       }}
       onResponderMove={(e) => move(e, false)}
       onResponderRelease={(e) => move(e, true)}

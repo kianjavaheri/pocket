@@ -67,12 +67,15 @@ const toVersion = ({ file, ...v }: LocalVersion): TrackVersion => ({ ...v, bpm: 
 const byNewest = (a: { versionNumber: number }, b: { versionNumber: number }) => b.versionNumber - a.versionNumber;
 
 function toTrack(rec: LocalRecord): Track {
-  const current = rec.versions.find((v) => v.id === rec.currentVersionId) ?? [...rec.versions].sort(byNewest)[0];
+  const newest = [...rec.versions].sort(byNewest)[0];
+  const current = rec.versions.find((v) => v.id === rec.currentVersionId) ?? newest;
   return {
     ...rec.track,
     id: rec.id,
     status: rec.track.statusAuto ? autoStatus(rec.versions.length, current?.durationMs) : rec.track.status,
     currentVersion: current ? toVersion(current) : null,
+    latestFile: newest?.filename,
+    files: rec.versions.length > 1 ? [...new Set(rec.versions.flatMap((v) => (v.name ? [v.filename, v.name] : [v.filename])))] : undefined,
     versionCount: rec.versions.length,
     coverUrl: rec.cover ? (urls.get(rec.cover) ?? null) : null,
   };
@@ -138,6 +141,65 @@ export const local = {
   /** `tagIds`: the tags that still exist (others are dropped from what's shown). */
   tracks(tagIds?: Set<string>): Track[] {
     return [...recs.values()].map(toTrack).map((t) => (tagIds ? { ...t, tagIds: t.tagIds.filter((x) => tagIds.has(x)) } : t));
+  },
+
+  /** The songs as they're stored right now, whatever another tab did. Null when it isn't known. */
+  async stored(): Promise<Track[] | null> {
+    const mine = owner;
+    if (!mine) return null;
+    const all = await loadRecords(mine);
+    return mine === owner ? all.filter((r) => !r.deletedAt).map(toTrack) : null;
+  },
+
+  /**
+   * Puts a whole song from the cloud here: every version (files already on this device), its notes and cover.
+   * `parentId`: the song here it's a stem of; `madeFor`: that song's versions, old id to new.
+   */
+  async take(song: { track: Track; versions: { version: TrackVersion; source: UploadSource }[]; notes: Note[]; cover: { body: Blob | Uint8Array; type: string } | null }, parentId: string | null = null, madeFor?: Map<string, string>) {
+    if (!owner) throw new ApiError(401, 'signed_out', 'Sign in first.');
+    const id = newId();
+    const ids = new Map(song.versions.map(({ version }) => [version.id, newId()]));
+    const files: string[] = [];
+    try {
+      const versions: LocalVersion[] = [];
+      for (const { version, source } of song.versions) {
+        const file = `${ids.get(version.id)}.${extOf(version.filename)}`;
+        files.push(file);
+        await putAudio(file, source);
+        await attach(file);
+        const { url: _, madeFor: was, ...rest } = version;
+        const now = was && madeFor?.get(was);
+        versions.push({ ...rest, id: ids.get(version.id)!, trackId: id, file, ...(now ? { madeFor: now } : {}) });
+      }
+      let cover: string | null = null;
+      if (song.cover) {
+        cover = `${newId()}.${song.cover.type === 'image/png' ? 'png' : song.cover.type === 'image/webp' ? 'webp' : song.cover.type === 'image/heic' ? 'heic' : 'jpg'}`;
+        files.push(cover);
+        await putImage(cover, song.cover.body);
+        await attach(cover);
+      }
+      const { id: __, currentVersion, versionCount: ___, coverUrl: ____, ...track } = song.track;
+      const rec: LocalRecord = {
+        id,
+        userId: owner,
+        track: { ...track, parentId, suggestedParentId: null },
+        currentVersionId: (currentVersion && ids.get(currentVersion.id)) || versions[versions.length - 1]!.id,
+        versions,
+        notes: song.notes.map((n) => ({ ...n, id: newId(), trackId: id, versionId: (n.versionId && ids.get(n.versionId)) || null, doneVersionId: (n.doneVersionId && ids.get(n.doneVersionId)) || null })),
+        cover,
+        ownSong: !parentId,
+      };
+      await commit(rec);
+      return { track: toTrack(rec), ids, versions: versions.map(toVersion) };
+    } catch (e) {
+      for (const f of files) await discard(f).catch(() => {});
+      throw e;
+    }
+  },
+  /** Takes back what `take` made. */
+  async untake(id: string) {
+    const rec = recs.get(id);
+    if (rec) await erase(rec);
   },
 
   /**
@@ -404,6 +466,11 @@ export const local = {
       await commit({ ...need(rec.id), trashed: rec.trashed!.filter((t) => !gone.includes(t)) });
       for (const t of gone) await discard(t.version.file);
     }
+  },
+
+  /** The account is gone: everything it had here goes too, Recently deleted included. */
+  async eraseAll() {
+    for (const rec of [...recs.values(), ...bin.values()]) await erase(rec);
   },
 
   async setCurrent(id: string, versionId: string) {

@@ -4,12 +4,13 @@ import { create } from 'zustand';
 
 import { api, API_URL, ApiError, direct } from '@/lib/api';
 import { isLocalId, local } from '@/lib/localLibrary';
+import { keepHere } from '@/lib/keepHere';
 import { outbox } from '@/lib/outbox';
 import { sendPart } from '@/lib/sendPart';
 import { measureFile } from '@/lib/measure';
 import type { Measured, UploadSource } from '@/lib/source';
 import { useDownloads } from './downloads';
-import { findTrack, useLibrary } from './library';
+import { findTrack, replaceInCollections, useLibrary } from './library';
 import { ui } from './ui';
 
 export interface UploadItem {
@@ -44,6 +45,8 @@ interface UploadsState {
   enqueue(sources: UploadSource[], opts?: { trackId?: string; local?: boolean } & StemOpts): number;
   /** Upload a song kept on this device (every version, its notes, cover and details), then drop the local copy. */
   moveToCloud(track: Track, stemOf?: string): void;
+  /** Bring a song from the cloud here with everything it has, then take it out of the cloud. */
+  keepHere(track: Track): void;
   /** Try a failed one again. */
   retry(id: string): void;
   cancel(id: string): void;
@@ -65,7 +68,7 @@ interface Job {
   run(id: string): Promise<void | 'handed over'>;
 }
 
-/** Called after a song moved to the cloud, with its new self and each old version id's new version. */
+/** Called after a song moved to the cloud, or from there to only this device, with its new self and each old version id's new version. */
 type Moved = (oldId: string, track: Track, versions: Map<string, TrackVersion>) => void;
 let onMoved: Moved = () => {};
 export const setOnMoved = (fn: Moved) => void (onMoved = fn);
@@ -174,6 +177,8 @@ export const useUploads = create<UploadsState>((set, get) => {
         const analysis = measureFile(source);
         const place = trackId || stemOf ? undefined : await source.place?.();
         const into = trackId ?? place?.trackId;
+        // A new export of a song that's only on this device stays here with it.
+        if (into && isLocalId(into)) return keepJob(source, into).run(id);
         const newSong = place?.newSong ?? source.newSong;
         const req = { trackId: into, exportedAt: source.exportedAt, madeFor: madeFor?.(source.name), ...(stemOf ? { forceNewTrack: true } : newSong && !into ? { title: newSong, forceNewTrack: true } : {}) };
         if (nativeUploads && source.uri) {
@@ -266,11 +271,12 @@ export const useUploads = create<UploadsState>((set, get) => {
     source,
     ctrl: new AbortController(),
     async run(id) {
-      patch(id, { status: 'finishing' });
+      patch(id, { status: 'finishing', local: true });
       const { track, versionNumber, duplicateOfVersion, filed } = await local.add(source, await measureFile(source), trackId, { stemOf, madeFor: madeFor?.(source.name) });
       [track, ...(filed ?? [])].forEach(useLibrary.getState().upsertTrack);
       if (duplicateOfVersion) ui.toast(`Same audio as v${duplicateOfVersion}, skipped`);
       patch(id, { status: 'done', trackId: track.id, versionNumber, same: !!duplicateOfVersion });
+      source.onUploaded?.(track);
     },
   });
 
@@ -330,6 +336,7 @@ export const useUploads = create<UploadsState>((set, get) => {
             vocalist: t.vocalist,
             samples: t.samples,
           });
+          await replaceInCollections(songId, cloudId);
           const versions = await api.versions(cloudId);
           const byId = new Map(versions.map((v) => [v.id, v]));
           // Everything is in the cloud: only now let go of the copy here.
@@ -365,6 +372,28 @@ export const useUploads = create<UploadsState>((set, get) => {
     };
     return job;
   };
+  const keepHereJob = (songId: string): Job => {
+    const job: Job = {
+      ctrl: new AbortController(),
+      async run(id) {
+        const song = findTrack(useLibrary.getState(), songId);
+        if (!song) return patch(id, { status: 'done' });
+        patch(id, { status: 'uploading' });
+        const done = await keepHere(song, job.ctrl.signal, (sent, size) => patch(id, { sent, size, ...(sent === size ? { status: 'finishing' as const } : {}) }));
+        const lib = useLibrary.getState();
+        for (const { from, taken } of done) {
+          lib.upsertTrack(taken.track);
+          const byId = new Map(taken.versions.map((v) => [v.id, v]));
+          onMoved(from, taken.track, new Map([...taken.ids].map(([old, now]) => [old, byId.get(now)!])));
+        }
+        lib.removeTrack(songId);
+        useDownloads.getState().sync();
+        patch(id, { status: 'done', trackId: done[0]!.taken.track.id });
+      },
+    };
+    return job;
+  };
+
   const isLocalSong = (id: string) => local.tracks().some((t) => t.id === id);
 
   async function drain() {
@@ -430,6 +459,16 @@ export const useUploads = create<UploadsState>((set, get) => {
       jobs.set(id, moveJob(track.id, stemOf));
       set((s) => ({ items: [...s.items.filter((i) => i.id !== id), { id, name: track.title, size: 0, sent: 0, status: 'queued' }] }));
       void api.versions(track.id).then((vs) => patch(id, { size: vs.reduce((n, v) => n + v.sizeBytes, 0) }), () => {});
+      void drain();
+    },
+
+    keepHere(track) {
+      const id = `keep-${track.id}`;
+      if (jobs.has(id)) return;
+      const make = () => keepHereJob(track.id);
+      makers.set(id, make);
+      jobs.set(id, make());
+      set((s) => ({ items: [...s.items.filter((i) => i.id !== id), { id, name: track.title, size: 0, sent: 0, status: 'queued', local: true }] }));
       void drain();
     },
 

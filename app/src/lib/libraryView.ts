@@ -125,12 +125,12 @@ export interface ListOptions {
 }
 
 /** "wav", "mp3": what kind of file the current version is. */
-export const fileType = (t: Track) => t.currentVersion?.filename?.match(/\.([a-z0-9]{1,5})$/i)?.[1]?.toLowerCase() ?? null;
+export const fileType = (t: Track) => (t.latestFile ?? t.currentVersion?.filename)?.match(/\.([a-z0-9]{1,5})$/i)?.[1]?.toLowerCase() ?? null;
 
 /** What a column sorts by; null (nothing to sort by) goes last in both directions. */
 const sortValue: Partial<Record<Sort, (t: Track) => number | string | null>> = {
   shortest: (t) => t.currentVersion?.durationMs || null,
-  status: (t) => (t.parentId ? null : TRACK_STATUSES.findIndex((s) => s.id === t.status)), // stems show no status
+  status: (t) => (t.parentId || t.status === 'none' ? null : TRACK_STATUSES.findIndex((s) => s.id === t.status)), // stems and songs without one show none
   bpm: (t) => t.currentVersion?.bpm || null,
   key: (t) => {
     const k = keyParts(t.currentVersion?.key);

@@ -86,11 +86,11 @@ export async function songFile(v: TrackVersion): Promise<{ uri: string; dispose:
 }
 
 /** Where a file that's about to be made goes, ready to add or save once it's there. */
-export function placeFor(name: string): { uri: string; ready: () => UploadSource; dispose: () => void } {
+export function placeFor(name: string, type = 'audio/wav'): { uri: string; ready: () => UploadSource; dispose: () => void } {
   const dir = tempDir();
   const { uri } = new File(dir, name.replace(/[/\\:]/g, '_'));
   const dispose = () => drop(dir);
-  return { uri, dispose, ready: () => ({ ...fromUri(uri, name, 'audio/wav'), dispose }) };
+  return { uri, dispose, ready: () => ({ ...fromUri(uri, name, type), dispose }) };
 }
 
 // Browser and computer only (wavFiles.web.ts). Here for their types.
@@ -98,4 +98,4 @@ const elsewhere = () => Promise.reject(new Error('Only in a browser.'));
 export const fetchSong = (_v: TrackVersion): Promise<Blob> => elsewhere();
 export const openAudio = (_file: Blob, _durationMs?: number | null): Promise<OpenFile> => elsewhere();
 export const openVideo = (_video: PickedVideo): Promise<OpenFile> => elsewhere();
-export const newFile = (_name: string, _blocks: AsyncIterable<Uint8Array>): Promise<UploadSource> => elsewhere();
+export const newFile = (_name: string, _blocks: AsyncIterable<Uint8Array>, _type?: string): Promise<UploadSource> => elsewhere();

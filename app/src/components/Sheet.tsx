@@ -27,6 +27,7 @@ import { scheduleOnRN } from "react-native-worklets";
 
 import { type Dialog, type PromptToggle, type SheetAction, setPresented, ui, useDialogHost, useUi } from "@/stores/ui";
 import { colors, fonts, MAX_WIDTH } from "@/theme";
+import { PhoneToast } from "./PhoneToast";
 import { Button, Field, Text, Touchable } from "./primitives";
 import { SheetSwipe, useSheetDismiss } from "./sheetDismiss";
 import { SheetScroll } from "./SheetScroll";
@@ -102,7 +103,7 @@ export function DialogHost({
         onClosed={() => setShown(null)}
       />
       {/* This window covers the app's own toast. */}
-      {inline ? null : <ToastView />}
+      {inline ? null : <PhoneToast />}
     </GestureHandlerRootView>
   ) : null;
 
@@ -514,41 +515,7 @@ export function Toast({ scope = "root" }: { scope?: string }) {
   const active = useUi((s) =>
     s.hosts.length ? s.hosts[s.hosts.length - 1] === scope : scope === "root",
   );
-  return active ? <ToastView inSheet={scope !== "root"} /> : null;
-}
-
-function ToastView({ inSheet }: { inSheet?: boolean }) {
-  const toast = useUi((s) => s.toast);
-  const insets = useSafeAreaInsets();
-  if (!toast) return null;
-  const { action } = toast;
-  return (
-    <View
-      pointerEvents={action ? "box-none" : "none"}
-      // The track sheet already starts below the status bar.
-      style={[styles.toastWrap, { top: inSheet ? 12 : insets.top + 12 }]}
-    >
-      <View style={styles.toast}>
-        <Text style={{ fontFamily: fonts.medium, color: colors.accentText }}>
-          {toast.message}
-        </Text>
-        {action ? (
-          <Touchable
-            hitSlop={12}
-            haptics
-            onPress={() => {
-              useUi.setState({ toast: null });
-              action.onPress();
-            }}
-          >
-            <Text style={{ fontFamily: fonts.bold, color: colors.accentText }}>
-              {action.label}
-            </Text>
-          </Touchable>
-        ) : null}
-      </View>
-    </View>
-  );
+  return active ? <PhoneToast inSheet={scope !== "root"} /> : null;
 }
 
 const styles = StyleSheet.create({
@@ -602,20 +569,5 @@ const styles = StyleSheet.create({
     height: StyleSheet.hairlineWidth,
     backgroundColor: colors.border,
     marginVertical: 4,
-  },
-  toastWrap: {
-    position: "absolute",
-    left: 0,
-    right: 0,
-    alignItems: "center",
-    zIndex: 100,
-  },
-  toast: {
-    backgroundColor: colors.accent,
-    flexDirection: "row",
-    gap: 16,
-    paddingHorizontal: 18,
-    paddingVertical: 11,
-    borderRadius: 22,
   },
 });

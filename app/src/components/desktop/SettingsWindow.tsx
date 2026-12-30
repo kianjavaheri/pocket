@@ -6,6 +6,7 @@ import { type ReactNode, useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 
+import { openConfirmEmail, openDeleteAccount } from '@/components/AccountSheets';
 import { AppIconPicker } from '@/components/AppIconPicker';
 import { Avatar } from '@/components/Cover';
 import { UPLOAD_TO_LABELS } from '@/components/localSongs';
@@ -15,17 +16,25 @@ import { useSeekStyle } from '@/components/seekStyle';
 import { askToSignOut, fmtBytes, renameMe, REPEAT_OPTIONS, storageOf } from '@/components/settingsActions';
 import { setSpelling, type Spelling, useSpelling } from '@/components/tempoKeyFilter';
 import { API_URL } from '@/lib/api';
+import { rootNames } from '@/lib/exportFiles';
+import { backUp, chooseBackupFolder, forgetBackup, setAutoBackup, stopBackup, useBackup } from '@/lib/backup.web';
 import { isDesktop, isMacDesktop, loadBackground, setBackground, useBackground } from '@/lib/desktop';
-import { askAboutExisting, chooseWatchFolder, clearWatchFolder, useWatcher } from '@/lib/exportWatcher';
+import { askAboutExisting, chooseWatchFolder, modeOf, removeWatchFolder, useWatcher } from '@/lib/exportWatcher';
+import { missingSongs, setAutoFolder, setAutoSave, useFolderSongs } from '@/lib/folderSongs';
 import { inMenu, type Sort, SORT_LABEL, sortChoices, useSort } from '@/lib/libraryView';
+import { ago } from '@/lib/ago';
+import { zipSongs } from '@/lib/zipSongs';
 import { useOutbox } from '@/lib/outbox';
 import { thisDevice, type UploadTo, useUploadTo } from '@/lib/uploadTo';
 import { useAuth } from '@/stores/auth';
 import { useLibrary } from '@/stores/library';
 import { type RepeatMode, usePlayer } from '@/stores/player';
+import { canNotify, setNotifications, useNotifications } from '@/lib/notify';
 import { type SettingsSection, ui, useUi } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
+import { openMissing } from '../files/Missing';
 import { dom, noSelect } from './dom';
+import { type LastInGroup, setLastInGroup, useLastInGroup } from './lastInGroup';
 
 interface Item {
   label: string;
@@ -53,16 +62,20 @@ function useSections(): Section[] {
   const tracks = useLibrary((s) => s.tracks);
   const waiting = useOutbox((s) => s.waiting);
   const watcher = useWatcher();
+  const folderSongs = useFolderSongs();
   const background = useBackground();
   const seek = useSeekStyle();
   const upload = useUploadTo();
   const sort = useSort();
   const spelling = useSpelling((s) => s.spelling);
+  const lastInGroup = useLastInGroup((s) => s.then);
   const repeat = usePlayer((s) => s.repeat);
   const stay = usePlayer((s) => s.stayOnTrack);
   const follow = usePlayer((s) => s.followPlayback);
   const storage = storageOf(tracks);
+  const backup = useBackup();
 
+  const notifications = useNotifications();
   const general: Section = {
     id: 'general',
     group: 'Preferences',
@@ -103,6 +116,42 @@ function useSections(): Section[] {
                 value={upload.to}
                 options={(['cloud', 'device', 'ask'] as const).map((id) => ({ id, label: UPLOAD_TO_LABELS[id] }))}
                 onChange={upload.set}
+              />
+            ),
+          },
+        ],
+      },
+      ...(canNotify
+        ? [
+            {
+              title: 'Notifications',
+              items: [
+                {
+                  label: 'Comments on links you share',
+                  description: 'A notification from your computer when Pocket is open but not in front. Inside Pocket you always see them.',
+                  words: 'notify notification comment link share listener feedback',
+                  control: <Toggle label="Comments on links you share" on={notifications.on} onChange={(on) => void setNotifications(on)} />,
+                },
+              ],
+            },
+          ]
+        : []),
+      {
+        title: 'Tabs',
+        items: [
+          {
+            label: 'Closing the last tab in a group',
+            words: 'tab group close delete ask again',
+            control: (
+              <Select<LastInGroup>
+                label="Closing the last tab in a group"
+                value={lastInGroup}
+                options={[
+                  { id: 'ask', label: 'Ask me' },
+                  { id: 'close', label: 'Closes the group too' },
+                  { id: 'keep', label: 'Keeps the group' },
+                ]}
+                onChange={setLastInGroup}
               />
             ),
           },
@@ -176,45 +225,86 @@ function useSections(): Section[] {
     ],
   };
 
+  const { roots } = watcher;
+  const names = rootNames(roots);
+  // (Its own files count too, so this is also right while a folder is being looked through.)
+  const missing = isDesktop && roots.some((r) => r.looked) ? missingSongs(tracks, watcher).length : 0;
   const folder: Section = {
     id: 'export',
     group: 'Preferences',
-    label: 'Export folder',
+    label: 'Export folders',
     icon: FolderSync,
     cards: [
       {
+        title: roots.length ? 'Watched folders' : undefined,
         items: [
+          ...roots.map((r) => ({
+            label: names.get(r.path)!,
+            description: r.path,
+            words: 'watch fl studio render bounce export folder upload existing new exports stop',
+            error: r.error,
+            control: (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                {r.error ? (
+                  <Button title="Find it…" hint="Choose where this folder is now" variant="secondary" onPress={() => void chooseWatchFolder(r.path)} />
+                ) : (
+                  <Dropdown label={`What to upload from ${names.get(r.path)}`} value={modeOf(r) === 'all' ? 'Everything in it' : 'New exports only'} onPress={() => void askAboutExisting(r.path, true)} />
+                )}
+                <IconButton label={`Stop watching ${names.get(r.path)}`} size={28} onPress={() => removeWatchFolder(r.path)}>
+                  <X size={14} color={colors.textDim} />
+                </IconButton>
+              </View>
+            ),
+          })),
           {
-            label: watcher.folder ? 'Folder' : 'Watch an export folder',
-            description: watcher.folder ?? 'Pick the folder FL Studio renders to. New exports in it, and in the folders inside it, upload by themselves.',
-            words: 'watch fl studio render bounce export',
-            error: watcher.error,
-            control: <Button hint="Choose the folder you export to" title={watcher.folder ? 'Change' : 'Choose folder'} variant={watcher.folder ? 'secondary' : 'primary'} onPress={() => void chooseWatchFolder()} />,
+            label: roots.length ? 'Add another folder' : 'Watch an export folder',
+            description: roots.length ? 'The same name in the same folder becomes a new version. The same name in another folder is a song of its own.' : 'Pick the folder FL Studio renders to. New exports in it, and in the folders inside it, upload by themselves.',
+            words: 'watch fl studio render bounce export folder add',
+            control: <Button hint="Choose a folder you export to" title={roots.length ? 'Add folder' : 'Choose folder'} variant={roots.length ? 'secondary' : 'primary'} onPress={() => void chooseWatchFolder()} />,
           },
-          ...(watcher.folder
-            ? [
-                {
-                  label: 'Upload',
-                  description: 'The same name in the same folder becomes a new version. The same name in another folder is a song of its own.',
-                  words: 'watch existing new exports',
-                  control: (
-                    <Dropdown
-                      label="Choose what to upload"
-                      value={watcher.mode === 'all' ? 'Everything in the folder' : 'New exports only'}
-                      onPress={() => void askAboutExisting(true)}
-                    />
-                  ),
-                },
-                {
-                  label: 'Status',
-                  description: watcher.active ? 'Watching for new exports.' : watcher.error ? 'Not watching.' : 'Paused.',
-                  words: 'watch stop',
-                  control: <Button title="Stop watching" hint="New exports aren’t added any more" variant="secondary" onPress={clearWatchFolder} />,
-                },
-              ]
-            : []),
         ],
       },
+      ...(roots.length
+        ? [
+            {
+              title: 'Songs from your other devices',
+              items: [
+                {
+                  label: 'Save new songs to this computer',
+                  description: `What you add on your phone or another computer lands in your ${roots.length > 1 ? 'folders' : 'folder'} by itself. Off: each song has a button for it.`,
+                  words: 'download automatic phone sync folder watched',
+                  control: <Toggle label="Save new songs to this computer" on={folderSongs.auto} onChange={setAutoSave} />,
+                },
+                ...(folderSongs.auto && roots.length > 1
+                  ? [
+                      {
+                        label: 'Save them to',
+                        words: 'download folder ask where',
+                        control: (
+                          <Select
+                            label="Save them to"
+                            value={roots.some((r) => r.path === folderSongs.to) ? folderSongs.to! : ''}
+                            options={[{ id: '', label: 'Ask me each time' }, ...roots.map((r) => ({ id: r.path, label: names.get(r.path)! }))]}
+                            onChange={(id) => setAutoFolder(id || null)}
+                          />
+                        ),
+                      },
+                    ]
+                  : []),
+                ...(missing
+                  ? [
+                      {
+                        label: `${missing} ${missing === 1 ? 'song isn’t' : 'songs aren’t'} in your ${roots.length > 1 ? 'folders' : 'folder'}`,
+                        description: 'They play from the cloud.',
+                        words: 'download missing save files',
+                        control: <Button title="Choose…" hint="Pick songs to save to this computer" variant="secondary" onPress={openMissing} />,
+                      },
+                    ]
+                  : []),
+              ],
+            },
+          ]
+        : []),
     ],
   };
 
@@ -227,10 +317,51 @@ function useSections(): Section[] {
       {
         items: [
           { label: 'Songs', words: 'tracks count', control: String(storage.tracks) },
-          { label: 'Cloud storage', words: 'space size used', control: fmtBytes(storage.cloudBytes) },
+          { label: 'Cloud storage', words: 'space size used', control: user?.storageLimit ? `${fmtBytes(storage.cloudBytes)} of ${fmtBytes(user.storageLimit).replace('.00', '')}` : fmtBytes(storage.cloudBytes) },
           ...(storage.here ? [{ label: `Only ${isDesktop ? 'on' : 'in'} ${thisDevice}`, words: 'local', control: `${storage.here} · ${fmtBytes(storage.hereBytes)}` }] : []),
           ...(waiting ? [{ label: 'Waiting to sync', words: 'offline changes', control: `${waiting} ${waiting === 1 ? 'change' : 'changes'}` }] : []),
         ],
+      },
+      {
+        title: 'Backup',
+        items: isDesktop
+          ? [
+              {
+                label: backup.dir ? 'Backup folder' : 'Back up to a folder',
+                description: backup.dir ?? 'A copy of every song, version, stem and note on this computer, best on another drive. Deleting something in Pocket never deletes it there.',
+                words: 'copy save external drive safe download everything all export',
+                error: backup.error,
+                control: backup.dir ? (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <Button title="Change…" hint="Choose another folder. The old backup stays where it is" variant="secondary" onPress={() => void chooseBackupFolder()} />
+                    <IconButton label="Stop backing up. The backup stays where it is" size={28} onPress={forgetBackup}>
+                      <X size={14} color={colors.textDim} />
+                    </IconButton>
+                  </View>
+                ) : (
+                  <Button title="Choose folder" hint="Pick where the copies go" onPress={() => void chooseBackupFolder()} />
+                ),
+              },
+              ...(backup.dir
+                ? [
+                    {
+                      label: backup.running ? 'Backing up…' : backup.last ? `Last backup ${ago(backup.last)}` : 'Not finished yet',
+                      description: backup.running?.total ? `${backup.running.done} of ${backup.running.total} songs. You can keep using Pocket.` : undefined,
+                      words: 'backup now copy',
+                      control: backup.running ? <Button title="Stop" hint="What’s copied stays" variant="secondary" onPress={stopBackup} /> : <Button title="Back up now" variant="secondary" onPress={() => void backUp()} />,
+                    },
+                    { label: 'Every day by itself', description: 'While Pocket is open and the folder can be reached.', words: 'automatic daily backup', control: <Toggle label="Back up every day by itself" on={backup.auto} onChange={setAutoBackup} /> },
+                  ]
+                : []),
+            ]
+          : [
+              {
+                label: 'Download everything',
+                description: 'Your songs as they are now, with their stems, in one zip. The desktop app can keep a backup with every version by itself.',
+                words: 'backup export all songs zip copy',
+                control: <Button title="Download" hint="Makes one zip of your whole library" variant="secondary" onPress={() => { close(); void zipSongs('Pocket library', tracks.map((t) => t.id)); }} />,
+              },
+            ],
       },
       {
         items: [
@@ -269,6 +400,9 @@ function useSections(): Section[] {
             icon: <Avatar name={user?.displayName ?? ''} size={36} />,
             control: <Button title="Rename" hint="Change your name" variant="secondary" onPress={() => void renameMe()} />,
           },
+          ...(user?.confirmEmail
+            ? [{ label: 'Confirm your email', description: 'So you can get back in when you forget your password, and store more.', words: 'verify address code', control: <Button title="Send a code" onPress={openConfirmEmail} /> }]
+            : []),
           {
             label: 'Password',
             description: user?.hasPassword === false ? 'You sign in with Apple' : undefined,
@@ -277,7 +411,8 @@ function useSections(): Section[] {
           },
         ],
       },
-      { items: [{ label: `Sign out of ${thisDevice}`, words: 'log out logout', control: <Button title="Sign out" hint="Your songs stay in your account" variant="secondary" onPress={() => void askToSignOut()} /> }] },
+      { items: [{ label: `Sign out of ${thisDevice}`, words: 'log out logout', control: <Button title="Sign out" hint="Your songs stay in your account" variant="danger" onPress={() => void askToSignOut()} /> }] },
+      { items: [{ label: 'Delete account', description: 'Your songs, notes and links, for good.', words: 'remove erase close leave', control: <Button title="Delete…" hint="Asks for your password first" variant="danger" onPress={openDeleteAccount} /> }] },
     ],
   };
 
@@ -409,7 +544,7 @@ function Window({ open }: { open: SettingsSection }) {
 const SECTION_HINTS: Record<SettingsSection, string> = {
   general: 'Sorting, new songs, startup and the app icon',
   playback: 'What happens when a song ends, repeat and seeking',
-  export: 'The folder new songs are added from',
+  export: 'The folders new songs are added from and saved to',
   storage: 'How much space your songs take',
   profile: 'Your name, password and signing out',
   about: 'Version and other details',

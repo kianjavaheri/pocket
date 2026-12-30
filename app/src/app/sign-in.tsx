@@ -1,4 +1,5 @@
 import * as AppleAuthentication from 'expo-apple-authentication';
+import { useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -15,7 +16,9 @@ const SUBMIT: Record<Mode, string> = { login: 'Sign in', signup: 'Create account
 
 export default function SignIn() {
   const insets = useSafeAreaInsets();
-  const [mode, setMode] = useState<Mode>('login');
+  // "/sign-in?new": from "Get started" on the landing page.
+  const { new: isNew } = useLocalSearchParams<{ new?: string }>();
+  const [mode, setMode] = useState<Mode>(isNew === undefined ? 'login' : 'signup');
   const [code, setCode] = useState('');
   const [note, setNote] = useState<string | null>(null);
   const [email, setEmail] = useState('');

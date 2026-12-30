@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 
-import { dragRegion, installScrollbarStyle } from '@/components/desktop/dom';
+import { dragRegion, installFocusStyle, installScrollbarStyle } from '@/components/desktop/dom';
 import { Palette } from '@/components/desktop/Palette';
 import { closePalette, openPalette, usePalette } from '@/components/desktop/paletteStore';
 import { PhoneBar } from '@/components/desktop/PhoneBar';
@@ -13,7 +13,7 @@ import { useKeptScroll, usePlace } from '@/components/desktop/place';
 import { PLAYER_BAR_HEIGHT, PlayerBar } from '@/components/desktop/PlayerBar';
 import { QueuePanel } from '@/components/desktop/QueuePanel';
 import { QueueSide } from '@/components/desktop/QueueSide';
-import { goToLibrary, importFiles, searchLibrary, Sidebar } from '@/components/desktop/Sidebar';
+import { goTo, goToLibrary, importFiles, searchLibrary, Sidebar } from '@/components/desktop/Sidebar';
 import { SettingsWindow } from '@/components/desktop/SettingsWindow';
 import { RAIL_W, SidebarRail } from '@/components/desktop/SidebarRail';
 import { SidebarResizer } from '@/components/desktop/SidebarResizer';
@@ -21,9 +21,11 @@ import { groupShortcut, TabBar } from '@/components/desktop/TabBar';
 import { PinnedHint } from '@/components/desktop/PinnedHint';
 import { TabsHandle } from '@/components/desktop/TabsHandle';
 import { installTooltips } from '@/components/desktop/tooltips';
+import { startProjectSync } from '@/components/editor/projectSync';
 import { useEditor } from '@/components/editor/store';
 import { FileQuestions } from '@/components/files/Questions';
 import { toggleQueue } from '@/components/queue';
+import { closeOneTab } from '@/components/desktop/lastInGroup';
 import { canGoBack, closeActive, closeListening, cycleTab, jumpToTab, newEmptyTab, openListening, pruneTabs, QUEUE_DEFAULT, QUEUE_MIN, restoreTabs, SIDEBAR_MIN, syncTabsToPath, tabBack, tabForward, toggleSidebar, toggleTabBar, useTabs } from '@/components/desktop/tabs';
 import { IconButton, Text, Touchable } from '@/components/primitives';
 import { TrackSheetProvider, useTrackSheet } from '@/components/TrackSheet';
@@ -37,6 +39,7 @@ import { usePlayer } from '@/stores/player';
 import { useUi } from '@/stores/ui';
 import { colors } from '@/theme';
 
+installFocusStyle();
 installScrollbarStyle();
 installPhoneStyle();
 
@@ -48,6 +51,7 @@ const PAGE_MIN = 460;
 
 /** In a phone's browser the player's bar pulls up a sheet, as in the app. */
 export default function AppShell() {
+  useEffect(startProjectSync, []);
   if (!isPhoneBrowser) return <DesktopShell />;
   return (
     <TrackSheetProvider>
@@ -184,7 +188,7 @@ function DesktopShell() {
             {listening ? <Listening /> : null}
           </View>
           {isDesktop ? <FileQuestions /> : null}
-          {tabsHidden ? <TabsHandle /> : null}
+          {tabsHidden && !listening ? <TabsHandle /> : null}
         </View>
         <QueueSide open={queueOpen} width={queueWidth} still={!!resizing} />
         {queueOpen ? <SidebarResizer queue width={queueWidth} max={width - PAGE_MIN - (sideOpen ? sidebarWidth : RAIL_W)} onResizing={dragEdge(true)} /> : null}
@@ -247,7 +251,7 @@ function useTabSync(path: string) {
     pruneTabs((p) => {
       const [, kind, id] = p.split('/');
       if (kind === 'track') return !!findTrack(lib, id);
-      if (kind === 'collections' && id) return collections.some((c) => c.id === id);
+      if (kind === 'collections' && id && id !== 'folders') return collections.some((c) => c.id === id);
       if (kind === 'tag') return tags.some((t) => t.id === id);
       return true;
     });
@@ -262,7 +266,13 @@ function closeActiveTab() {
   if (useUi.getState().dialog) return useUi.getState().close();
   // Settings cover the tab: close those, not a tab you can't see.
   if (useUi.getState().settings) return useUi.setState({ settings: null });
-  closeActive();
+  closeActive(closeOneTab);
+}
+
+/** ⌘E, ⌘R, ⇧⌘T and ⇧⌘F: straight to a page. */
+function placeFor(key: string, shift: boolean): string | null {
+  if (shift) return key === 't' ? '/todo' : key !== 'f' ? null : isDesktop ? '/files' : '/collections/folders';
+  return key === 'e' ? '/editor' : key === 'r' ? '/recent' : null;
 }
 
 function useShortcuts(sidebar: () => void) {
@@ -295,7 +305,7 @@ function useShortcuts(sidebar: () => void) {
           closePalette();
           return;
         }
-        if (!mod || (key !== 'f' && key !== 't' && key !== 'o' && key !== ',')) return;
+        if (!mod || !['f', 't', 'e', 'r', 'o', ','].includes(key)) return;
         closePalette();
       }
       // Settings are up: only what closes them works, not shortcuts for the page behind.
@@ -331,21 +341,24 @@ function useShortcuts(sidebar: () => void) {
         else openListening();
       } else if (mod && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key) && window.innerWidth >= SPLIT_MIN && !isPhoneBrowser) {
         if (jumpToTab(Number(e.key))) e.preventDefault();
-      } else if (mod && key === 'f') {
+      } else if (mod && !e.altKey && placeFor(key, e.shiftKey)) {
+        e.preventDefault();
+        if (!e.repeat) goTo(placeFor(key, e.shiftKey)!);
+      } else if (mod && key === 'f' && !e.shiftKey) {
         e.preventDefault();
         useTabs.setState({ listening: false });
         searchLibrary();
       } else if (mod && key === 'o') {
         e.preventDefault();
         void importFiles();
-      } else if (mod && key === 't') {
+      } else if (mod && key === 't' && !e.shiftKey) {
         e.preventDefault();
         newEmptyTab();
       } else if (mod && key === 'g' && !e.shiftKey) {
         e.preventDefault();
         groupShortcut();
-      } else if (!typing && e.key === 'Escape' && useTabs.getState().selected.length) {
-        useTabs.setState({ selected: [] });
+      } else if (!typing && e.key === 'Escape' && (useTabs.getState().selected.length || useTabs.getState().pickedGroup)) {
+        useTabs.setState({ selected: [], pickedGroup: null });
       } else if (mod && key === 'w' && !e.shiftKey) {
         // Windows (the Mac app's menu sends pocket:close-tab instead; a browser keeps ⌘W for itself).
         e.preventDefault();

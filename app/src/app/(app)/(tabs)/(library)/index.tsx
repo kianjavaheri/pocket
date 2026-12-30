@@ -1,7 +1,7 @@
 import { inkOn } from '@shared/design';
 import { STATUS_COLORS, type Track, TRACK_STATUSES, type TrackStatus } from '@shared/types';
 import { router } from 'expo-router';
-import { ArrowUpDown, CheckCheck, CircleArrowDown, CircleCheck, Cloud, ListTodo, Search, Tag as TagIcon, UserRound } from 'lucide-react-native';
+import { ArrowUpDown, CheckCheck, CircleArrowDown, CircleCheck, Cloud, ListTodo, MessageSquare, Search, Tag as TagIcon, UserRound } from 'lucide-react-native';
 import { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { FlatList, RefreshControl, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import Animated, { FadeIn } from 'react-native-reanimated';
@@ -26,6 +26,7 @@ import { openTagManager } from '@/components/TagManager';
 import { useDownloads } from '@/stores/downloads';
 import { useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
+import { newComments, useComments } from '@/stores/comments';
 import { unreadTodoCount, useTodos } from '@/stores/todos';
 import { ui } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
@@ -122,6 +123,7 @@ export default function Library() {
               <IconButton label="Search" size={44} onPress={() => setSearching(true)}>
                 <Search size={20} color={colors.text} strokeWidth={1.8} />
               </IconButton>
+              <CommentsButton />
               <TodoButton />
             </View>
           </View>
@@ -251,6 +253,20 @@ function TodoButton() {
           <Text style={styles.badgeText}>{count > 99 ? '99+' : count}</Text>
         </View>
       ) : null}
+    </IconButton>
+  );
+}
+
+/** Only while there are new ones; the rest is under Profile. */
+function CommentsButton() {
+  const count = useComments(newComments);
+  if (!count) return null;
+  return (
+    <IconButton label={`Comments, ${count} new`} size={44} onPress={() => router.push('/comments')}>
+      <MessageSquare size={20} color={colors.text} strokeWidth={1.8} />
+      <View style={styles.badge}>
+        <Text style={styles.badgeText}>{count > 99 ? '99+' : count}</Text>
+      </View>
     </IconButton>
   );
 }

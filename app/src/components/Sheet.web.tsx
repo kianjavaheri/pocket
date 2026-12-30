@@ -9,6 +9,7 @@ import { type Dialog, type MenuDialog, type SheetAction, ui, useUi } from '@/sto
 import { colors, fonts } from '@/theme';
 import { dom } from './desktop/dom';
 import { followFinger } from './fingerDrag';
+import { PhoneToast } from './PhoneToast';
 import { Button, Field, IconButton, Text, Touchable } from './primitives';
 
 /*
@@ -471,7 +472,7 @@ function ConfirmBody({ dialog, onCancel }: { dialog: Extract<Dialog, { kind: 'co
   );
 }
 
-export const Toast = ({ scope }: { scope?: string }) => (scope ? null : <Toasts />);
+export const Toast = ({ scope }: { scope?: string }) => (scope ? null : isPhoneBrowser ? <PhoneToast /> : <Toasts />);
 
 function Toasts() {
   const toast = useUi((s) => s.toast);

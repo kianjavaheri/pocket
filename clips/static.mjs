@@ -1,0 +1,2 @@
+import { createServer } from 'node:http'; import { readFileSync, existsSync, statSync } from 'node:fs'; const T={html:'text/html',js:'text/javascript',css:'text/css',ttf:'font/ttf',png:'image/png',ico:'image/x-icon',json:'application/json'};
+createServer((q,r)=>{let f='/tmp/pk/land/dist'+decodeURIComponent(new URL(q.url,'http://x').pathname);if(f.includes('..')||!existsSync(f)||statSync(f).isDirectory())f='/tmp/pk/land/dist/index.html';r.writeHead(200,{'content-type':T[f.split('.').pop()]??'application/octet-stream'});r.end(readFileSync(f))}).listen(8090);

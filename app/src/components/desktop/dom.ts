@@ -20,6 +20,15 @@ export function leaveField() {
 /** Marks an element as a window drag handle in the Tauri desktop app (no-op in a browser). */
 export const dragRegion = dom({ dataSet: { tauriDragRegion: '' } });
 
+export function installFocusStyle() {
+  if (typeof document === 'undefined' || document.getElementById('pocket-focus')) return;
+  const style = document.createElement('style');
+  style.id = 'pocket-focus';
+  // What the keyboard is on. The browser's own ring is blue. (`:where`: anything with a style of its own keeps it.)
+  style.textContent = ':where(:focus-visible) { outline: 2px solid rgba(242, 239, 230, 0.6); outline-offset: 2px; }';
+  document.head.appendChild(style);
+}
+
 /**
  * Windows (and Linux) draw classic gray scrollbars with arrow buttons. Swap them for thin overlay-style
  * thumbs that only show while the pointer is over the scrolling area. macOS already does this natively,

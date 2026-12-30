@@ -6,11 +6,12 @@ import { isPhoneBrowser } from '@/lib/device';
 import { kv } from '@/lib/storage';
 import { trackById } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
+import { ui } from '@/stores/ui';
 import { openPalette } from './paletteStore';
 
 /**
- * Tabs are songs (desktop). Everything on the left (the library, a status, a tag, a collection, to-do, the editor…) is
- * a place: it's shown without a tab, in `place`, which has a history of its own. The URL says what's on screen; going to
+ * Tabs are songs, and people, who are nowhere on the left (desktop). Everything that is there (the library, a status,
+ * a tag, a collection, to-do, the editor…) is a place: it's shown without a tab, in `place`, which has a history of its own. The URL says what's on screen; going to
  * a song opens its tab or switches to it, going to a place leaves the tabs as they are.
  */
 export interface WorkspaceTab {
@@ -86,6 +87,8 @@ interface TabsState {
   selected: string[];
   /** Group whose name is being typed on its chip (not saved). */
   editingGroup: string | null;
+  /** The group that was clicked last, until something else is: ⌘W closes it (not saved). */
+  pickedGroup: string | null;
 }
 
 export const SIDEBAR_DEFAULT = 260;
@@ -121,14 +124,30 @@ export const useTabs = create<TabsState>(() => ({
   restored: false,
   selected: [],
   editingGroup: null,
+  pickedGroup: null,
 }));
 
 /** Pages of the workspace: songs and places (settings isn't one). */
 export const isTabPath = (path: string) =>
-  path === '/' || /^\/(track|status|tag|person|collections)(\/|$)/.test(path) || path === '/recent' || path === '/review' || path === '/todo' || path === '/deleted' || path === '/editor' || path === '/files';
+  path === '/' || /^\/(track|status|tag|person|collections)(\/|$)/.test(path) || path === '/recent' || path === '/review' || path === '/todo' || path === '/comments' || path === '/deleted' || path === '/editor' || path === '/files';
 
 export const trackIdOf = (path: string) => path.match(/^\/track\/([^/]+)/)?.[1] ?? null;
-const isSong = (path: string) => trackIdOf(path) !== null;
+/** Whose page it is, however the address is written. */
+export function personOf(path: string): string | null {
+  const name = path.match(/^\/person\/([^/]+)/)?.[1];
+  if (!name) return null;
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    return name; // a % that's really in the name
+  }
+}
+const written = (path: string) => {
+  const name = personOf(path);
+  return name === null ? path : `/person/${encodeURIComponent(name)}`;
+};
+/** It's shown in a tab. */
+const hasTab = (path: string) => trackIdOf(path) !== null || personOf(path) !== null;
 
 /** What's on screen: the song's tab, or the place. */
 export const hereOf = (s: Pick<TabsState, 'tabs' | 'active' | 'place'>) => s.tabs.find((t) => t.id === s.active) ?? s.place;
@@ -216,19 +235,19 @@ export async function restoreTabs(): Promise<string | null> {
   const all = saved.tabs.map<WorkspaceTab>((t) => ({
     id: t.id,
     path: t.path && isTabPath(t.path) ? t.path : t.trackId ? `/track/${t.trackId}` : HOME,
-    back: (t.back ?? []).filter(isSong),
-    forward: (t.forward ?? []).filter(isSong),
+    back: (t.back ?? []).filter(hasTab),
+    forward: (t.forward ?? []).filter(hasTab),
     groupId: t.groupId ?? null,
     pinned: !!t.pinned,
     from: t.from,
   }));
   // Until December 2026 places had tabs too. The one that was on is where you are now.
-  const songs = all.filter((t) => isSong(t.path));
-  const emptied = new Set(all.filter((t) => !isSong(t.path) && !songs.some((x) => x.groupId === t.groupId)).map((t) => t.groupId));
+  const songs = all.filter((t) => hasTab(t.path));
+  const emptied = new Set(all.filter((t) => !hasTab(t.path) && !songs.some((x) => x.groupId === t.groupId)).map((t) => t.groupId));
   const groups = (saved.groups ?? []).filter((g) => !emptied.has(g.id));
   const last = all.find((t) => t.id === saved.active);
-  const active = last && isSong(last.path) ? last.id : PLACE;
-  const placed = (p: string) => isTabPath(p) && !isSong(p);
+  const active = last && hasTab(last.path) ? last.id : PLACE;
+  const placed = (p: string) => isTabPath(p) && !hasTab(p);
   const place = saved.place && placed(saved.place.path)
     ? { ...placeAt(saved.place.path), back: (saved.place.back ?? []).filter(placed), forward: (saved.place.forward ?? []).filter(placed) }
     : placeAt(last && placed(last.path) ? last.path : HOME);
@@ -281,7 +300,8 @@ function step(dir: 'back' | 'forward'): string | null {
 const tidied = () => (isPhoneBrowser ? { tabs: [], order: [], groups: [] } : null);
 
 /** Called whenever the route changes, so the tabs and the place mirror what's on screen. */
-export function syncTabsToPath(path: string) {
+export function syncTabsToPath(shown: string) {
+  const path = written(shown);
   const wasPopped = popped;
   popped = false;
   if (!isTabPath(path)) return; // settings etc. leave tabs alone
@@ -295,7 +315,7 @@ export function syncTabsToPath(path: string) {
     if (here.back.at(-1) === path) return void step('back');
     if (here.forward.at(-1) === path) return void step('forward');
   }
-  if (!isSong(path)) {
+  if (!hasTab(path)) {
     const { place } = s;
     justOpened = null;
     useTabs.setState({ ...tidied(), active: PLACE, place: place.path === path ? place : { ...place, path, back: [...place.back, place.path].slice(-BACK_LIMIT), forward: [] } });
@@ -321,7 +341,7 @@ function switchTo(tab: WorkspaceTab) {
   }));
 }
 
-/** A song's tab, at the right end of the strip (after any groups and tabs), or of a group. */
+/** A tab at the right end of the strip (after any groups and tabs), or of a group. */
 function addTab(path: string, activate: boolean, groupId?: string) {
   const { tabs, groups, order, active } = useTabs.getState();
   const tab: WorkspaceTab = { ...newTab(path), groupId, from: active };
@@ -367,8 +387,10 @@ export function tabForward() {
 }
 
 /** A song in a tab of its own, or the one it has already. */
-export function openTrackInNewTab(trackId: string, activate = true, groupId?: string) {
-  const path = `/track/${trackId}`;
+export const openTrackInNewTab = (trackId: string, activate = true, groupId?: string) => openInTab(`/track/${trackId}`, activate, groupId);
+
+/** The same for any page that's shown in a tab. */
+export function openInTab(path: string, activate = true, groupId?: string) {
   const existing = useTabs.getState().tabs.find((t) => t.path === path);
   if (existing) {
     if (groupId) addTabsToGroup([existing.id], groupId);
@@ -400,7 +422,7 @@ export function openTrackInGroup(trackId: string, groupId: string) {
   useTabs.setState({ ...next, groups: nextGroups, selected: [] });
 }
 
-/** Asks which song goes in it. */
+/** Asks which song (or who) goes in it. */
 export const newEmptyTab = () => openPalette({ tab: true });
 
 export function closeTab(id: string, animate = true) {
@@ -441,9 +463,10 @@ let unask: ReturnType<typeof setTimeout> | undefined;
 /** How long the second ⌘W counts. */
 const ASK_MS = 3000;
 
-/** ⌘W: closes the tab you're in. A pinned one only when it's pressed twice. */
-export function closeActive() {
+/** ⌘W: closes the group you clicked, else the tab you're in. A pinned one only when it's pressed twice. `close`: see lastInGroup.tsx. */
+export function closeActive(close: (id: string) => void) {
   const s = useTabs.getState();
+  if (s.groups.some((g) => g.id === s.pickedGroup)) return closeGroup(s.pickedGroup!);
   const tab = s.tabs.find((t) => t.id === s.active);
   if (!tab) return;
   const now = Date.now();
@@ -454,7 +477,7 @@ export function closeActive() {
     useTabs.setState({ closeAsked: tab.id });
     return;
   }
-  closeTab(tab.id);
+  close(tab.id);
 }
 
 /** Back to what was on screen (e.g. closing settings). */
@@ -528,7 +551,7 @@ export function followTrackInActiveTab(trackId: string) {
   const tab = tabs.find((t) => t.id === active);
   const nextPath = `/track/${trackId}`;
   // A song's page shows its stems in its own waveform.
-  if (!tab || tab.pinned || tab.path === nextPath || trackById(trackId)?.parentId === trackIdOf(tab.path)) return;
+  if (!tab || tab.pinned || !trackIdOf(tab.path) || tab.path === nextPath || trackById(trackId)?.parentId === trackIdOf(tab.path)) return;
   const own = tabs.find((t) => t.path === nextPath);
   if (own) return activateTab(own.id);
   useTabs.setState({ tabs: tabs.map((t) => (t.id === active ? { ...t, path: nextPath, back: [...t.back, t.path].slice(-BACK_LIMIT), forward: [] } : t)) });
@@ -677,6 +700,42 @@ export function deleteGroup(id: string) {
   const nextTabs = tabs.map((t) => (t.groupId === id ? { ...t, groupId: null } : t));
   const normalized = normalize(nextTabs, nextGroups, order.filter((o) => !(o.kind === 'group' && o.id === id)));
   useTabs.setState({ ...normalized, groups: nextGroups, closing: closing.filter((c) => c.groupId !== id) });
+}
+
+/** Clicking a group folds it or opens it, and it's the one the keys are for until you click something else. */
+export function pickGroup(id: string, fold = true) {
+  if (fold) toggleGroupCollapsed(id);
+  useTabs.setState({ pickedGroup: id, selected: [], closeAsked: null });
+}
+// Going to a tab or a page is something else.
+useTabs.subscribe((s, was) => {
+  if (s.pickedGroup && s.pickedGroup === was.pickedGroup && spotOf(s) !== spotOf(was)) useTabs.setState({ pickedGroup: null });
+});
+
+/** The group and its tabs, with a way back: it can be a lot of them at once. */
+export function closeGroup(id: string) {
+  const { tabs, groups, order, active } = useTabs.getState();
+  const group = groups.find((g) => g.id === id);
+  if (!group) return;
+  const count = tabs.filter((t) => t.groupId === id).length;
+  deleteGroup(id);
+  useTabs.setState({ pickedGroup: null });
+  if (!count) return;
+  const closed = useTabs.getState();
+  ui.toast(`Closed ${group.name ? `“${group.name}”` : 'the group'} and its ${count === 1 ? 'tab' : `${count} tabs`}`, {
+    label: 'Undo',
+    brief: true,
+    onPress: () => {
+      const now = useTabs.getState();
+      const back = tabs.filter((t) => t.groupId === id && !now.tabs.some((x) => x.path === t.path));
+      const nextGroups = [...now.groups, group];
+      // Where it was, as long as nothing else moved.
+      const same = now.order.length === closed.order.length && now.order.every((o, i) => sameStrip(o, closed.order[i]!));
+      useTabs.setState({ ...normalize([...now.tabs, ...back], nextGroups, same ? order : now.order), groups: nextGroups });
+      // You were in one of them, and haven't gone anywhere since.
+      if (spotOf(now) === spotOf(closed) && back.some((t) => t.id === active)) activateTab(active);
+    },
+  });
 }
 
 export const newTabInGroup = (groupId: string) => openPalette({ tab: true, groupId });

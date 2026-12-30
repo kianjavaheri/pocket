@@ -115,6 +115,45 @@ const jump = (a) => a.reduce((x, v, i) => (i ? Math.max(x, Math.abs(v - a[i - 1]
 const messy = m.keepParts(whole, new Map([[id(whole, 0), [[1234, 5000], [9999, 20001]]]]), of);
 ok('cuts anywhere: no click', jump((await m.samplesOf(await out(messy)))[0]) < jump(tone(220, 44100, 44100)) * 1.6);
 
+// ---- Layers
+const lanes = (e) => e.clips.map((c) => `${c.src}${c.lane ?? 0}@${Math.round(c.at * 1000) / 1000}`).join(' ');
+const over = m.moveClips(abc, [id(abc, 2)], -11, of, 1);
+is('a layer down: plays over the others', lanes(over), 'a0@0 b0@10 c1@3');
+is('the length is the longest layer', [m.totalOf(over, of), m.lanesOf(over)], [14, 2]);
+is('the first layer still closes up, the other stays where it is', lanes(m.removeClips(over, [id(over, 0)], of)), 'b0@0 c1@3');
+is('back up: into the nearest opening', lanes(m.moveClips(over, [id(over, 2)], 0, of, -1)), 'c0@0 a0@2 b0@12');
+is('never above the first or below the last', [lanes(m.moveClips(abc, [id(abc, 0)], 0, of, -3)), m.lanesOf(m.moveClips(abc, [id(abc, 0)], 0, of, 99))], [lanes(abc), m.MAX_LANES]);
+const both = m.addSources(over, [all.b], of);
+is('files go to the end of the first layer', lanes(both), 'a0@0 b0@10 b0@14 c1@3');
+is('numbers count on one layer', [m.numberOf(over, id(over, 2)), lanes(m.numberClip(over, id(over, 1), 1, of))], [1, 'b0@0 a0@4 c1@3']);
+is('copies stay together on their layers', lanes(m.cloneClips(over, [id(over, 1), id(over, 2)], of).edit), 'a0@0 b0@10 b0@14 c1@3 c1@7');
+is('the end only stops at a neighbor on the same layer', lanes(m.trimClip(m.setJoined(over, false, of), id(over, 2), 'in', 500, of)), 'a0@0 b0@10 c1@3.5');
+is('cut: both halves on that layer', lanes(m.sliceClip(over, id(over, 2), 1000, of).edit), 'a0@0 b0@10 c1@3 c1@4');
+is('which clip is at a moment', [m.clipAt(over, 3.5, of).src, m.clipAt(over, 3.5, of, (c) => c.src === 'c').src], ['a', 'c']);
+const lay = (at, more = {}) => { const e = m.addSources(m.EMPTY, [all.x, all.y], of); return m.patchClips(m.moveClips(e, [id(e, 1)], at - 1, of, 1), [id(e, 1)], more); };
+let loudest = null;
+const render = async (e, o) => { const parts = []; for await (const b of m.render(e, of, (k) => files[k], samples, { onPeak: (p) => (loudest = p), ...o })) parts.push(Buffer.from(b)); const bytes = Buffer.concat(parts); const read = async (a, b) => new Uint8Array(bytes.subarray(a, b)); return { bytes, wav: await m.readWav(bytes.length, read), read }; };
+const laid = await render(lay(0.25));
+const [sx, sy, sum] = await Promise.all([m.samplesOf(files.x), m.samplesOf(files.y), m.samplesOf(laid)]);
+is('mixed: as long and as good as the files', [laid.wav.frames, laid.wav.bits, laid.wav.rate], [44100, 16, 44100]);
+ok('mixed: the two added up', Array.from({ length: 21000 }, (_, i) => 500 + i).every((i) => Math.abs(sum[0][11025 + i] - Math.max(-1, Math.min(32767 / 32768, sx[0][11025 + i] + sy[0][i]))) < 1e-4));
+ok('mixed: alone it’s the same bytes', laid.bytes.subarray(44, 44 + 4 * 11025).equals(files.x.bytes.subarray(44, 44 + 4 * 11025)) && laid.bytes.subarray(44 + 4 * 33075).equals(files.x.bytes.subarray(44 + 4 * 33075)));
+ok('too loud is noticed', loudest > 0.9 && loudest <= 1.0001);
+{ // As other samples than the files': a 16-bit WAV, and no bigger mistakes than its last bit (and the noise on it).
+  const a = await m.samplesOf(laid);
+  for (const bits of [8, 16, 24]) {
+    const less = await render(lay(0.25), { as: { bits, float: false } });
+    const y = await m.samplesOf(less);
+    ok(`as ${bits}-bit`, less.wav.bits === bits && less.wav.frames === laid.wav.frames && y.every((c, i) => c.every((v, k) => Math.abs(v - a[i][k]) < 2.6 * 2 ** (1 - bits) + 2 ** -22)), JSON.stringify(less.wav));
+  }
+}
+await render(lay(0.25, { gain: 3 }));
+ok('by how much too', loudest > 1.7);
+const at22 = await render(lay(0.25), { rate: 22050 });
+is('at another rate', [at22.wav.rate, at22.wav.frames], [22050, 22050]);
+const pieces = m.piecesOf(lay(0.25), of, 44100);
+is('iPhone: the same two pieces, on top of each other', pieces.map((p) => [p.src, p.at, p.frames]), [['x', 0, 44100], ['y', 11025, 22050]]);
+
 // ---- Bars
 const timed = (bpm, startMs = 0, markers = []) => ({ bpm: null, bpmManual: false, bars: { bpm, beats: 4, startMs, markers } });
 all.p = src('p', 32, 1000, timed(120, 0, [{ atMs: 0, name: 'Intro' }, { atMs: 16000, name: 'Drop' }]));
@@ -127,6 +166,8 @@ is('another tempo: no count, sections stay', [bars(['p', 'r']).bpm, bars(['p', '
 is('off the beat: no count', bars(['p', 'q']).bpm, null);
 is('no bars known', bars(['b']), null);
 is('names', m.clipNames([...m.sliceClip(m.addSources(m.EMPTY, [all.p], of), 'nope', 1, of).edit.clips, m.wholeClip(all.b), { ...m.wholeClip(all.b), name: 'X' }, { ...m.wholeClip(all.b), name: 'x' }], 'T', of), ['T Intro', 'T 2', 'X', 'x (2)']);
+
+{ const e = m.addSources(m.EMPTY, [all.p, all.b], of); is('something on top doesn’t lose the bars', m.barsOf(m.moveClips(e, [e.clips[1].id], -20, of, 1), of).bpm, 120); }
 
 console.log(`edit: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

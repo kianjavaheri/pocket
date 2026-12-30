@@ -1,14 +1,16 @@
-import { ChevronLeft, ChevronRight, EyeOff, Layers, MoreHorizontal, Pin, PinOff, Plus, X } from 'lucide-react-native';
+import { ChevronLeft, ChevronRight, EyeOff, Layers, MoreHorizontal, Pin, PinOff, Plus, UserRound, X } from 'lucide-react-native';
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, TextInput, View } from 'react-native';
 
 import { Cover } from '@/components/Cover';
 import { IconButton, Text } from '@/components/primitives';
+import { nameOf } from '@/components/producers';
 import { isDesktop, isMacDesktop, modKey, shiftKeys } from '@/lib/desktop';
 import { findTrack, trackById, useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
 import { type SheetAction, ui } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
+import { closeOneTab } from './lastInGroup';
 import { dom, dragRegion, leaveField, noSelect } from './dom';
 import {
   activateTab,
@@ -16,7 +18,6 @@ import {
   canGoBack,
   canGoForward,
   closeOtherTabs,
-  closeTab,
   closeTabs,
   type ClosingTab,
   createGroup,
@@ -28,12 +29,14 @@ import {
   newEmptyTab,
   newTabInGroup,
   openingTabs,
+  personOf,
   pinTabs,
   removeFromGroup,
   type StripItem,
   tabBack,
   tabForward,
   type TabGroup,
+  pickGroup,
   toggleGroupCollapsed,
   toggleTabBar,
   toggleTabSelected,
@@ -63,7 +66,7 @@ const DIVIDER = '#2A2A30';
 const groupLabel = (g: TabGroup) => g.name || 'Unnamed group';
 const stripKey = (item: StripItem) => `${item.kind}:${item.id}`;
 
-/** The songs you have open, across the top of the workspace. Doubles as the window drag area. */
+/** The songs (and people) you have open, across the top of the workspace. Doubles as the window drag area. */
 export function TabBar({ sidebarOpen }: { sidebarOpen: boolean }) {
   const tabs = useTabs((s) => s.tabs);
   const groups = useTabs((s) => s.groups);
@@ -78,9 +81,13 @@ export function TabBar({ sidebarOpen }: { sidebarOpen: boolean }) {
 
   const tabById = new Map(tabs.map((t) => [t.id, t]));
   const groupById = new Map(groups.map((g) => [g.id, g]));
-  const hidden = useTabs((s) => s.tabsHidden);
+  // Also while the listening screen is up. Afterwards it's back, unless it was hidden before.
+  const listening = useTabs((s) => s.listening);
+  const hidden = useTabs((s) => s.tabsHidden) || listening;
+  // With the queue closed the bar goes on over its strip, to the corner of the window.
+  const toCorner = !useTabs((s) => s.queueOpen);
   /** On a Mac the window's own buttons are here while the sidebar is folded up: the bar stays then, only without tabs. */
-  const stays = isMacDesktop && !sidebarOpen;
+  const stays = isMacDesktop && !sidebarOpen && !listening;
 
   // The tab you're on is always in view, also when there are more than fit.
   useEffect(() => {
@@ -139,7 +146,7 @@ export function TabBar({ sidebarOpen }: { sidebarOpen: boolean }) {
 
   return (
     <>
-      <View {...dom({ dataSet: { tabBar: '' }, 'aria-hidden': hidden && !stays })} style={[styles.shade, hidden && !stays && (styles.away as object)]}>
+      <View {...dom({ dataSet: { tabBar: '' }, 'aria-hidden': hidden && !stays })} style={[styles.shade, toCorner && { marginRight: -RAIL_W }, hidden && !stays && (styles.away as object), listening && (styles.atOnce as object)]}>
         <View style={[styles.bar, noSelect]} {...dragRegion}>
           {/* The window's own buttons are wider than the rail under them. */}
           {isMacDesktop && !sidebarOpen ? <View style={{ width: TRAFFIC_LIGHTS_END - RAIL_W }} {...dragRegion} /> : null}
@@ -572,7 +579,7 @@ function openTabMenu(tab: WorkspaceTab) {
       label: n > 1 ? `Close ${n} tabs` : 'Close tab',
       icon: <X {...ic} />,
       separatorBefore: true,
-      onPress: () => closeTabs(ids),
+      onPress: () => (n > 1 ? closeTabs(ids) : closeOneTab(tab.id)),
     },
     ...(tabs.some((t) => !t.pinned && !ids.includes(t.id)) ? [{ label: 'Close other tabs', onPress: () => closeOtherTabs(ids) }] : []),
   ];
@@ -654,7 +661,17 @@ function MenuRow({ label, danger, onPress }: { label: string; danger?: boolean; 
 
 function GroupChip({ group, count, drop, drag }: { group: TabGroup; count: number; drop: boolean; drag: TabDrag }) {
   const editing = useTabs((s) => s.editingGroup === group.id);
+  const picked = useTabs((s) => s.pickedGroup === group.id);
   const [hover, setHover] = useState(false);
+  useEffect(() => {
+    if (!picked) return;
+    // Pressing anything else lets go of it.
+    const away = (e: PointerEvent) => {
+      if ((e.target as HTMLElement).closest?.('[data-group-id]')?.getAttribute('data-group-id') !== group.id) useTabs.setState({ pickedGroup: null });
+    };
+    window.addEventListener('pointerdown', away, true);
+    return () => window.removeEventListener('pointerdown', away, true);
+  }, [picked, group.id]);
   if (editing) return <GroupNameField group={group} />;
   const title = group.collapsed ? `${groupLabel(group)} · ${count} ${count === 1 ? 'tab' : 'tabs'} (click to show)` : groupLabel(group);
   const emptyPill = !group.name && !(group.collapsed && count);
@@ -662,9 +679,9 @@ function GroupChip({ group, count, drop, drag }: { group: TabGroup; count: numbe
     <View
       {...dom({
         // Instant toggle (0ms delay), just like Chrome; right-click for rename & colours.
-        onClick: () => {
+        onClick: (e: MouseEvent) => {
           if (drag.justDropped()) return;
-          toggleGroupCollapsed(group.id);
+          pickGroup(group.id, !e.metaKey && !e.ctrlKey);
         },
         onPointerDown: (e: PointerEvent) => {
           if (e.button === 0) e.preventDefault();
@@ -680,6 +697,7 @@ function GroupChip({ group, count, drop, drag }: { group: TabGroup; count: numbe
         dataSet: { groupId: group.id },
         role: 'button',
         'aria-expanded': !group.collapsed,
+        'aria-pressed': picked,
         title,
       })}
       style={[
@@ -688,6 +706,7 @@ function GroupChip({ group, count, drop, drag }: { group: TabGroup; count: numbe
         { backgroundColor: group.color, opacity: hover ? 0.9 : 1 },
         { outlineStyle: 'none' } as object,
         emptyPill && { paddingHorizontal: 0, width: 30 },
+        picked && { boxShadow: `0 0 0 2px ${colors.bg}, 0 0 0 3.5px ${group.color}` },
         drop && { transform: [{ scale: 1.05 }], boxShadow: `0 0 0 2px ${colors.bg}, 0 0 0 4px ${group.color}` },
       ]}>
       {group.name ? (
@@ -760,7 +779,9 @@ function Tab({
 }) {
   const { icon, title } = useTabLabel(tab.path);
   const trackId = trackIdOf(tab.path);
+  const person = personOf(tab.path);
   const playing = usePlayer((s) => {
+    if (person !== null) return s.playing && !!s.from && personOf(s.from) === person;
     const now = s.playing && trackId ? s.queue[s.index]?.trackId : undefined;
     // (One of its stems plays on its page too.)
     return !!now && (now === trackId || trackById(now)?.parentId === trackId);
@@ -780,7 +801,7 @@ function Tab({
             if (e.metaKey || e.ctrlKey) toggleTabSelected(tab.id);
             else activateTab(tab.id);
           },
-          onAuxClick: (e: MouseEvent) => e.button === 1 && closeTab(tab.id),
+          onAuxClick: (e: MouseEvent) => e.button === 1 && closeOneTab(tab.id),
           onContextMenu: (e: MouseEvent) => {
             e.preventDefault();
             openTabMenu(tab);
@@ -818,7 +839,7 @@ function Tab({
             {playing ? <View style={styles.dot} /> : null}
             {/* On every tab, only fainter: hidden, it would leave a gap before the line that follows. */}
             {closable ? (
-              <IconButton label={`Close ${title}`} size={18} onPress={() => closeTab(tab.id)}>
+              <IconButton label={`Close ${title}`} size={18} onPress={() => closeOneTab(tab.id)}>
                 <X size={11} color={hover || active ? colors.textDim : colors.textFaint} strokeWidth={2.2} />
               </IconButton>
             ) : null}
@@ -998,16 +1019,21 @@ function useTabDrag(): TabDrag {
 
 // ---------------------------------------------------------------- labels
 
-/** The cover and name of a tab's song. */
+/** The cover and name of a tab's song, or who it's about. */
 function useTabLabel(path: string): { icon: ReactNode; title: string } {
   const track = useLibrary((s) => findTrack(s, trackIdOf(path)));
+  const person = personOf(path);
+  const name = useLibrary((s) => (person === null ? '' : nameOf(person, s)));
+  if (person !== null) return { icon: <UserRound size={14} color={colors.textDim} strokeWidth={2} />, title: name };
   return { icon: track ? <Cover title={track.title} url={track.coverUrl} size={16} radius={4} /> : null, title: track?.title ?? 'Track' };
 }
 
 const styles = StyleSheet.create({
   // Slides shut like the sidebar.
-  shade: { height: TAB_BAR_HEIGHT, overflow: 'hidden', transitionProperty: 'height, visibility', transitionDuration: '200ms', transitionTimingFunction: 'ease-out' } as object,
+  shade: { height: TAB_BAR_HEIGHT, overflow: 'hidden', transitionProperty: 'height, visibility, margin-right', transitionDuration: '200ms, 200ms, 240ms', transitionTimingFunction: 'ease-out, ease-out, cubic-bezier(.2,.8,.2,1)' } as object,
   away: { height: 0, visibility: 'hidden' } as object,
+  // The cover would grow along with it.
+  atOnce: { transitionDuration: '0ms' } as object,
   tabs: { flex: 1, minWidth: 0, alignSelf: 'stretch', flexDirection: 'row', alignItems: 'center', gap: 4 },
   // Hairline separating the tab strip from the workspace below (same as the sidebar divider).
   bar: {

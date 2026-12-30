@@ -9,6 +9,7 @@ import { colors, fonts, formatDuration, playingBg } from '@/theme';
 import { openTrackActions } from './actions';
 import { Cover } from './Cover';
 import { DownloadBadge } from './DownloadControl';
+import { awayLabel, explainAway } from './localSongs';
 import { IconButton, Text, Touchable } from './primitives';
 import { RowTick, SelectionContext, usePicked, useSelecting } from './SelectMode';
 import { stemCountLabel } from './stems';
@@ -36,7 +37,7 @@ export const TrackRow = memo(function TrackRow({
 }) {
   const selection = use(SelectionContext);
   const menu = () => onMenu(track);
-  const press = () => (onPick && selection?.store.getState().selecting ? onPick(track.id) : onPress(track, index));
+  const press = () => (onPick && selection?.store.getState().selecting ? onPick(track.id) : track.onlyOn ? explainAway(track) : onPress(track, index));
   const stemCount = useLibrary((s) => (track.parentId ? 0 : s.stems.reduce((n, x) => n + (x.parentId === track.id ? 1 : 0), 0)));
   const isCurrent = usePlayer((s) => s.queue[s.index]?.trackId === track.id);
   const playing = usePlayer((s) => s.playing && s.queue[s.index]?.trackId === track.id);
@@ -45,14 +46,18 @@ export const TrackRow = memo(function TrackRow({
   const tags = track.tagIds.map((id) => allTags.find((t) => t.id === id)).filter((t) => !!t);
   const shownTags = tags.slice(0, 2);
 
+  /** Nothing in front of the length: a song without a status. */
+  const blank = !track.onlyOn && caption === undefined && track.status === 'none';
   const duration = formatDuration(track.currentVersion?.durationMs);
 
   return (
-    <SwipeToQueue id={track.id} paused={selection?.on}>
+    <SwipeToQueue id={track.id} paused={selection?.on} off={!!track.onlyOn}>
       <Row id={track.id} onPress={press} onLongPress={() => !selection?.store.getState().selecting && menu()} current={isCurrent}>
         <RowTick id={track.id} />
-        <Cover title={track.title} url={track.coverUrl} size={46} radius={7} />
-        <View style={{ flex: 1, gap: 2, marginLeft: 12 }}>
+        <View style={track.onlyOn ? AWAY : undefined}>
+          <Cover title={track.title} url={track.coverUrl} size={46} radius={7} />
+        </View>
+        <View style={[{ flex: 1, gap: 2, marginLeft: 12 }, track.onlyOn ? AWAY : null]}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
             <Text numberOfLines={1} style={{ flexShrink: 1, fontFamily: fonts.semibold, fontSize: 15, letterSpacing: -0.2, color: isCurrent ? colors.on : colors.text }}>
               {track.title}
@@ -62,9 +67,9 @@ export const TrackRow = memo(function TrackRow({
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
             <DownloadBadge track={track} />
             <Text numberOfLines={1} variant="caption" style={{ flexShrink: 1 }}>
-              {caption ?? <Text style={{ color: statusInk(track.status) }}>{statusLabel(track.status)}</Text>}
-              {duration ? ` · ${duration}` : ''}
-              {stemCount ? ` · ${stemCountLabel(stemCount)}` : ''}
+              {track.onlyOn ? awayLabel(track) : caption ?? (blank ? '' : <Text style={{ color: statusInk(track.status) }}>{statusLabel(track.status)}</Text>)}
+              {duration ? `${blank ? '' : ' · '}${duration}` : ''}
+              {stemCount ? `${blank && !duration ? '' : ' · '}${stemCountLabel(stemCount)}` : ''}
             </Text>
             {shownTags.map((t) => (
               <View key={t.id} style={[styles.tag, { backgroundColor: tint(t.color) }]}>
@@ -81,6 +86,9 @@ export const TrackRow = memo(function TrackRow({
     </SwipeToQueue>
   );
 });
+
+/** Not playable here. */
+const AWAY = { opacity: 0.5 };
 
 const openMenu = (track: Track) => openTrackActions(track);
 

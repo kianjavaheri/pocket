@@ -75,8 +75,9 @@ final class EditMixer {
           // One channel goes to both sides.
           let source = from[min(c, has - 1)]
           let dest = to[c] + Int(at - start)
-          if plain { dest.update(from: source, count: got) } else {
-            for i in 0..<got { dest[i] = source[i] * p.level(first + Int64(i)) }
+          // Added, not put: pieces on different layers play at the same time.
+          if plain { for i in 0..<got { dest[i] += source[i] } } else {
+            for i in 0..<got { dest[i] += source[i] * p.level(first + Int64(i)) }
           }
         }
         at += Int64(got)
@@ -122,6 +123,57 @@ final class EditMixer {
         }
       }
       if bytes % 2 == 1 { try file.write(contentsOf: Data([0])) }
+    } catch {
+      try? FileManager.default.removeItem(at: dest)
+      throw error
+    }
+  }
+
+  /// A WAV as a FLAC (the same sound) or an M4A at 256 kbps.
+  static func compress(_ wav: URL, to dest: URL) throws {
+    do {
+      let source = try AVAudioFile(forReading: wav)
+      let format = source.processingFormat
+      // AAC has no higher rates than these.
+      let high = format.sampleRate > 48_000 && dest.pathExtension != "flac"
+      let rate: Double = !high ? format.sampleRate : format.sampleRate.truncatingRemainder(dividingBy: 48_000) == 0 ? 48_000 : 44_100
+      var settings: [String: Any] = [AVSampleRateKey: rate, AVNumberOfChannelsKey: format.channelCount]
+      if dest.pathExtension == "flac" {
+        settings[AVFormatIDKey] = kAudioFormatFLAC
+        settings[AVEncoderBitDepthHintKey] = min(24, source.fileFormat.streamDescription.pointee.mBitsPerChannel)
+      } else {
+        settings[AVFormatIDKey] = kAudioFormatMPEG4AAC
+        settings[AVEncoderBitRateKey] = 128_000 * Int(min(2, format.channelCount))
+      }
+      let out = try AVAudioFile(forWriting: dest, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+      let turn = rate == format.sampleRate ? nil : AVAudioConverter(from: format, to: out.processingFormat)
+      let size: AVAudioFrameCount = 65_536
+      if let turn {
+        var done = false
+        while !done {
+          try autoreleasepool {
+            let to = AVAudioPCMBuffer(pcmFormat: out.processingFormat, frameCapacity: size)!
+            var problem: NSError?
+            let state = turn.convert(to: to, error: &problem) { _, status in
+              let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: size)!
+              guard source.framePosition < source.length, (try? source.read(into: buf)) != nil, buf.frameLength > 0 else { status.pointee = .endOfStream; return nil }
+              status.pointee = .haveData
+              return buf
+            }
+            if let problem { throw problem }
+            if to.frameLength > 0 { try out.write(from: to) }
+            done = state == .endOfStream || state == .error
+          }
+        }
+      } else {
+        while source.framePosition < source.length {
+          try autoreleasepool {
+            let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: size)!
+            try source.read(into: buf)
+            try out.write(from: buf)
+          }
+        }
+      }
     } catch {
       try? FileManager.default.removeItem(at: dest)
       throw error

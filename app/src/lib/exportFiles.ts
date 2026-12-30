@@ -1,4 +1,4 @@
-// The rules for files in the watched folder and its subfolders: which song a file belongs to, and what
+// The rules for files in the watched folders and their subfolders: which song a file belongs to, and what
 // happened when files moved, were copied or disappeared. No disk or server in here (see exportWatcher.ts).
 import { titleFromFilename, titleKey } from '@shared/types';
 
@@ -12,6 +12,12 @@ export const joinPath = (dir: string, name: string) => `${dir}${dir.endsWith(sep
 export const isInside = (path: string, dir: string) => path.length > dir.length && path.startsWith(dir.endsWith(sepOf(dir)) ? dir : dir + sepOf(dir));
 /** Where `path` is after `from` (it, or a folder it's in) became `to`. */
 export const pathAfter = (path: string, from: string, to: string) => (path === from ? to : isInside(path, from) ? to + path.slice(from.length) : path);
+
+/** What to call each watched folder. Two with the same name also say what they're in. */
+export function rootNames(roots: { path: string }[]): Map<string, string> {
+  const names = roots.map((r) => nameOf(r.path) || r.path);
+  return new Map(roots.map((r, i) => [r.path, names.filter((n) => n === names[i]).length > 1 ? `${names[i]} (${nameOf(dirOf(r.path)) || dirOf(r.path)})` : names[i]!]));
+}
 
 /** A name like "beat 2.wav" that isn't taken yet. */
 export function freeName(name: string, taken: (name: string) => boolean, folder = false): string {
@@ -106,13 +112,13 @@ export interface FileLite {
 }
 
 /** What happened to the files since `index` was written: a moved or renamed file is still the same one. */
-export function whatChanged(root: string, files: FileLite[], index: Index): { moves: [from: string, to: string][]; copies: [path: string, of: string][]; missing: string[]; back: string[] } {
+export function whatChanged(roots: string[], files: FileLite[], index: Index): { moves: [from: string, to: string][]; copies: [path: string, of: string][]; missing: string[]; back: string[] } {
   const here = new Map(files.map((f) => [f.path, f.sig]));
   const missing = new Map<string, string[]>();
   const present = new Map<string, string>();
   const back: string[] = [];
   for (const [p, k] of index) {
-    if (!isInside(p, root)) continue;
+    if (!roots.some((r) => isInside(p, r))) continue;
     if (here.has(p)) {
       if (k.gone) back.push(p);
       if (here.get(p) === k.sig) present.set(k.sig, p);

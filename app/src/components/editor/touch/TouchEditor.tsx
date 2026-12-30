@@ -1,26 +1,26 @@
 // The editor for a finger: the iPhone app, and phones and tablets in a browser. Computers get the full one
 // (Editor.tsx). Same projects, clips and exports underneath.
-import type * as E from '@shared/edit';
+import * as E from '@shared/edit';
 import { MoreHorizontal, Undo2 } from 'lucide-react-native';
 import { useEffect } from 'react';
-import { ActivityIndicator, Platform, ScrollView, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
 
 import { PageTitle } from '@/components/PageTitle';
 import { IconButton, Text, Touchable } from '@/components/primitives';
 import { BetaTag } from '@/components/tools/BetaTag';
+import { thisDevice } from '@/lib/uploadTo';
 import { useAuth } from '@/stores/auth';
 import { colors, fonts } from '@/theme';
 import { projectMenu, useArrivals, useQuietPlayer } from '../common';
 import { clock, wavePath, when } from '../look';
-import { loadProjects, openProject, type Project, useProjects } from '../projects';
+import { openProject, type Project, useProjects } from '../projects';
+import { onlyHere, showProjects, useProjectSync } from '../projectSync';
 import { undo, useEditor } from '../store';
 import { ExportButton } from './Export';
 import { Pick, Picks } from './Picks';
 import { Problems, Work } from './Work';
-
-const web = Platform.OS === 'web';
 
 export function TouchEditor() {
   const empty = useEditor((s) => !s.edit.sources.length && !s.edit.clips.length);
@@ -36,7 +36,8 @@ function Start() {
   const undoable = useEditor((s) => s.past.length > 0);
   const list = useProjects((s) => s.list);
   const user = useAuth((s) => s.user?.id);
-  useEffect(() => void loadProjects(), [user]);
+  useEffect(() => void showProjects(), [user]);
+  const failed = useProjectSync((s) => s.failed);
 
   if (opening.length) {
     return (
@@ -76,9 +77,7 @@ function Start() {
             <ProjectRow key={p.id} p={p} />
           ))}
           <Text variant="caption" style={styles.foot}>
-            {web
-              ? 'Projects save by themselves in this browser. It can clear them if you don’t come back for a while, so export what you want to keep.'
-              : 'Projects save by themselves and stay on this iPhone.'}
+            {failed ? `Your other devices don’t have the latest yet. ${failed}` : 'Projects save by themselves, on all your devices.'}
           </Text>
         </>
       ) : null}
@@ -96,7 +95,7 @@ function ProjectRow({ p }: { p: Project }) {
           {p.name}
         </Text>
         <Text numberOfLines={1} variant="caption" style={{ fontSize: 13 }}>
-          {clock(p.length)} · {n} {n === 1 ? 'clip' : 'clips'} · {when(p.savedAt)}
+          {clock(p.length)} · {n} {n === 1 ? 'clip' : 'clips'} · {onlyHere(p) ? `only on ${thisDevice}` : when(p.savedAt)}
         </Text>
       </View>
       <IconButton label={`More for ${p.name}`} size={44} hideTitle onPress={() => projectMenu(p)}>
@@ -110,15 +109,14 @@ function ProjectRow({ p }: { p: Project }) {
 function Shape({ p }: { p: Project }) {
   const by = new Map(p.sources.map((s) => [s.id, s]));
   const seconds = (c: E.Clip) => (c.out - c.in) / (by.get(c.src)?.rate ?? 44100);
-  const total = p.edit.clips.reduce((n, c) => n + seconds(c), 0) || 1;
-  const widths = p.edit.clips.map((c) => (seconds(c) / total) * 200);
+  const per = 200 / (p.length || 1);
+  const rows = E.lanesOf(p.edit);
   return (
     <View style={styles.shape}>
       <Svg width={76} height={44} viewBox="0 0 200 100" preserveAspectRatio="none">
-        {p.edit.clips.map((c, i) => {
+        {p.edit.clips.map((c) => {
           const s = by.get(c.src);
-          const x = widths.slice(0, i).reduce((a, b) => a + b, 0);
-          return s ? <Path key={c.id} d={wavePath(s, c, x, Math.max(2, widths[i]! - 3))} fill={s.color} /> : null;
+          return s ? <Path key={c.id} d={wavePath(s, c, c.at * per, Math.max(2, seconds(c) * per - 3))} fill={s.color} transform={rows > 1 ? `translate(0 ${(E.laneOf(c) * 100) / rows}) scale(1 ${1 / rows})` : undefined} /> : null;
         })}
       </Svg>
     </View>

@@ -16,7 +16,7 @@ const stubs = {
   '@/lib/storage': 'export const kv = { get: async () => null, set: async () => {}, remove: async () => {} };',
   '@/lib/api': `export const api = { versions: async () => [] }; export const CLIENT_ID = ${T}.client;`,
   '@/lib/live': `export const setLiveBusy = (b) => { ${T}.busy = b; }; export const setLiveHandlers = (h) => { ${T}.live = h; }; export const sendLive = (m) => ${T}.send(m);`,
-  '@/lib/deviceInfo': `export const deviceKind = 'computer'; export const deviceLabel = async () => ${T}.client;`,
+  '@/lib/whoAmI': `export const whoAmI = async () => ({ id: ${T}.client, name: ${T}.client, kind: 'computer' });`,
   '@/lib/uploadTo': "export const thisDevice = 'this computer';",
   '@/lib/localLibrary': "export const isLocalId = (id) => !!id && id.startsWith('local-');",
   '@/lib/engine': `const t = ${T}; const at = () => t.at + (t.playing ? (Date.now() - t.since) / 1000 : 0);
@@ -28,6 +28,7 @@ const stubs = {
   '@/lib/history': 'export const markPlayed = () => {};',
   '@/lib/measure': 'export const patchFrom = () => null;',
   './downloads': 'export const setInUse = () => {}; export const useDownloads = { getState: () => ({ olderCopy: () => null, localUri: () => null }) };',
+  './comments': 'export const commentCame = () => {};',
   './ui': `export const ui = { toast(m) { ${T}.toasts.push(m); } };`,
   './library': `import { create } from 'zustand'; const t = ${T}; export const useLibrary = create((set) => ({ tracks: t.tracks, stems: [], ensureFresh: async () => {}, refresh: async () => { t.refreshed = true; if (t.later) set({ tracks: t.later }); } }));
     export const findTrack = (s, id) => s.tracks.find((x) => x.id === id); export const trackById = (id) => findTrack(useLibrary.getState(), id);`,

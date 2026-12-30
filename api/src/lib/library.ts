@@ -1,9 +1,11 @@
-import type { BarInfo, Library, Pack, Tag, Track, TrackStatus, TrackVersion } from "../../../shared/types.ts";
+import type { BarInfo, DeviceSong, Library, Pack, Tag, Track, TrackStatus, TrackVersion } from "../../../shared/types.ts";
 import { signMediaUrl } from "./media.ts";
 
 export interface Ctx {
 	env: Env;
 	origin: string;
+	/** The app knows songs can have no status (older ones break on it, and see "Idea"). */
+	noStatus?: boolean;
 }
 
 export interface VersionRow {
@@ -57,6 +59,7 @@ export interface TrackRow {
 	samples?: string | null;
 	status: TrackStatus;
 	status_auto: number;
+	no_status?: number;
 	parent_id: string | null;
 	suggested_parent_id: string | null;
 	stem_lock: number;
@@ -97,6 +100,9 @@ async function cover(ctx: Ctx, key: string | null): Promise<string | null> {
 	return key ? signMediaUrl(ctx.origin, ctx.env.MEDIA_SECRET, key) : null;
 }
 
+/** From [[filename, name], …]: each once. */
+const fileNames = (json: string) => [...new Set((JSON.parse(json) as (string | null)[][]).flat().filter((x): x is string => !!x))];
+
 /** Load tracks (optionally a single one) for a user, fully hydrated. */
 export async function loadTracks(ctx: Ctx, userId: string, trackId?: string): Promise<Track[]> {
 	const { DB } = ctx.env;
@@ -105,7 +111,9 @@ export async function loadTracks(ctx: Ctx, userId: string, trackId?: string): Pr
 
 	const [tracks, versions, counts, tags] = await DB.batch([
 		DB.prepare(
-			`SELECT t.*, EXISTS (SELECT 1 FROM tracks p WHERE p.id = t.suggested_parent_id AND p.parent_id IS NULL AND p.current_version_id IS NOT NULL) AS suggestion_ok
+			`SELECT t.*, (SELECT v.filename FROM track_versions v WHERE v.track_id = t.id AND v.status = 'ready' ORDER BY v.version_number DESC LIMIT 1) AS latest_file,
+			 (SELECT json_group_array(json_array(v.filename, v.name)) FROM track_versions v WHERE v.track_id = t.id AND v.status = 'ready') AS files,
+			 EXISTS (SELECT 1 FROM tracks p WHERE p.id = t.suggested_parent_id AND p.parent_id IS NULL AND p.current_version_id IS NOT NULL) AS suggestion_ok
 			 FROM tracks t WHERE t.user_id = ?1 ${filter} ORDER BY t.updated_at DESC`,
 		).bind(...params),
 		DB.prepare(
@@ -129,16 +137,18 @@ export async function loadTracks(ctx: Ctx, userId: string, trackId?: string): Pr
 		tagsByTrack.set(r.track_id, list);
 	}
 
-	const rows = (tracks!.results as unknown as (TrackRow & { suggestion_ok: number })[]).filter((t) => t.current_version_id);
+	const rows = (tracks!.results as unknown as (TrackRow & { suggestion_ok: number; latest_file: string | null; files: string })[]).filter((t) => t.current_version_id);
 	return Promise.all(
 		rows.map(async (t) => {
 			const v = t.current_version_id ? versionById.get(t.current_version_id) : undefined;
 			return {
 				id: t.id,
 				title: t.title,
-				status: t.status ?? "idea",
+				status: t.no_status && ctx.noStatus ? "none" : (t.status ?? "idea"),
 				statusAuto: t.status_auto !== 0,
 				currentVersion: v ? await toVersion(ctx, v) : null,
+				latestFile: t.latest_file,
+				...((countByTrack.get(t.id) ?? 0) > 1 ? { files: fileNames(t.files) } : {}),
 				versionCount: countByTrack.get(t.id) ?? 0,
 				tagIds: tagsByTrack.get(t.id) ?? [],
 				coverUrl: await cover(ctx, t.cover_key),
@@ -172,14 +182,20 @@ export async function loadPacks(ctx: Ctx, userId: string, packId?: string): Prom
 	const [packs, items] = await DB.batch([
 		DB.prepare(`SELECT * FROM packs p WHERE p.user_id = ?1 ${filter} ORDER BY p.updated_at DESC`).bind(...params),
 		DB.prepare(
-			`SELECT pt.pack_id, pt.track_id FROM pack_tracks pt JOIN packs p ON p.id = pt.pack_id
-			 WHERE p.user_id = ?1 ${filter} ORDER BY pt.position`,
+			`SELECT pt.pack_id, pt.track_id, pt.position, 0 AS away FROM pack_tracks pt JOIN packs p ON p.id = pt.pack_id
+			 WHERE p.user_id = ?1 ${filter}
+			 UNION ALL
+			 SELECT pd.pack_id, pd.song_id, pd.position, 1 FROM pack_device_songs pd JOIN packs p ON p.id = pd.pack_id
+			 JOIN device_songs d ON d.user_id = p.user_id AND d.id = pd.song_id AND d.hidden = 0
+			 WHERE p.user_id = ?1 ${filter}
+			 ORDER BY 3`,
 		).bind(...params),
 	]);
-	const byPack = new Map<string, string[]>();
-	for (const r of items!.results as { pack_id: string; track_id: string }[]) {
-		const list = byPack.get(r.pack_id) ?? [];
-		list.push(r.track_id);
+	const byPack = new Map<string, { all: string[]; cloud: string[] }>();
+	for (const r of items!.results as { pack_id: string; track_id: string; away: number }[]) {
+		const list = byPack.get(r.pack_id) ?? { all: [], cloud: [] };
+		list.all.push(r.track_id);
+		if (!r.away) list.cloud.push(r.track_id);
 		byPack.set(r.pack_id, list);
 	}
 	type PackRow = { id: string; name: string; description: string; cover_key: string | null; created_at: number; updated_at: number };
@@ -188,7 +204,9 @@ export async function loadPacks(ctx: Ctx, userId: string, packId?: string): Prom
 			id: p.id,
 			name: p.name,
 			description: p.description,
-			trackIds: byPack.get(p.id) ?? [],
+			// Apps from before device-only songs could be in here only know the ones in the cloud.
+			trackIds: byPack.get(p.id)?.cloud ?? [],
+			order: byPack.get(p.id)?.all ?? [],
 			coverUrl: await cover(ctx, p.cover_key),
 			createdAt: p.created_at,
 			updatedAt: p.updated_at,
@@ -197,8 +215,16 @@ export async function loadPacks(ctx: Ctx, userId: string, packId?: string): Prom
 }
 
 export async function loadLibrary(ctx: Ctx, userId: string): Promise<Library> {
-	const [tracks, tags, packs] = await Promise.all([loadTracks(ctx, userId), loadTags(ctx.env, userId), loadPacks(ctx, userId)]);
-	return { tracks, tags, packs, serverTime: Date.now() };
+	const [tracks, tags, packs, deviceSongs, files] = await Promise.all([loadTracks(ctx, userId), loadTags(ctx.env, userId), loadPacks(ctx, userId), loadDeviceSongs(ctx.env, userId), ctx.env.DB.prepare("SELECT COALESCE(SUM(size_bytes), 0) AS n FROM project_files WHERE user_id = ?").bind(userId).first<{ n: number }>()]);
+	return { tracks, tags, packs, deviceSongs, projectBytes: files?.n ?? 0, serverTime: Date.now() };
+}
+
+/** Songs in collections that are only on one device. */
+async function loadDeviceSongs(env: Env, userId: string): Promise<DeviceSong[]> {
+	const { results } = await env.DB.prepare("SELECT id, title, artist, duration_ms, device_id, device_name, hidden FROM device_songs WHERE user_id = ?")
+		.bind(userId)
+		.all<{ id: string; title: string; artist: string | null; duration_ms: number | null; device_id: string; device_name: string; hidden: number }>();
+	return results.map((r) => ({ id: r.id, title: r.title, artist: r.artist, durationMs: r.duration_ms, deviceId: r.device_id, deviceName: r.device_name, ...(r.hidden ? { hidden: true } : {}) }));
 }
 
 /** Delete R2 objects in chunks (R2 delete accepts up to 1000 keys). */

@@ -13,7 +13,7 @@ import { scheduleOnRN } from 'react-native-worklets';
 import { haptic, Text } from '@/components/primitives';
 import { colors, coverBg, fonts } from '@/theme';
 import { LOUD_RATE, loudOf, type Source, sourceOf } from '../sources';
-import { change, useEditor } from '../store';
+import { change, layerOf, useEditor } from '../store';
 import { type Playhead, SLIDE } from './playhead';
 
 export const STRIP_H = 116;
@@ -44,6 +44,12 @@ interface Trim {
   from: number;
   length: number;
 }
+/** Where a layer is in the strip. One by itself has all of it. */
+function rowOf(lane: number, lanes: number) {
+  const gap = lanes > 1 ? 3 : 0;
+  const high = (STRIP_H - 6 - gap * (lanes - 1)) / lanes;
+  return { top: 6 + lane * (high + gap), high };
+}
 /** Pieces of 2^level seconds, from the first to the last one on screen. */
 interface Window {
   level: number;
@@ -64,6 +70,7 @@ export function Strip({ edit, current, playhead, onTrimming }: { edit: E.Edit; c
   const { head, zoom, grab, letGo, goTo } = playhead;
   const [width, setWidth] = useState(0);
   const total = E.totalOf(edit, sourceOf);
+  const lanes = E.lanesOf(edit);
   const lowest = minZoom(width, total);
   const [shown, setShown] = useState<Window>({ level: 0, first: 0, last: -1 });
   const trim = useSharedValue<Trim | null>(null);
@@ -155,14 +162,22 @@ export function Strip({ edit, current, playhead, onTrimming }: { edit: E.Edit; c
       zoom.set(Math.max(lowest, Math.min(MAX_ZOOM, from.get() * e.scale)));
     },
   });
-  const tapped = (t: number) => goTo(lineAt(t));
+  const tapped = (t: number, y: number) => {
+    // On another layer: that's the one to work on now.
+    const lane = Math.max(0, Math.min(lanes - 1, Math.floor(((y - 6) / (STRIP_H - 6)) * lanes)));
+    if (lanes > 1 && lane !== layerOf(edit, useEditor.getState().layer) && edit.clips.some((c) => E.laneOf(c) === lane && t >= c.at && t < E.endOf(c, sourceOf))) {
+      haptic();
+      useEditor.setState({ layer: lane });
+    }
+    goTo(lineAt(t));
+  };
   const tap = useTapGesture({
     maxDuration: 300,
     maxDistance: STILL,
     onActivate: (e) => {
       'worklet';
       const t = head.get() + (e.x - width / 2) / zoom.get();
-      if (t >= 0 && t <= total) scheduleOnRN(tapped, t);
+      if (t >= 0 && t <= total) scheduleOnRN(tapped, t, e.y);
     },
   });
   const touch = useSimultaneousGestures(pan, pinch, tap);
@@ -200,9 +215,9 @@ export function Strip({ edit, current, playhead, onTrimming }: { edit: E.Edit; c
     <View onLayout={(e) => setWidth(e.nativeEvent.layout.width)} style={styles.strip}>
       {width ? (
         <Animated.View style={[styles.slide, sliding]}>
-          {edit.clips.map((c, i) =>
+          {edit.clips.map((c) =>
             c.id === current?.id || (E.endOf(c, sourceOf) >= a && c.at <= b) ? (
-              <Block key={c.id} clip={c} number={i + 1} count={edit.clips.length} on={c.id === current?.id} shown={shown} width={width} head={head} zoom={zoom} trim={trim} onTrimming={onTrimming} onTrimmed={trimmed} grab={grab} goTo={goTo} />
+              <Block key={c.id} clip={c} number={E.numberOf(edit, c.id)} count={edit.clips.length} lanes={lanes} on={c.id === current?.id} shown={shown} width={width} head={head} zoom={zoom} trim={trim} onTrimming={onTrimming} onTrimmed={trimmed} grab={grab} goTo={goTo} />
             ) : null,
           )}
         </Animated.View>
@@ -221,6 +236,8 @@ interface BlockProps {
   clip: E.Clip;
   number: number;
   count: number;
+  /** How many layers there are. */
+  lanes: number;
   /** Under the line. */
   on: boolean;
   shown: Window;
@@ -235,7 +252,7 @@ interface BlockProps {
   goTo: (t: number) => void;
 }
 
-function Block({ clip, number, count, on, shown, width, head, zoom, trim, onTrimming, onTrimmed, grab, goTo }: BlockProps) {
+function Block({ clip, number, count, lanes, on, shown, width, head, zoom, trim, onTrimming, onTrimmed, grab, goTo }: BlockProps) {
   const { id, gain, fadeIn, fadeOut } = clip;
   const s = sourceOf(clip.src);
   const from = clip.in / s.rate;
@@ -255,6 +272,7 @@ function Block({ clip, number, count, on, shown, width, head, zoom, trim, onTrim
     return { transform: [{ translateX: -(t?.id === id ? t.from : from) * zoom.get() }] };
   });
 
+  const { top, high } = rowOf(E.laneOf(clip), lanes);
   const step = 2 ** shown.level;
   // Of the one being trimmed also what was cut away: it comes back when you drag.
   const [lo, hi] = on ? [0, s.frames / s.rate] : [from, from + length];
@@ -264,23 +282,23 @@ function Block({ clip, number, count, on, shown, width, head, zoom, trim, onTrim
 
   return (
     <Animated.View pointerEvents="box-none" style={[styles.block, { zIndex: on ? 1 : 0 }, place]}>
-      <View style={[styles.body, { backgroundColor: coverBg(s.color), opacity: on ? 1 : 0.55 }]}>
-        <Animated.View style={[styles.inside, inside]}>
-          <View style={[styles.inside, { transform: [{ scaleY: Math.min(1.6, gain) }] }]}>
+      <View style={[styles.body, { top, height: high, backgroundColor: coverBg(s.color), opacity: on ? 1 : 0.55 }]}>
+        <Animated.View style={[styles.inside, { top: (high - STRIP_H) / 2 }, inside]}>
+          <View style={[styles.inside, { top: 0, transform: [{ scaleY: (Math.min(1.6, gain) * high) / (STRIP_H - 6) }] }]}>
             {tiles.map((k) => (
               <Tile key={`${shown.level}:${k}`} source={s} k={k} step={step} zoom={zoom} />
             ))}
           </View>
         </Animated.View>
-        {fadeIn ? <Fade seconds={fadeIn} zoom={zoom} /> : null}
-        {fadeOut ? <Fade seconds={fadeOut} zoom={zoom} out /> : null}
-        {count > 1 ? (
-          <View style={[styles.number, { backgroundColor: s.color }]}>
+        {fadeIn ? <Fade seconds={fadeIn} zoom={zoom} high={high} /> : null}
+        {fadeOut ? <Fade seconds={fadeOut} zoom={zoom} high={high} out /> : null}
+        {count > 1 && high >= 24 ? (
+          <View style={[styles.number, high < 40 && { top: (high - 18) / 2 }, { backgroundColor: s.color }]}>
             <Text style={styles.numberText}>{number}</Text>
           </View>
         ) : null}
       </View>
-      {on ? <View pointerEvents="none" style={styles.edge} /> : null}
+      {on ? <View pointerEvents="none" style={[styles.edge, { top, height: high }]} /> : null}
       {on ? (
         <>
           <Grip edge="in" clip={clip} source={s} at={at} width={width} head={head} zoom={zoom} trim={trim} onTrimming={onTrimming} onTrimmed={onTrimmed} grab={grab} goTo={goTo} />
@@ -335,11 +353,11 @@ function drawTile(s: Source, k: number, step: number) {
 
 const FADE_W = 100;
 /** What a fade takes away, darkened. */
-function Fade({ seconds, zoom, out }: { seconds: number; zoom: SharedValue<number>; out?: boolean }) {
+function Fade({ seconds, zoom, high, out }: { seconds: number; zoom: SharedValue<number>; high: number; out?: boolean }) {
   const place = useAnimatedStyle(() => ({ transform: [{ scaleX: (seconds * zoom.get()) / FADE_W }] }));
   return (
     <Animated.View pointerEvents="none" style={[styles.fade, out ? { right: 0, transformOrigin: '100% 50%' } : { left: 0, transformOrigin: '0% 50%' }, place]}>
-      <Svg width={FADE_W} height={STRIP_H} viewBox={`0 0 ${FADE_W} ${STRIP_H}`} preserveAspectRatio="none">
+      <Svg width={FADE_W} height={high} viewBox={`0 0 ${FADE_W} ${STRIP_H}`} preserveAspectRatio="none">
         <Path d={out ? `M0 0H${FADE_W}V${STRIP_H}z` : `M${FADE_W} 0H0V${STRIP_H}z`} fill="rgba(0,0,0,0.6)" />
       </Svg>
     </Animated.View>
@@ -461,9 +479,9 @@ const styles = StyleSheet.create({
   line: { position: 'absolute', left: '50%', marginLeft: -1, top: 0, width: 2, height: STRIP_H, backgroundColor: colors.text, alignItems: 'center', boxShadow: '0 0 6px rgba(0,0,0,0.6)' },
   lineTop: { width: 10, height: 10, borderRadius: 5, marginTop: -4, backgroundColor: colors.text },
   block: { position: 'absolute', left: 0, top: 0, height: STRIP_H + GRIP_ROOM },
-  body: { position: 'absolute', left: 0, right: 0, top: 6, height: STRIP_H - 6, borderRadius: 10, borderCurve: 'continuous', overflow: 'hidden' },
-  edge: { position: 'absolute', left: 0, right: 0, top: 6, height: STRIP_H - 6, borderRadius: 10, borderCurve: 'continuous', borderWidth: 2, borderColor: colors.accent },
-  inside: { position: 'absolute', left: 0, top: -3, width: 1, height: STRIP_H },
+  body: { position: 'absolute', left: 0, right: 0, borderRadius: 10, borderCurve: 'continuous', overflow: 'hidden' },
+  edge: { position: 'absolute', left: 0, right: 0, borderRadius: 10, borderCurve: 'continuous', borderWidth: 2, borderColor: colors.accent },
+  inside: { position: 'absolute', left: 0, width: 1, height: STRIP_H },
   tile: { position: 'absolute', left: 0, top: 0, width: TILE, height: STRIP_H, transformOrigin: '0% 50%' },
   fade: { position: 'absolute', top: 0, width: FADE_W, height: STRIP_H },
   number: { position: 'absolute', left: 7, top: 7, minWidth: 18, height: 18, paddingHorizontal: 5, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },

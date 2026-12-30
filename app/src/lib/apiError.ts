@@ -4,6 +4,8 @@ export class ApiError extends Error {
     public status: number,
     public code: string,
     message: string,
+    /** Whatever else the server said. */
+    public data?: unknown,
   ) {
     super(message);
   }

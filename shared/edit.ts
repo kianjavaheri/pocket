@@ -30,12 +30,14 @@ export interface Clip {
 	fadeOut: number;
 	muted?: boolean;
 	name?: string;
+	/** Which layer it's on. Layers play together; none is the first one. */
+	lane?: number;
 }
 
 export interface Edit {
-	/** Always in the order they play. */
+	/** Layer by layer, and in each always in the order they play. */
 	clips: Clip[];
-	/** No gaps: every clip starts where the one before it ends. */
+	/** No gaps: on the first layer every clip starts where the one before it ends. The others lie on top of it, wherever they're put. */
 	joined: boolean;
 	/** The files brought in, in order. */
 	sources: string[];
@@ -45,6 +47,7 @@ export const EMPTY: Edit = { clips: [], joined: true, sources: [] };
 /** Seconds. Shorter clips can't be heard or grabbed. */
 export const MIN_CLIP = 0.02;
 export const MAX_CLIPS = 500;
+export const MAX_LANES = 8;
 /** Fade on an edge that was cut, so it can't click. */
 export const EDGE = 0.002;
 
@@ -55,38 +58,42 @@ export const lengthOf = (c: Clip, of: SourceOf) => (c.out - c.in) / of(c.src).ra
 export const endOf = (c: Clip, of: SourceOf) => c.at + lengthOf(c, of);
 export const totalOf = (e: Edit, of: SourceOf) => e.clips.reduce((t, c) => Math.max(t, endOf(c, of)), 0);
 
+export const laneOf = (c: Clip) => c.lane ?? 0;
+export const lanesOf = (e: Edit) => e.clips.reduce((n, c) => Math.max(n, laneOf(c) + 1), 1);
+export const inLane = (e: Edit, lane: number) => e.clips.filter((c) => laneOf(c) === lane);
+/** The first layer when it's kept without gaps. Clips there have no place of their own, only an order. */
+const isJoined = (e: Edit, lane: number) => e.joined && lane === 0;
+
 /** Closes the gaps, or (with gaps allowed) pushes clips on top of each other apart. `moved` ones get their spot. */
 function tidy(e: Edit, of: SourceOf, moved?: Set<string>): Edit {
+	return { ...e, clips: Array.from({ length: lanesOf(e) }, (_, l) => (isJoined(e, l) ? close(inLane(e, l), of) : spread(inLane(e, l), of, moved))).flat() };
+}
+function close(clips: Clip[], of: SourceOf): Clip[] {
 	let t = 0;
-	if (e.joined) {
-		return {
-			...e,
-			clips: e.clips.map((c) => {
-				const at = t;
-				t += lengthOf(c, of);
-				return c.at === at ? c : { ...c, at };
-			}),
-		};
-	}
-	const key = new Map(e.clips.map((c) => [c.id, c.at]));
+	return clips.map((c) => {
+		const at = t;
+		t += lengthOf(c, of);
+		return c.at === at ? c : { ...c, at };
+	});
+}
+function spread(clips: Clip[], of: SourceOf, moved?: Set<string>): Clip[] {
+	let t = 0;
+	const key = new Map(clips.map((c) => [c.id, c.at]));
 	if (moved) {
 		// Dropped on the first half of a clip: goes before it. On the second half: after it.
-		for (const p of e.clips) {
+		for (const p of clips) {
 			if (moved.has(p.id)) continue;
-			const m = e.clips.find((x) => moved.has(x.id) && x.at > p.at && x.at < p.at + lengthOf(p, of) / 2);
+			const m = clips.find((x) => moved.has(x.id) && x.at > p.at && x.at < p.at + lengthOf(p, of) / 2);
 			if (m) key.set(p.id, m.at + 1e-6);
 		}
 	}
-	const sorted = [...e.clips].sort((a, b) => key.get(a.id)! - key.get(b.id)! || Number(moved?.has(b.id) ?? 0) - Number(moved?.has(a.id) ?? 0));
-	return {
-		...e,
-		clips: sorted.map((c) => {
-			// A hair of overlap is rounding, not two clips in one spot.
-			const at = c.at < t - 1e-7 ? t : Math.max(0, c.at);
-			t = at + lengthOf(c, of);
-			return at === c.at ? c : { ...c, at };
-		}),
-	};
+	const sorted = [...clips].sort((a, b) => key.get(a.id)! - key.get(b.id)! || Number(moved?.has(b.id) ?? 0) - Number(moved?.has(a.id) ?? 0));
+	return sorted.map((c) => {
+		// A hair of overlap is rounding, not two clips in one spot.
+		const at = c.at < t - 1e-7 ? t : Math.max(0, c.at);
+		t = at + lengthOf(c, of);
+		return at === c.at ? c : { ...c, at };
+	});
 }
 
 const patch = (e: Edit, id: string, p: Partial<Clip>): Edit => ({ ...e, clips: e.clips.map((c) => (c.id === id ? { ...c, ...p } : c)) });
@@ -97,10 +104,10 @@ export const patchClips = (e: Edit, ids: Iterable<string>, p: Partial<Clip>): Ed
 
 export const wholeClip = (s: EditSource, at = 0): Clip => ({ id: newId(), src: s.id, in: 0, out: s.frames, at, gain: 1, fadeIn: 0, fadeOut: 0 });
 
-/** Puts files at the end of the track, whole. */
+/** Puts files at the end of the first layer, whole. */
 export function addSources(e: Edit, added: EditSource[], of: SourceOf): Edit {
 	const clips = [...e.clips];
-	let at = totalOf(e, of);
+	let at = totalOf({ ...e, clips: inLane(e, 0) }, of);
 	for (const s of added) {
 		clips.push(wholeClip(s, at));
 		at += s.frames / s.rate;
@@ -125,74 +132,93 @@ function slotFor(others: Clip[], left: number, of: SourceOf): number {
 	return openings.reduce((best, t, i) => (Math.abs(t - left) < Math.abs(openings[best]! - left) ? i : best), 0);
 }
 
-/** Drags clips by some seconds. The others make room. */
-export function moveClips(e: Edit, ids: Iterable<string>, by: number, of: SourceOf): Edit {
+/** Puts clips in where their `at` says. On a first layer without gaps they go into the nearest opening, in a row. */
+function putIn(e: Edit, clips: Clip[], of: SourceOf): Edit {
+	const ids = new Set(clips.map((c) => c.id));
+	const base = inLane(e, 0);
+	const first = clips.find((c) => laneOf(c) === 0);
+	const i = e.joined && first ? slotFor(base, first.at, of) : 0;
+	return tidy({ ...e, clips: [...base.slice(0, i), ...clips, ...base.slice(i), ...e.clips.filter((c) => laneOf(c) > 0)] }, of, ids);
+}
+
+/** Drags clips by some seconds, and `down` some layers. The others make room. */
+export function moveClips(e: Edit, ids: Iterable<string>, by: number, of: SourceOf, down = 0): Edit {
 	const set = new Set(ids);
 	const mine = e.clips.filter((c) => set.has(c.id));
 	if (!mine.length) return e;
 	const shift = Math.max(by, -Math.min(...mine.map((c) => c.at)));
-	if (e.joined) {
-		const others = e.clips.filter((c) => !set.has(c.id));
-		const i = slotFor(others, mine[0]!.at + shift, of);
-		return tidy({ ...e, clips: [...others.slice(0, i), ...mine, ...others.slice(i)] }, of);
-	}
-	return tidy({ ...e, clips: e.clips.map((c) => (set.has(c.id) ? { ...c, at: c.at + shift } : c)) }, of, set);
+	const lanes = mine.map(laneOf);
+	const to = Math.max(-Math.min(...lanes), Math.min(MAX_LANES - 1 - Math.max(...lanes), down));
+	const moved = mine.map((c) => ({ ...c, at: c.at + shift, ...(to ? { lane: laneOf(c) + to || undefined } : null) }));
+	return putIn({ ...e, clips: e.clips.filter((c) => !set.has(c.id)) }, moved, of);
 }
 
-/** Copies, right behind the last one copied. Tells which ones are new. */
+/** Copies, right behind the ones copied. Tells which ones are new. */
 export function cloneClips(e: Edit, ids: Iterable<string>, of: SourceOf): { edit: Edit; ids: string[] } {
 	const set = new Set(ids);
 	const from = e.clips.filter((c) => set.has(c.id));
-	return pasteClips(e, from, e.clips.findLastIndex((c) => set.has(c.id)) + 1, of);
+	if (!from.length) return { edit: e, ids: [] };
+	// They stay together: as far along as the layer that needs it most. (Without gaps, the first layer decides.)
+	const lanes = [...new Set(from.map(laneOf))];
+	const by = (isJoined(e, lanes[0]!) ? [0] : lanes).map((l) => {
+		const mine = from.filter((c) => laneOf(c) === l);
+		return endOf(mine[mine.length - 1]!, of) - mine[0]!.at;
+	});
+	return pasteClips(e, from, Math.min(...from.map((c) => c.at)) + Math.max(...by), of);
 }
-/** Puts copies of these clips in, before the clip at `index`. Later clips move along. */
-export function pasteClips(e: Edit, from: Clip[], index: number, of: SourceOf): { edit: Edit; ids: string[] } {
+/** Puts copies of these clips in from `start` on, on their own layers. Later clips move along. */
+export function pasteClips(e: Edit, from: Clip[], start: number, of: SourceOf): { edit: Edit; ids: string[] } {
 	if (!from.length || e.clips.length + from.length > MAX_CLIPS) return { edit: e, ids: [] };
-	const before = e.clips[index - 1];
-	const start = before ? endOf(before, of) : 0;
-	const first = from[0]!.at;
+	const first = Math.min(...from.map((c) => c.at));
 	const made = from.map((c) => ({ ...c, id: newId(), at: start + c.at - first }));
-	const ids = made.map((c) => c.id);
-	return { edit: tidy({ ...e, clips: [...e.clips.slice(0, index), ...made, ...e.clips.slice(index)], sources: [...new Set([...e.sources, ...made.map((c) => c.src)])] }, of, new Set(ids)), ids };
+	return { edit: putIn({ ...e, sources: [...new Set([...e.sources, ...made.map((c) => c.src)])] }, made, of), ids: made.map((c) => c.id) };
 }
 
-/** Gives a clip a number (1 = plays first). The others keep their order. */
+/** Gives a clip a number (1 = plays first on its layer). The others keep their order. */
 export function numberClip(e: Edit, id: string, n: number, of: SourceOf): Edit {
 	const c = e.clips.find((x) => x.id === id);
 	if (!c) return e;
-	const others = e.clips.filter((x) => x.id !== id);
+	const lane = laneOf(c);
+	const were = inLane(e, lane);
+	const others = were.filter((x) => x.id !== id);
 	const i = Math.max(0, Math.min(others.length, Math.round(n) - 1));
 	const clips = [...others.slice(0, i), c, ...others.slice(i)];
-	if (e.joined) return tidy({ ...e, clips }, of);
+	const rest = e.clips.filter((x) => laneOf(x) !== lane);
+	if (isJoined(e, lane)) return tidy({ ...e, clips: [...clips, ...rest] }, of);
 	// The gaps stay where they were: after the first, second, third clip…
-	const gaps = e.clips.map((x, k) => x.at - (k ? endOf(e.clips[k - 1]!, of) : 0));
+	const gaps = were.map((x, k) => x.at - (k ? endOf(were[k - 1]!, of) : 0));
 	let t = 0;
-	return {
-		...e,
-		clips: clips.map((x, k) => {
-			const at = t + gaps[k]!;
-			t = at + lengthOf(x, of);
-			return { ...x, at };
-		}),
-	};
+	const placed = clips.map((x, k) => {
+		const at = t + gaps[k]!;
+		t = at + lengthOf(x, of);
+		return { ...x, at };
+	});
+	return tidy({ ...e, clips: [...placed, ...rest] }, of);
 }
+/** Its number on its layer. */
+export const numberOf = (e: Edit, id: string) => {
+	const c = e.clips.find((x) => x.id === id);
+	return c ? inLane(e, laneOf(c)).indexOf(c) + 1 : 0;
+};
 
 /** Moves one end of a clip to a sample of its file. Never past the file, the other end, or a neighbour. */
 export function trimClip(e: Edit, id: string, edge: "in" | "out", frame: number, of: SourceOf): Edit {
-	const i = e.clips.findIndex((c) => c.id === id);
-	const c = e.clips[i];
+	const c = e.clips.find((x) => x.id === id);
 	if (!c) return e;
+	const lane = inLane(e, laneOf(c));
+	const i = lane.indexOf(c);
+	const joined = isJoined(e, laneOf(c));
 	const s = of(c.src);
 	const min = Math.ceil(MIN_CLIP * s.rate);
 	if (edge === "in") {
 		let low = 0;
-		if (!e.joined) low = Math.max(0, c.in - Math.floor((c.at - (i ? endOf(e.clips[i - 1]!, of) : 0)) * s.rate + 1e-6));
+		if (!joined) low = Math.max(0, c.in - Math.floor((c.at - (i ? endOf(lane[i - 1]!, of) : 0)) * s.rate + 1e-6));
 		const to = Math.max(low, Math.min(c.out - min, Math.round(frame)));
 		return tidy(patch(e, id, { in: to, at: c.at + (to - c.in) / s.rate }), of);
 	}
 	let high = s.frames;
-	const next = e.clips[i + 1];
-	if (!e.joined && next) high = Math.min(high, c.in + Math.floor((next.at - c.at) * s.rate + 1e-6));
+	const next = lane[i + 1];
+	if (!joined && next) high = Math.min(high, c.in + Math.floor((next.at - c.at) * s.rate + 1e-6));
 	return tidy(patch(e, id, { out: Math.min(high, Math.max(c.in + min, Math.round(frame))) }), of);
 }
 
@@ -239,7 +265,11 @@ export function keepParts(e: Edit, parts: Map<string, [number, number][]>, of: S
 	return clips.length > MAX_CLIPS ? e : tidy({ ...e, clips }, of);
 }
 
-export const clipAt = (e: Edit, t: number, of: SourceOf) => e.clips.find((c) => t >= c.at && t < endOf(c, of));
+/** The clip at a moment: one that `better` likes, or else the one on the first layer that has any. */
+export const clipAt = (e: Edit, t: number, of: SourceOf, better?: (c: Clip) => boolean) => {
+	const there = e.clips.filter((c) => t >= c.at && t < endOf(c, of));
+	return (better && there.find(better)) ?? there[0];
+};
 
 // ---------------------------------------------------------------- where to cut
 
@@ -325,6 +355,7 @@ export interface Segment {
 	/** Seconds, with the tiny fade of a cut edge included. */
 	fadeIn: number;
 	fadeOut: number;
+	lane: number;
 }
 
 export function segmentsOf(e: Edit, of: SourceOf): Segment[] {
@@ -333,13 +364,13 @@ export function segmentsOf(e: Edit, of: SourceOf): Segment[] {
 	for (const c of heard) {
 		const end = endOf(c, of);
 		const p = out[out.length - 1];
-		if (p && p.src === c.src && p.out === c.in && Math.abs(p.end - c.at) < 1e-6 && p.gain === c.gain && !p.fadeOut && !c.fadeIn) Object.assign(p, { out: c.out, end, fadeOut: c.fadeOut });
-		else out.push({ src: c.src, in: c.in, out: c.out, at: c.at, end, gain: c.gain, fadeIn: c.fadeIn, fadeOut: c.fadeOut });
+		if (p && p.lane === laneOf(c) && p.src === c.src && p.out === c.in && Math.abs(p.end - c.at) < 1e-6 && p.gain === c.gain && !p.fadeOut && !c.fadeIn) Object.assign(p, { out: c.out, end, fadeOut: c.fadeOut });
+		else out.push({ src: c.src, in: c.in, out: c.out, at: c.at, end, gain: c.gain, fadeIn: c.fadeIn, fadeOut: c.fadeOut, lane: laneOf(c) });
 	}
 	for (const [i, s] of out.entries()) {
-		// The file's own beginning and end stay exactly as they are, where the result begins and ends with them.
-		if (s.in > 0 || i > 0) s.fadeIn = Math.max(s.fadeIn, EDGE);
-		if (s.out < of(s.src).frames || i < out.length - 1) s.fadeOut = Math.max(s.fadeOut, EDGE);
+		// The file's own beginning and end stay exactly as they are, where the layer begins and ends with them.
+		if (s.in > 0 || out[i - 1]?.lane === s.lane) s.fadeIn = Math.max(s.fadeIn, EDGE);
+		if (s.out < of(s.src).frames || out[i + 1]?.lane === s.lane) s.fadeOut = Math.max(s.fadeOut, EDGE);
 		const length = s.end - s.at;
 		const both = s.fadeIn + s.fadeOut;
 		if (both > length) [s.fadeIn, s.fadeOut] = [(s.fadeIn / both) * length, (s.fadeOut / both) * length];
@@ -353,7 +384,7 @@ export function levelAt(s: Segment, t: number): number {
 	return s.gain * Math.min(1, s.fadeIn ? Math.max(0, t / s.fadeIn) : 1, s.fadeOut ? Math.max(0, left / s.fadeOut) : 1);
 }
 
-type Format = Pick<Wav, "rate" | "channels" | "bits" | "float" | "frame">;
+export type Format = Pick<Wav, "rate" | "channels" | "bits" | "float" | "frame">;
 /** Files that are all alike keep their exact quality: the sound is copied, not worked out again. */
 export function formatFor(files: Wav[]): { format: Format; copy: boolean } {
 	const [a] = files;
@@ -366,33 +397,49 @@ export function formatFor(files: Wav[]): { format: Format; copy: boolean } {
 	return { format: { rate: Math.max(...files.map((f) => f.rate)), channels: n, bits: depth, float: wide, frame: (n * depth) / 8 }, copy: false };
 }
 
-/** The track's stretches in samples: where each goes at `rate`, and how much of its file (at that rate) it plays. */
+/**
+ * The track's stretches in samples: where each goes at `rate`, and which part of its file (at that rate) it plays.
+ * `skip`: rounding can put one a sample before the end of the one ahead of it. It starts that much later instead.
+ */
 export function spotsOf(e: Edit, of: SourceOf, rate: number) {
-	return segmentsOf(e, of).map((s) => {
+	const ends = new Map<number, number>();
+	return segmentsOf(e, of).flatMap((s) => {
 		const start = Math.round(s.at * rate);
 		const from = Math.round((s.in / of(s.src).rate) * rate);
-		return { s, start, from, frames: Math.round((s.out / of(s.src).rate) * rate) - from };
+		const frames = Math.round((s.out / of(s.src).rate) * rate) - from;
+		const skip = Math.max(0, (ends.get(s.lane) ?? 0) - start);
+		if (frames <= skip) return [];
+		ends.set(s.lane, start + frames);
+		return [{ s, start, from, frames, skip }];
 	});
 }
 
-/** The same for the iPhone's player (EditMixer.swift), fades in samples too. Never two at once: rounding can overlap them by one. */
-export function piecesOf(e: Edit, of: SourceOf, rate: number) {
-	let end = 0;
-	return spotsOf(e, of, rate).flatMap(({ s, start, from, frames }) => {
-		const skip = Math.max(0, end - start);
-		if (frames <= skip) return [];
-		end = start + frames;
-		return [{ src: s.src, from: from + skip, frames: frames - skip, at: start + skip, gain: s.gain, fadeIn: s.fadeIn * rate, fadeOut: s.fadeOut * rate }];
-	});
-}
+/** The same for the iPhone's player (EditMixer.swift), fades in samples too. It adds up what plays at the same time. */
+export const piecesOf = (e: Edit, of: SourceOf, rate: number) =>
+	spotsOf(e, of, rate).map(({ s, start, from, frames, skip }) => ({ src: s.src, from: from + skip, frames: frames - skip, at: start + skip, gain: s.gain, fadeIn: s.fadeIn * rate, fadeOut: s.fadeOut * rate }));
 
 const BLOCK = 1 << 18;
+export interface RenderOptions {
+	/** Another sample rate than the files' own (for an MP3). */
+	rate?: number;
+	/** Other samples than the files' own (a 16-bit WAV of 24-bit ones). */
+	as?: Pick<Format, "bits" | "float">;
+	/** Hears the loudest spot where the sound was worked out (1 = as loud as a file can be), at the end. */
+	onPeak?: (peak: number) => void;
+}
 /**
  * The track as a WAV, in blocks. `samples` gives a whole file at another rate (only asked for when
  * the files differ).
  */
-export async function* render(e: Edit, of: SourceOf, file: (id: string) => WavFile, samples: (id: string, rate: number) => Promise<Float32Array[]>): AsyncGenerator<Uint8Array> {
-	const { format: w, copy } = formatFor([...new Set(segmentsOf(e, of).map((s) => s.src))].map((id) => file(id).wav));
+export async function* render(e: Edit, of: SourceOf, file: (id: string) => WavFile, samples: (id: string, rate: number) => Promise<Float32Array[]>, o: RenderOptions = {}): AsyncGenerator<Uint8Array> {
+	let { format: w, copy } = formatFor([...new Set(segmentsOf(e, of).map((s) => s.src))].map((id) => file(id).wav));
+	if (o.rate && o.rate !== w.rate) [w, copy] = [{ ...w, rate: o.rate }, false];
+	// Fewer bits: a trace of noise, or quiet endings turn into a rasp (what mastering calls dither).
+	let dither = 0;
+	if (o.as && (o.as.bits !== w.bits || o.as.float !== w.float)) {
+		if (!o.as.float && o.as.bits < 24 && (w.float || w.bits > o.as.bits)) dither = 2 ** (1 - o.as.bits);
+		[w, copy] = [{ ...w, ...o.as, frame: (w.channels * o.as.bits) / 8 }, false];
+	}
 	const { get, set } = codec(w);
 	const size = w.bits / 8;
 	const spots = spotsOf(e, of, w.rate);
@@ -400,24 +447,33 @@ export async function* render(e: Edit, of: SourceOf, file: (id: string) => WavFi
 	if (!total) throw new Error("There's nothing on the track.");
 	yield wavHeader(w, total);
 
-	const silence = function* (frames: number) {
-		for (let left = frames; left > 0; left -= BLOCK) yield new Uint8Array(Math.min(left, BLOCK) * w.frame).fill(w.bits === 8 ? 128 : 0);
+	let peak = 0;
+	const put = (v: DataView, spot: number, x: number) => {
+		const loud = Math.abs(x);
+		if (loud > peak) peak = loud;
+		// (Silence stays silent.)
+		set(v, spot, dither && x ? x + (Math.random() - Math.random()) * dither : x);
 	};
-	let at = 0;
-	for (const { s, start, from, frames: all } of spots) {
-		yield* silence(start - at);
-		// Rounding can put the next one a sample early: it starts that much later instead.
-		const skip = Math.max(0, at - start);
-		const source = copy ? null : await samples(s.src, w.rate);
-		const { wav, read } = file(s.src);
-		for (let f = skip; f < all; f += BLOCK) {
-			const n = Math.min(BLOCK, all - f);
-			const plain = s.gain === 1 && f >= Math.ceil(s.fadeIn * w.rate) && f + n <= Math.floor(all - s.fadeOut * w.rate);
-			let bytes: Uint8Array;
-			if (copy) {
-				bytes = await read(wav.dataStart + (from + f) * w.frame, wav.dataStart + (from + f + n) * w.frame);
-				if (bytes.length !== n * w.frame) throw new Error("The file couldn't be read to the end.");
-			} else bytes = new Uint8Array(n * w.frame);
+	const bytesAt = async (id: string, frame: number, n: number) => {
+		const { wav, read } = file(id);
+		const bytes = await read(wav.dataStart + frame * w.frame, wav.dataStart + (frame + n) * w.frame);
+		if (bytes.length !== n * w.frame) throw new Error("The file couldn't be read to the end.");
+		return bytes;
+	};
+	const empty = (frames: number) => new Uint8Array(frames * w.frame).fill(w.bits === 8 ? 128 : 0);
+
+	for (let at = 0; at < total; ) {
+		const now = spots.filter((x) => x.start + x.skip <= at && x.start + x.frames > at);
+		// Up to where something begins or ends: until there, the same ones play.
+		const n = Math.min(BLOCK, ...spots.flatMap((x) => [x.start + x.skip, x.start + x.frames]).filter((t) => t > at).map((t) => t - at));
+		if (!now.length) yield empty(n);
+		else if (now.length === 1) {
+			// One by itself is copied as it is, wherever nothing changes it.
+			const { s, start, from, frames } = now[0]!;
+			const f = at - start;
+			const plain = s.gain === 1 && f >= Math.ceil(s.fadeIn * w.rate) && f + n <= Math.floor(frames - s.fadeOut * w.rate);
+			const source = copy ? null : await samples(s.src, w.rate);
+			let bytes = copy ? await bytesAt(s.src, from + f, n) : new Uint8Array(n * w.frame);
 			if (!copy || !plain) {
 				if (copy) bytes = bytes.slice();
 				const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -427,22 +483,42 @@ export async function* render(e: Edit, of: SourceOf, file: (id: string) => WavFi
 					for (let c = 0; c < w.channels; c++) {
 						const spot = i * w.frame + c * size;
 						const x = source ? ((source[c] ?? source[0]!)[from + f + i] ?? 0) : get(v, spot);
-						set(v, spot, x * level);
+						put(v, spot, x * level);
 					}
 				}
 			}
 			yield bytes;
+		} else {
+			const sum = new Float64Array(n * w.channels);
+			for (const { s, start, from } of now) {
+				const f = at - start;
+				const source = copy ? null : await samples(s.src, w.rate);
+				const bytes = copy ? await bytesAt(s.src, from + f, n) : null;
+				const v = bytes && new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+				for (let i = 0; i < n; i++) {
+					const level = levelAt(s, (f + i) / w.rate);
+					for (let c = 0; c < w.channels; c++) sum[i * w.channels + c]! += level * (v ? get(v, i * w.frame + c * size) : ((source![c] ?? source![0]!)[from + f + i] ?? 0));
+				}
+			}
+			const bytes = new Uint8Array(n * w.frame);
+			const v = new DataView(bytes.buffer);
+			for (let i = 0; i < sum.length; i++) put(v, i * size, sum[i]!);
+			yield bytes;
 		}
-		at = Math.max(at, start + all);
+		at += n;
 	}
 	if ((total * w.frame) & 1) yield new Uint8Array(1);
+	// What a file with decimals holds can go over: nothing is lost there.
+	o.onPeak?.(w.float ? 0 : peak);
 }
 
 // ---------------------------------------------------------------- bars of the result
 
 /** The bars and sections of the track. The count only goes on if every clip falls in with the first one's bars. */
 export function barsOf(e: Edit, of: SourceOf): BarInfo | null {
-	const heard = e.clips.filter((c) => !c.muted);
+	const all = e.clips.filter((c) => !c.muted);
+	// Clips are in the order of their layers, and what's on top (a vocal, a sound) doesn't say where the bars are.
+	const heard = all.filter((c) => laneOf(c) === laneOf(all[0]!));
 	if (!heard.length) return null;
 	const cuts = heard.map((c) => {
 		const { rate, timed } = of(c.src);
@@ -465,7 +541,7 @@ export function barsOf(e: Edit, of: SourceOf): BarInfo | null {
 }
 
 /** One clip by itself, starting at 0. */
-export const alone = (c: Clip): Edit => ({ clips: [{ ...c, at: 0, muted: false }], joined: true, sources: [c.src] });
+export const alone = ({ lane: _, ...c }: Clip): Edit => ({ clips: [{ ...c, at: 0, muted: false }], joined: true, sources: [c.src] });
 
 /** What each clip is called when saved on its own: its name, its section, or a number. No two the same. */
 export function clipNames(clips: Clip[], title: string, of: SourceOf): string[] {

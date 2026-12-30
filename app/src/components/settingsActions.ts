@@ -24,7 +24,7 @@ const sizeOf = (tracks: Track[]) => tracks.reduce((s, t) => s + (t.currentVersio
 /** How many songs there are and what they take up, in the cloud and only on this device. */
 export function storageOf(tracks: Track[]) {
   const here = tracks.filter((t) => isLocalId(t.id));
-  return { tracks: tracks.length, cloudBytes: sizeOf(tracks) - sizeOf(here), here: here.length, hereBytes: sizeOf(here) };
+  return { tracks: tracks.length, cloudBytes: sizeOf(tracks) - sizeOf(here) + useLibrary.getState().projectBytes, here: here.length, hereBytes: sizeOf(here) };
 }
 
 export async function renameMe() {

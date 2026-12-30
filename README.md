@@ -11,13 +11,13 @@ tags, timestamped notes and share links.
 built on expo-router's headless tabs + expo-glass-effect, the live bar above it; a song
 opens as a sheet with two views: **Listen** (cover and controls on black, what the live bar opens) and **Review**
 (called `details` in the code; the track page: versions, notes, stems). Phone browsers get the same two, with a small sidebar and a live bar of their own
-(`isPhoneBrowser` in `lib/device.web.ts`). Desktop/web: collapsible sidebar, songs in tabs (only songs), transport + volume bar along the bottom, context menus on right-click.
-Shortcuts: Space play/pause, ⌘K find or do anything, ⌘F search the list, ⌘O import, ⌘L library, ⇧⌘L Listen, ⌘T new tab, ⌘W close tab,
+(`isPhoneBrowser` in `lib/device.web.ts`). Desktop/web: collapsible sidebar, songs and people in tabs, transport + volume bar along the bottom, context menus on right-click.
+Shortcuts: Space play/pause, ⌘K find or do anything, ⌘F search the list, ⌘O import, ⌘L library, ⇧⌘L Listen, ⌘R recently played, ⌘E editor, ⇧⌘T to-do, ⇧⌘F files, ⌘T new tab, ⌘W close tab (or the group you clicked),
 ⌘1–8 that tab, ⌘9 the last one, ⌘⇧[ / ⌘⇧] or ⌃Tab switch tabs,
 ⌘\ toggle sidebar, ⌘, settings, ⌘+ / ⌘− / ⌘0 zoom (desktop app), ⌘←/→ previous/next.
 Double-click a track to play it, ⌘-click or middle-click for a new tab behind this one. For the song under the pointer (else the picked
 one): Enter opens it, ⌘Enter opens it in a tab behind this one, ⇧Enter plays it (`desktop/pointed.ts`); its right-click menu shows them. ↑ and ↓ pick the song above or below, and
-Enter is then for that one until the mouse moves. Column headers sort up, then down, then not at all.
+Enter is then for that one until the mouse moves. S starts and ends selecting several. Column headers sort up, then down, then not at all.
 
 **Listen and Review.** In the app both live in one sheet (`SongPages.tsx`) under a bar that never moves. Switching is one movement
 from 0 to 1: the cover travels between its two places (`SongFlight.tsx`) while the rest fades over. In a phone's browser Review
@@ -26,16 +26,18 @@ the page (`desktop/Listening.tsx`), puts the live bar away and has all its contr
 moves), or going to another page or tab leaves it. Listen is black, Review isn't.
 
 **Finding things.** ⌘K, or the magnifier in the sidebar, opens one search bar over everything (`desktop/Palette.tsx`): songs, stems,
-collections, tags, statuses, pages and commands. Enter opens, ⌘Enter opens a song in a tab behind this one, ⇧Enter plays. ⌘T and the + in the
-tab bar open the same bar with only songs. Phone browsers have the library's own search instead. A status has its own icon (`StatusIcon.tsx`), a tag a dot.
+collections, tags, statuses, pages and commands. Enter opens, ⌘Enter opens a song or person in a tab behind this one, ⇧Enter plays. ⌘T and the + in the
+tab bar open the same bar with only songs and people. Songs are also found by the file names of all their versions (`Track.files`). Phone browsers have the library's own search instead. A status has its own icon (`StatusIcon.tsx`), a tag a dot.
 
-**Tabs are songs.** The library, To-do, Files, the editor, statuses, tags and collections have no tab: they share one place next to the tabs
+**Tabs are songs and people.** A person (`/person/…`) has a tab because nothing on the left leads there; their list filters by Role (produced, vocals) and
+can put either first (`personal` in `desktop/TrackTable.tsx`). The library, To-do, Files, the editor, statuses, tags and collections have no tab: they share one place next to the tabs
 (`place` in `desktop/tabs.ts`, `active: PLACE`), with its own Back and Forward. A song always has one tab; opening it again goes there. Closing
 a tab that was just opened, or Back at its start, returns to where it was opened from (`from`). A pinned tab is first in the row, only its cover and a
 pin, stays after a restart, and needs ⌘W twice (`desktop/PinnedHint.tsx`). Sessions from before are converted by `restoreTabs`.
 
 **Automatic status.** `autoStatus` in `shared/types.ts`: by length (under 1:15 an idea, under 1:45 WIP, longer Refining) or by the number of versions
-(2 WIP, 4 Refining), whichever is further. A status picked by hand stays. Migration 0017 did it once for the songs there were.
+(2 WIP, 4 Refining), whichever is further. A status picked by hand stays. A song can also have none (`tracks.no_status`, migration 0025); apps from before that, which
+don't send `x-pocket-knows: no-status`, see an ordinary status there. Migration 0017 did it once for the songs there were.
 
 **Versions and stems.** A version can get a short name (instead of "v6", 12 letters at most) and a name (instead of its file's):
 `label` and `name`, migration 0016. `filename` never changes, because new exports are matched by it. On a song's page in a browser or on a computer a
@@ -61,6 +63,21 @@ has one. A song that's just starting is waited for, and small differences are ma
 
 **The waveform up close.** On a song's page the waveform zooms (`SongWave.tsx`, `waveView.ts`): the button, a pinch, or ⌘ and the wheel.
 A slim bar below moves the part that shows, and the view follows the song. The finer bars come from the sound itself (`lib/detail.ts`).
+
+While zoomed in, Follow keeps the playhead in view. Loop ends snap to bars when those show; Alt while dragging doesn't snap. Markers (the flag) have names.
+
+**A/B.** The two slots hold any version or stem; clicking one switches to it at the same beat, the arrows swap them. "Match volume" says which side was turned down.
+
+**Sharing.** The link's page is `api/src/sharePage.ts` with `api/src/share/`. A link can also be an A/B test of two versions (`shares.ab_a`, `ab_b`; a link of
+its own). "Show your comments" (off by default) also shows what other listeners wrote and open to-dos. Comments can be answered from both sides
+(`notes.parent_id`, `components/replies.tsx`).
+
+**Save to a folder.** For a song without a file on this computer, its page has "Save to (folder)" (`saveToFolder.tsx`): the folder chosen with the small
+button beside it, else the first watched one (`targetOf` in `lib/folderSongs.web.ts`). It can be any folder; files outside the watched ones are remembered per song.
+
+**Collections picker.** `collectionMenu` in `collections.tsx`: opens beside a song's menu, stays open, and takes songs out as well as in.
+
+**Editor exports.** `editor/kinds.ts` lists the file types: WAV (as the original, 24-bit, 16-bit), FLAC and MP3 on a computer; WAV, FLAC and M4A on the iPhone.
 
 **Trim silence.** The scissors on a song's page cut the silence off both ends (`trimSilence.ts`, `trimming.ts`). It's saved as a new version, the
 original stays, and the notes move along. Undo takes the version away again.
@@ -119,6 +136,8 @@ app/      Expo (React Native) app — iOS + web from one codebase
   src/app/      screens (expo-router)
   src/stores/   zustand stores: auth, library, downloads (offline), uploads, player, ui
   src/lib/      API client, platform-specific upload/offline helpers (*.web.ts = browser variant)
+landing/  The page visitors see at / (plain HTML, CSS and JS, with its videos); all of it is published
+clips/    Scripts that record those videos from the app with made-up songs (clips/README.md)
 shared/   Dependency-free TS shared by api/ and app/: wire types, design tokens, title→version matching
 ```
 
@@ -131,7 +150,8 @@ shared/   Dependency-free TS shared by api/ and app/: wire types, design tokens,
   duration + a 200-point waveform.
 - **Versions**: an upload whose title normalizes to an existing track's (`Song v2.wav`,
   `song (1).wav`) becomes the next version. Switching versions on the track screen keeps the
-  playhead for A/B comparisons.
+  playhead on the same beat of the same bar, also between tempos (`mapTime` in `shared/bars.ts`). A and B
+  (`ABSwitch.tsx`) can each hold any version or stem of the song.
 - **Streaming**: signed, expiring URLs (`/api/media/...?exp&sig`) with HTTP Range support.
 - **Offline (iOS)**: every track auto-downloads to the device unless set to “Keep in cloud
   only” (per track, per device). Playback prefers the local file.
@@ -139,7 +159,9 @@ shared/   Dependency-free TS shared by api/ and app/: wire types, design tokens,
   (hashed in D1, 180-day sliding expiry).
 - **Passwords**: changing one takes the current password, or signing in with Apple again (iPhone).
   It signs out every other device. Forgotten ones use an emailed code (see “Password emails”).
-- **Editor (beta)**: `/editor`. Songs and videos become clips on one track. `shared/edit.ts` holds every clip operation and
+- **Editor (beta)**: `/editor`. Songs and videos become clips, on up to eight layers that play together (drag a clip down, or ↑ and ↓). "No gaps" is for the
+  first layer; the others lie on top of it wherever they're put. What's exported is the plain sum: nothing is turned down, and if that's
+  louder than a file can hold it says so first (`exporting.ts`). `shared/edit.ts` holds every clip operation and
   writes the result (files of the same kind are copied byte for byte; mixed ones become 24-bit at the highest rate). There are two
   screens on top of it, both in `app/src/components/editor/`:
   - **Computer** (`Editor.tsx`, `timeline.ts`, `Export.tsx`): modelled on FL Studio's playlist, for a mouse and a keyboard.
@@ -147,7 +169,9 @@ shared/   Dependency-free TS shared by api/ and app/: wire types, design tokens,
     the line is the one the buttons work on (split, volume, fade, duplicate, delete, loop, a grip at each end to trim); the list below
     reorders them. `editor.web.tsx` picks by what the device is used with (`isTouchBrowser`), not by the window's size.
   - Shared: `store.ts` (project and undo), `exporting.ts`, `save.ts`, `projects.ts` (projects save themselves on the device, with a copy
-    of every file in them; nothing is uploaded). What differs on the iPhone is in `*.native.ts`: `transport` (plays with
+    of every file in them), `projectSync.ts` (the same projects on every device: `api/src/routes/projects.ts`, tables `projects` and
+    `project_files`; songs from the library aren't stored twice, a project changed on two devices at once is kept as two, and one with a
+    device-only song in it stays on that device). MP3s are made by `lib/mp3.ts` (LAME in JavaScript, computer and browsers only). What differs on the iPhone is in `*.native.ts`: `transport` (plays with
     `EditMixer.swift`, straight from the files on disk), `sources`, `make`, `projectFiles` (Documents/editor; a browser uses the IndexedDB
     `pocket-editor`) and `pickFiles`.
   - `shared/mp4.ts` finds the sound in MP4/MOV without reading the picture; other formats are decoded first
@@ -175,11 +199,21 @@ shared/   Dependency-free TS shared by api/ and app/: wire types, design tokens,
 cd api
 cf d1 migrations apply 71fe079c-8020-4bf8-b58d-569288f3c0f5 --local
 cf dev --port 8788
-node scripts/smoke.mjs                 # 48 end-to-end checks
+node scripts/smoke.mjs                 # 49 end-to-end checks (run these from api/)
+node scripts/smoke-accounts.mjs http://localhost:8788       # limits on signing in and up, confirming an email, deleting an account
+node scripts/smoke-device-songs.mjs http://localhost:8788   # device-only songs in collections
+node scripts/smoke-comments.mjs http://localhost:8788       # word of comments on shared links
+node scripts/smoke-projects.mjs http://localhost:8788       # the editor's projects on several devices
 node scripts/smoke-trash.mjs http://localhost:8788          # Recently deleted (local server only)
 node scripts/smoke-devices.mjs http://localhost:8788        # devices list and moving music (local server only)
 node scripts/smoke-bars.mjs http://localhost:8788           # bars and sections
 node scripts/smoke-passwords.mjs http://localhost:8788       # changing and resetting a password (local server only)
+node ../app/test/edit.mjs             # the editor's clips and layers
+node ../app/test/mp3.mjs              # MP3 export (needs ffmpeg)
+node ../app/test/zip.mjs              # downloads as a zip
+node ../app/test/backup.mjs           # backing up songs to a folder
+node ../app/test/loudness.mjs         # matching loudness between versions
+node ../app/test/folder-map.mjs       # the computer's folders on the phone
 node ../app/test/editing.mjs          # trim, chop, sound from videos (needs ffmpeg)
 sh ../app/modules/pocket-analysis/test/run.sh     # the iPhone's converter, run on the Mac
 node ../app/modules/pocket-player/test/edit.mjs   # the iPhone editor's sound, run on the Mac (by itself: it plays much faster than real time)
@@ -189,7 +223,9 @@ node ../app/test/phone-start.mjs      # every iPhone screen loads (no browser-on
 node ../app/test/connect.mjs          # playing on another device, and controlling it from here
 node ../app/test/own-name.mjs         # songs on this device follow a changed name
 node ../app/test/web-audio.mjs        # desktop playback after sitting idle or asleep
-node ../app/test/export-folder.mjs    # the desktop export folder: uploads, moves, copies, deletes, collections
+node ../app/test/export-folder.mjs    # the desktop export folders: uploads, moves, copies, deletes, collections
+node ../app/test/folder-songs.mjs     # songs from other devices saved into those folders
+node ../app/test/links.mjs            # links in Samples
 (cd ../desktop/src-tauri && cargo test --lib)   # moving and deleting files on disk
 node ../app/test/bars.mjs             # tempo and markers from WAVs, bar counting (add a .wav path to see what one says)
 node ../app/test/resume.mjs           # opens where you left off
@@ -210,6 +246,14 @@ cd app && npm run build:web        # exports app/dist (served as Worker static a
 cd ../api && cf deploy             # API + web app
 cf d1 migrations apply 71fe079c-8020-4bf8-b58d-569288f3c0f5   # when migrations change: run this BEFORE cf deploy
 ```
+
+### The landing page
+
+`/` shows `landing/index.html` to visitors and the app to anyone signed in on that browser. The Worker
+decides by the cookie `pocket_app`, which only says "signed in here" and is set and cleared by the app
+(`api/src/landing.ts`, `app/src/stores/auth.ts`). Every other address is unchanged. `/sign-in?new` opens on
+Create account. `cf dev` and `cf deploy` copy `landing/` into `app/dist` themselves, so build the app first;
+the Mac, Windows and iPhone apps don't include it.
 
 ### Password emails
 
@@ -249,11 +293,16 @@ the Xcode console, with whether a debugger was attached. Run from Xcode, the deb
 
 Tauri shell around the web build (overlay title bar — no visible title bar, traffic lights sit in
 the sidebar), plus an **export-folder watcher**: sidebar → “Watch export folder…” (or Profile →
-Export folder) → pick FL Studio's render folder; new/re-rendered audio uploads automatically, also from
-the folders inside it.
+Export folders) → pick FL Studio's render folder; new/re-rendered audio uploads automatically, also from
+the folders inside it. There can be several; one that's unplugged doesn't stop the others.
 
-**Files** (sidebar, desktop app only) shows that folder as it is on disk. Moving, renaming and deleting there
-does it to the real files (`desktop/src-tauri/src/files.rs`, nothing outside the folder, never over another
+**Songs from other devices** can go into a watched folder: a button on the song, its right-click menu, or by itself
+(Settings → Export folders; with several folders it asks which, or always uses one). Only songs added after that's
+turned on; the older ones are behind “Choose…”. The original file is written with its export date, so no computer
+takes it for a new export. The code is in `app/src/lib/folderSongs.web.ts`.
+
+**Files** (sidebar, desktop app only) shows those folders as they are on disk. Moving, renaming and deleting there
+does it to the real files (`desktop/src-tauri/src/files.rs`, nothing outside the folders, never over another
 file). Which song a file belongs to is kept per computer and account:
 
 - The same name in the same folder is a new version. The same name in another folder is a song of its own, and

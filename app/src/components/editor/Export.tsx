@@ -3,15 +3,14 @@
 import { ChevronRight, Laptop, RotateCw, X } from 'lucide-react-native';
 import { type ReactNode, useState } from 'react';
 
-import { Logo } from '@/components/Logo';
-import { fmtBytes } from '@/components/settingsActions';
+import { AppIcon } from '@/components/AppIconPicker';
 import { openTrack } from '@/components/stems';
 import { isLocalId } from '@/lib/localLibrary';
 import { modKey } from '@/lib/desktop';
 import { thisDevice, useUploadTo } from '@/lib/uploadTo';
 import { ui, useUi } from '@/stores/ui';
-import { cancelExport, type ExportTo, lastTo, reset, retryExport, startExport, useExporting } from './exporting';
-import { clock } from './look';
+import { cancelExport, type ExportTo, lastKind, lastTo, reset, retryExport, startExport, useExporting } from './exporting';
+import { factsOf, kindsFor } from './kinds';
 import { heard, savesOnlySelected, shapeOf, songsUsed } from './save';
 import { projectName, useEditor } from './store';
 
@@ -98,6 +97,8 @@ function Panel() {
   const setting = useUploadTo((s) => s.to);
   const [to, setTo] = useState(lastTo);
   const [what, setWhat] = useState('one');
+  /** Each place has its own: songs in Pocket are usually WAVs, what you send is smaller. */
+  const [kinds, setKinds] = useState(() => ({ ...lastKind }));
   const [local, setLocal] = useState(setting === 'device');
   const shape = shapeOf(edit);
   const clips = heard().length;
@@ -113,9 +114,11 @@ function Panel() {
   const song = songs.find((t) => t.id === picked);
 
   if (!shape) return <p className="ed-panel">Every clip is muted, so there’s nothing to export.</p>;
+  const choices = kindsFor(shape);
+  const kind = choices.some((k) => k.id === kinds[to]) ? kinds[to] : 'wav';
   const go = () => {
     ui.dismiss();
-    const e: ExportTo = pocket ? { to, what: song ? { versionOf: song.id } : picked === 'each' ? 'songs' : 'song', local } : { to: 'computer', what: picked === 'each' ? 'files' : 'file' };
+    const e: ExportTo = pocket ? { to, kind, what: song ? { versionOf: song.id } : picked === 'each' ? 'songs' : 'song', local } : { to: 'computer', kind, what: picked === 'each' ? 'files' : 'file' };
     void startExport(e);
   };
   return (
@@ -126,7 +129,7 @@ function Panel() {
         go();
       }}>
       <div className="ed-tos" role="radiogroup" aria-label="Where to">
-        <To on={pocket} label="Pocket" sub="In your library" icon={<Logo size={26} />} onPick={() => setTo('pocket')} />
+        <To on={pocket} label="Pocket" sub="In your library" icon={<AppIcon size={26} />} onPick={() => setTo('pocket')} />
         <To on={!pocket} label="This computer" sub="As a file" icon={<Laptop size={22} color="currentColor" strokeWidth={1.6} />} onPick={() => setTo('computer')} />
       </div>
       {options.length > 1 ? (
@@ -154,8 +157,18 @@ function Panel() {
           </select>
         </label>
       ) : null}
+      <label className="ed-line">
+        <span>Kind</span>
+        <select value={kind} onChange={(e) => setKinds({ ...kinds, [to]: e.target.value })}>
+          {choices.map((k) => (
+            <option key={k.id} value={k.id}>
+              {k.label}
+            </option>
+          ))}
+        </select>
+      </label>
       <p>
-        {clock(shape.seconds, 1)} · WAV {shape.bits}-bit{shape.float ? ' float' : ''}, {shape.rate / 1000} kHz · {fmtBytes(shape.bytes)}
+        {factsOf(kind, shape)}
         {pocket && (song ? isLocalId(song.id) : local) ? ` · only on ${thisDevice}` : ''}
       </p>
       {/* Focused, so Return exports. */}

@@ -1,5 +1,6 @@
 // The listening screen on a computer: only a big cover and the controls, in place of the page and the live bar.
 // (On a phone: Listen.tsx.)
+import { matchedText, useMatchedDb } from '../LevelMatch';
 import { versionTitle } from '@shared/types';
 import { Pause, Play, SkipBack, SkipForward, X } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
@@ -19,6 +20,7 @@ import { IconButton, Text, Touchable } from '../primitives';
 import { producerText } from '../producers';
 import { QueueButton } from '../QueueButton';
 import { ShuffleButton } from '../ShuffleButton';
+import { dragRegion } from './dom';
 import { StayButton, VolumeControl } from './playerButtons';
 import { closeListening, hereOf, trackIdOf, useTabs } from './tabs';
 
@@ -34,6 +36,7 @@ export function Listening() {
   // Nothing on: the song whose page this was opened from.
   const track = current ?? paged;
   const item = usePlayer((s) => (current ? s.queue[s.index] : undefined));
+  const matched = useMatchedDb();
   const playing = usePlayer((s) => s.playing);
   const buffering = usePlayer((s) => s.buffering);
   const canNext = usePlayer((s) => s.upNext != null);
@@ -51,6 +54,8 @@ export function Listening() {
 
   const p = usePlayer.getState();
   const version = item?.version ?? track.currentVersion;
+  /** It isn't played as it is: said in amber. */
+  const said = matched == null || !item ? null : matchedText(matched);
   const about = [track.artist, producerText(track), track.versionCount > 1 && version ? versionTitle(version) : null].filter(Boolean).join(' · ');
   const ink = (on: boolean) => (on ? colors.text : colors.textFaint);
 
@@ -75,8 +80,8 @@ export function Listening() {
               {track.title}
             </Text>
             {/* Always there, so the controls stay where they are from song to song. */}
-            <Text numberOfLines={1} style={styles.about}>
-              {about || ' '}
+            <Text numberOfLines={1} style={[styles.about, said ? { color: colors.on } : null]}>
+              {said || about || ' '}
             </Text>
             <Seek id={track.id} />
             <View style={styles.controls}>
@@ -113,6 +118,8 @@ export function Listening() {
           </View>
         </Animated.View>
       ) : null}
+      {/* The tab bar is away: the window is still moved by its top. */}
+      <View style={styles.edge} {...dragRegion} />
       <Leave />
     </View>
   );
@@ -159,5 +166,6 @@ const styles = StyleSheet.create({
   controls: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 18, marginTop: 4 },
   play: { width: 52, height: 52, borderRadius: 26, backgroundColor: colors.text, alignItems: 'center', justifyContent: 'center' },
   more: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 14, marginLeft: -7 },
+  edge: { position: 'absolute', top: 0, left: 0, right: 0, height: 34 },
   leave: { position: 'absolute', top: 14, right: 26, transitionProperty: 'opacity', transitionDuration: '200ms' } as object,
 });

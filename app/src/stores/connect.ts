@@ -6,12 +6,12 @@ import type { TrackVersion } from '@shared/types';
 import { create } from 'zustand';
 
 import { api, CLIENT_ID } from '@/lib/api';
-import { deviceKind, deviceLabel } from '@/lib/deviceInfo';
 import { engine } from '@/lib/engine';
 import { sendLive, setLiveBusy, setLiveHandlers } from '@/lib/live';
 import { isLocalId } from '@/lib/localLibrary';
-import { kv } from '@/lib/storage';
 import { thisDevice } from '@/lib/uploadTo';
+import { whoAmI } from '@/lib/whoAmI';
+import { commentCame } from './comments';
 import { trackById, useLibrary } from './library';
 import { playElsewhere, type QueueItem, SENDABLE, type Sendable, type Taken, usePlayer } from './player';
 import { move, without } from './queue';
@@ -404,23 +404,10 @@ function gotDevices(all: Device[]) {
 
 export const lookForDevices = () => void sendLive({ type: 'who' });
 
-const ID_KEY = 'pocket.deviceId';
-async function whoAmI(): Promise<DeviceInfo> {
-  const known = useConnect.getState().me;
-  if (known) return known;
-  let id = await kv.get<string>(ID_KEY);
-  if (!id) {
-    id = Math.random().toString(36).slice(2) + Date.now().toString(36);
-    void kv.set(ID_KEY, id).catch(() => {});
-  }
-  const me = { id, name: await deviceLabel(), kind: deviceKind };
-  useConnect.setState({ me });
-  return me;
-}
-
 setLiveHandlers({
   async open() {
     const device = await whoAmI();
+    useConnect.setState({ me: device });
     const now = nowPlaying();
     lastNow = JSON.stringify(now);
     watchAgain = !!useConnect.getState().on;
@@ -428,6 +415,7 @@ setLiveHandlers({
   },
   message(m: Exclude<FromHub, { type: 'changed' }>) {
     if (m.type === 'devices') gotDevices(m.devices);
+    else if (m.type === 'comment') commentCame(m);
     else if (m.type === 'from') received(m.client, m.msg as Msg);
     else if (m.type === 'gone') watchers.delete(m.client);
   },

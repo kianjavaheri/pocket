@@ -5,7 +5,7 @@ import { Blocks, Brush, Check, CircleDashed, Lightbulb, SlidersVertical } from '
 
 import { colors } from '@/theme';
 
-const ICONS: Record<TrackStatus, typeof Check> = { idea: Lightbulb, wip: Blocks, mixing: SlidersVertical, refining: Brush, done: Check };
+const ICONS: Record<TrackStatus, typeof Check> = { idea: Lightbulb, wip: Blocks, mixing: SlidersVertical, refining: Brush, done: Check, none: CircleDashed };
 
 export function StatusIcon({ status, size = 14, color = STATUS_COLORS[status] ?? colors.textFaint, strokeWidth = 2 }: { status: TrackStatus; size?: number; color?: string; strokeWidth?: number }) {
   const Icon = ICONS[status] ?? CircleDashed;

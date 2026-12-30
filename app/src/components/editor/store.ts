@@ -32,21 +32,28 @@ interface EditorState {
   /** Computer: something was done in it since it was opened. Until then the music goes on (common.tsx). */
   working: boolean;
   loop: boolean;
+  /** Computer: the ruler and the clock count bars instead of time (barClock.ts). */
+  bars: boolean;
   /** Bumped whenever the playhead is put somewhere (not while it runs). */
   moved: number;
+  /** Phone: the layer the buttons and the list work on. */
+  layer: number;
   /** The frame to show while a cut is being dragged, instead of the one at the playhead. */
   peek: { src: string; time: number } | null;
 }
 
-const FRESH = { edit: E.EMPTY, sel: [], past: [], future: [], name: null, opening: [], problems: [], project: null, saved: null, playing: false, working: false, peek: null } satisfies Partial<EditorState>;
-export const useEditor = create<EditorState>(() => ({ ...FRESH, tool: 'move', snap: true, loop: false, moved: 0 }));
+const FRESH = { edit: E.EMPTY, sel: [], past: [], future: [], name: null, opening: [], problems: [], project: null, saved: null, playing: false, working: false, layer: 0, peek: null } satisfies Partial<EditorState>;
+export const useEditor = create<EditorState>(() => ({ ...FRESH, tool: 'move', snap: true, loop: false, bars: false, moved: 0 }));
 const get = useEditor.getState;
 const set = useEditor.setState;
 
+/** The phone's layer: the one that was tapped, while there's something on it. */
+export const layerOf = (edit: E.Edit, layer: number) => (edit.clips.some((c) => E.laneOf(c) === layer) ? layer : E.laneOf(edit.clips[0] ?? ({} as E.Clip)));
 export const total = () => E.totalOf(get().edit, sourceOf);
 /** The clip at a moment, from its start to its end: what the loop button on the phone keeps playing. */
 export function clipAround(t: number): { start: number; end: number } | null {
-  const { clips } = get().edit;
+  const { edit, layer } = get();
+  const clips = E.inLane(edit, layerOf(edit, layer));
   const c = clips.findLast((x) => x.at <= t + 1e-4) ?? clips[0];
   return c ? { start: c.at, end: E.endOf(c, sourceOf) } : null;
 }
@@ -184,6 +191,13 @@ export function toggleMute(ids = get().sel) {
   const on = get().edit.clips.some((c) => ids.includes(c.id) && !c.muted);
   if (ids.length) setClips(ids, { muted: on || undefined });
 }
+/** To the layer below (or a new one), or back up. */
+export function shiftLayer(by: 1 | -1, ids = get().sel) {
+  const { edit } = get();
+  if (!ids.length) return;
+  const next = E.moveClips(edit, ids, 0, sourceOf, by);
+  if (JSON.stringify(next.clips) !== JSON.stringify(edit.clips)) change(next, ids);
+}
 export function duplicate(ids = get().sel) {
   if (!ids.length) return;
   const made = E.cloneClips(get().edit, ids, sourceOf);
@@ -206,9 +220,11 @@ export function paste(at: number) {
   });
   if (!from.length) return;
   const { edit, sel } = get();
-  const last = edit.clips.findLastIndex((c) => sel.includes(c.id));
-  const index = last >= 0 ? last + 1 : edit.clips.filter((c) => c.at < at).length;
-  const made = E.pasteClips(edit, from, index, sourceOf);
+  const lane = Math.min(...from.map(E.laneOf));
+  const there = E.inLane(edit, lane);
+  // Behind what's selected on that layer, or behind the clip at the playhead. On top of others: right at the playhead.
+  const after = there.findLast((c) => sel.includes(c.id)) ?? (lane ? undefined : there.findLast((c) => c.at < at));
+  const made = E.pasteClips(edit, from, after ? E.endOf(after, sourceOf) : lane ? at : 0, sourceOf);
   change(made.edit, made.ids);
 }
 
@@ -231,7 +247,7 @@ export function cutFrame(c: E.Clip, t: number, reach: number, playhead?: number)
 
 export function sliceAt(t: number, only?: string) {
   const { edit, sel } = get();
-  const c = only ? edit.clips.find((x) => x.id === only) : E.clipAt(edit, t, sourceOf);
+  const c = only ? edit.clips.find((x) => x.id === only) : E.clipAt(edit, t, sourceOf, (x) => sel.includes(x.id));
   if (!c) return;
   const { edit: next, made } = E.sliceClip(edit, c.id, cutFrame(c, t, 0.005), sourceOf);
   if (made) change(next, sel.includes(c.id) ? [...sel, made] : sel);

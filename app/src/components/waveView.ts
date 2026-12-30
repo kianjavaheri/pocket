@@ -1,8 +1,10 @@
 // Zooming in on the waveform: which part of the song is shown.
 import type { TrackVersion } from '@shared/types';
 import { useEffect, useState } from 'react';
+import { create } from 'zustand';
 
 import { detailOf } from '@/lib/detail';
+import { kv } from '@/lib/storage';
 import { useSeekStyle } from './seekStyle';
 
 /** The part that's shown, 0 to 1. */
@@ -30,6 +32,36 @@ export function zoomed({ from, to }: Part, by: number, f: number, duration: numb
 /** `by`: parts of what's shown. */
 export const moved = ({ from, to }: Part, by: number): Part => place(from + by * (to - from), to - from);
 
+/** Zoomed in it goes along with the song: the playhead stays in the middle and the waveform moves under it. */
+const KEY = 'pocket.waveFollow';
+export const useWaveFollow = create<{ on: boolean; set: (on: boolean) => void }>((set) => ({
+  on: false,
+  set: (on) => {
+    set({ on });
+    void kv.set(KEY, on);
+  },
+}));
+void kv.get<boolean>(KEY).then((on) => on && useWaveFollow.setState({ on }));
+
+/** Drawn while it follows: more than is shown, so it can move for a while before it has to be drawn again. */
+export interface Strip extends Part {
+  /** Of what's shown. */
+  span: number;
+}
+const BEFORE = 0.3;
+const LONG = 2.2;
+/** Never closer to its end than this. */
+const LEFT = 0.15;
+const stripFor = (p: Part): Strip => {
+  const span = p.to - p.from;
+  const from = Math.max(0, p.from - BEFORE * span);
+  return { from, to: Math.min(1, from + LONG * span), span };
+};
+const outside = (s: Strip, p: Part) => {
+  const span = p.to - p.from;
+  return Math.abs(s.span - span) > 1e-6 || p.from < s.from - 1e-6 || (s.to < 1 && p.to > s.to - LEFT * span);
+};
+
 export type WaveView = ReturnType<typeof useWaveView>;
 
 /** Kept while versions of the song are compared. `held`: a finger is on it. */
@@ -39,6 +71,12 @@ export function useWaveView({ position, duration, version, held }: { position: n
   // Drawn as a line there's nothing to see closer.
   const can = useSeekStyle((s) => s.style !== 'line') && duration > CLOSEST * 1.5;
   const on = can && part !== WHOLE;
+  const wants = useWaveFollow((s) => s.on);
+  const follow = on && wants;
+  /** An end of the loop is being dragged. */
+  const [gripped, grip] = useState(false);
+  const still = held || gripped;
+  const [strip, setStrip] = useState<Strip | null>(null);
 
   // Goes along with the song, a page at a time; not after someone who's looking at another part.
   const [seen, setSeen] = useState(position);
@@ -46,11 +84,19 @@ export function useWaveView({ position, duration, version, held }: { position: n
     setSeen(position);
     const shown = (s: number) => s / duration >= part.from - 1e-4 && s / duration <= part.to;
     const jumped = Math.abs(position - seen) > JUMP;
-    if (on && !held && !shown(position) && (jumped || shown(seen))) {
+    if (on && !follow && !held && !shown(position) && (jumped || shown(seen))) {
       const span = part.to - part.from;
       setPart(place(position / duration - span * (jumped ? 0.3 : 0.06), span));
     }
   }
+
+  if (follow && !still) {
+    const span = part.to - part.from;
+    const want = place(position / duration - span / 2, span);
+    if (Math.abs(want.from - part.from) > 1e-6) setPart(want);
+  }
+  if (follow && (!strip || outside(strip, part))) setStrip(stripFor(part));
+  if (!follow && strip) setStrip(null);
 
   const id = version?.id;
   useEffect(() => {
@@ -68,9 +114,19 @@ export function useWaveView({ position, duration, version, held }: { position: n
     can,
     on,
     part: on ? part : WHOLE,
+    /** It goes along with the song. `still`: not right now, something is being dragged. */
+    follow,
+    still,
+    strip: follow ? strip : null,
+    grip,
     peaks: on && peaks && peaks.id === id ? peaks.peaks : null,
-    zoom: (by: number, f: number) => can && setPart((p) => zoomed(p, by, f, duration)),
-    move: (by: number) => setPart((p) => (p === WHOLE ? p : moved(p, by))),
+    zoom: (by: number, f: number) => can && setPart((p) => zoomed(p, by, follow ? 0.5 : f, duration)),
+    /** Going to look somewhere else: then it doesn't follow any more. */
+    move: (by: number) => {
+      if (!by || !on) return;
+      if (follow) useWaveFollow.getState().set(false);
+      setPart((p) => (p === WHOLE ? p : moved(p, by)));
+    },
     /** In, around where the song is, or all the way out. */
     toggle: () => setPart(on ? WHOLE : place(position / duration - 0.5 / STEP_IN, zoomed(WHOLE, STEP_IN, 0, duration).to)),
   };

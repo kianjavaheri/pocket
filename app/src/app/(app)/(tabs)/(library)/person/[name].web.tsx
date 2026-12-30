@@ -2,7 +2,7 @@ import { useLocalSearchParams } from 'expo-router';
 import { UserRound } from 'lucide-react-native';
 
 import { TableEmpty, TrackTable } from '@/components/desktop/TrackTable';
-import { partsOf, peopleIn, songsWith } from '@/components/producers';
+import { nameOf, partsOf, songsWith } from '@/components/producers';
 import { useLibrary } from '@/stores/library';
 import { colors } from '@/theme';
 
@@ -12,8 +12,7 @@ export default function PersonPage() {
   const tracks = useLibrary((s) => s.tracks);
   const stems = useLibrary((s) => s.stems);
   const list = songsWith(name, { tracks, stems });
-  // As it's written in the songs.
-  const written = peopleIn(list).find((p) => p.name.toLowerCase() === name.toLowerCase())?.name ?? name;
+  const written = nameOf(name, { tracks, stems });
   return (
     <TrackTable
       key={name}
@@ -21,6 +20,7 @@ export default function PersonPage() {
       subtitle={list.length ? partsOf(name, list) : undefined}
       icon={<UserRound size={20} color={colors.text} strokeWidth={1.8} />}
       tracks={list}
+      personal={name}
       empty={<TableEmpty title={`Nothing with ${written}`} body="Add them to a song as its producer or under Vocals." />}
     />
   );
