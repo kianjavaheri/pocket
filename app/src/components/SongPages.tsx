@@ -3,20 +3,26 @@ import { ChevronDown, MoreHorizontal } from 'lucide-react-native';
 import { type ReactNode, useEffect, useState } from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
 import Animated, { interpolate, type SharedValue, useAnimatedStyle } from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { MobileTrackView } from '@/app/(app)/track/[id]';
 import { useTrackById } from '@/stores/library';
 import { colors } from '@/theme';
 import { openTrackActions } from './actions';
+import { CoverEdge, CoverFade } from './CoverFade';
+import { useCoverColor } from './desktop/coverColor';
 import { Listen } from './Listen';
 import { IconButton } from './primitives';
 import { PullDown } from './PullDown';
 import { DialogHost, Toast } from './Sheet';
 import { type SheetDrive, useSheetDismiss } from './sheetDismiss';
-import { FLIGHT, FlyingCover, useSongFlight } from './SongFlight';
+import { FLIGHT, FlyingCover, REVIEW_COVER_TOP, useSongFlight } from './SongFlight';
 import { type SongView, ViewSwitch } from './ViewSwitch';
 
 const web = Platform.OS === 'web';
+const BAR_H = 56;
+/** What's above these pages in the sheet: the time and the battery. */
+export const sheetTop = (inset: number) => Math.max(inset - 6, 10);
 
 export function SongPages({ id, view, at, open, sheet, onClose, onView }: { id: string; view: SongView; at: SharedValue<number>; /** Not just waiting below the screen. */ open: boolean; sheet: SheetDrive; onClose: () => void; onView: (view: SongView) => void }) {
   const track = useTrackById(id);
@@ -24,6 +30,9 @@ export function SongPages({ id, view, at, open, sheet, onClose, onView }: { id: 
   const bar = useSheetDismiss(sheet);
   const { scrollY } = flight;
   const onReview = view === 'details';
+  const color = useCoverColor(track ?? { title: '', coverUrl: null });
+  const above = sheetTop(useSafeAreaInsets().top);
+  const colored = web || !flight.topH ? 0 : above + BAR_H + REVIEW_COVER_TOP + flight.topH;
 
   // Made ready once the sheet is up, so the first switch doesn't have to wait for it. (In a browser it's a page of its own.)
   const [ready, setReady] = useState(false);
@@ -48,10 +57,10 @@ export function SongPages({ id, view, at, open, sheet, onClose, onView }: { id: 
   // The one that leaves is gone before the other one is all there: two texts over each other can't be read.
   const listenStyle = useAnimatedStyle(() => ({ opacity: interpolate(at.get(), [0, 0.45], [1, 0], 'clamp') }));
   const reviewStyle = useAnimatedStyle(() => ({ opacity: interpolate(at.get(), [0.35, 0.95], [0, 1], 'clamp') }));
-  const edgeStyle = useAnimatedStyle(() => ({ opacity: at.get() * interpolate(scrollY.get(), [0, 16], [0, 1], 'clamp') }));
 
   return (
     <View style={{ flex: 1 }}>
+      {color && colored ? <CoverFade color={color} top={above} height={colored} scrollY={scrollY} at={at} /> : null}
       <PullDown sheet={sheet} dismiss={bar} style={styles.bar}>
         <View style={styles.grabber} />
         <View style={styles.row}>
@@ -75,7 +84,7 @@ export function SongPages({ id, view, at, open, sheet, onClose, onView }: { id: 
           </Layer>
         ) : null}
         {/* Review scrolls away under the bar. */}
-        <Animated.View pointerEvents="none" style={[styles.edge, edgeStyle]} />
+        {web ? null : <CoverEdge color={color} from={above + BAR_H} height={colored} scrollY={scrollY} at={at} />}
         {track && !web ? <FlyingCover title={track.title} url={track.coverUrl} flight={flight} /> : null}
       </View>
 
@@ -99,9 +108,8 @@ function Layer({ on, style, children }: { on: boolean; style: ReturnType<typeof 
 }
 
 const styles = StyleSheet.create({
-  bar: { paddingHorizontal: 14 },
+  bar: { height: BAR_H, paddingHorizontal: 14 },
   grabber: { alignSelf: 'center', width: 36, height: 4, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.22)', marginTop: 6, marginBottom: 2 },
   row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', height: 44 },
   body: { flex: 1, minHeight: 0, overflow: 'hidden' },
-  edge: { position: 'absolute', top: 0, left: 0, right: 0, height: 20, backgroundImage: 'linear-gradient(to bottom, #000, rgba(0,0,0,0))' },
 });

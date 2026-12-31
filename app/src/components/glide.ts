@@ -1,6 +1,6 @@
 // A seek line that moves like the song does, drawn every frame without React. On a computer it goes by the clock of the
 // sound itself. On a phone the player says where it is a few times a second, and in between the line goes on by itself.
-import { useEffect, useRef } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import { Easing, ReduceMotion, type SharedValue, useSharedValue, withTiming } from 'react-native-reanimated';
 
 import { engine } from '@/lib/engine';
@@ -45,7 +45,8 @@ export function useGlide({ position, duration, running, until, held = null }: So
   /** Where the line stood when the sound stopped, and what the player says about that: a few ms apart, which isn't worth a jump. */
   const stood = useRef<{ line: number; position: number | null } | null>(null);
   const still = held !== null;
-  useEffect(() => {
+  // (Layout effects: the line goes to its place together with what's drawn, not a frame later.)
+  useLayoutEffect(() => {
     if (!engine.now || !running || !duration || still) return;
     const clock = new Clock(at.get() * duration);
     let frame = requestAnimationFrame(function next(ms) {
@@ -59,7 +60,7 @@ export function useGlide({ position, duration, running, until, held = null }: So
       stood.current = { line: clock.line, position: null };
     };
   }, [running, duration, still, at]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const was = run.current;
     if (running && held === null && duration && engine.now?.() != null) {
       run.current = null;

@@ -34,19 +34,31 @@ export interface MarkerTools {
   menu: (m: SongMarker) => void;
 }
 
+const NAMES_H = web ? 18 : 22;
+const NUMBERS_H = 14;
+const [ABOVE, BETWEEN] = [6, 2];
+const namedIn = (sections: SongMarker[], duration: number) => sections.filter((s) => s.name && s.atMs / 1000 < duration);
+/** How tall it is. */
+export function rulerHeight(grid: Grid | null, sections: SongMarker[], duration: number): number {
+  const names = namedIn(sections, duration).length > 0;
+  if (!duration || (!grid && !names)) return 0;
+  return ABOVE + (names ? NAMES_H : 0) + (names && grid ? BETWEEN : 0) + (grid ? NUMBERS_H : 0);
+}
+
 /** `part`: which part of the song is drawn above it (waveView.ts). */
-export function BarRuler({ grid, sections, duration, onSeek, part = WHOLE, tools }: { grid: Grid | null; sections: SongMarker[]; duration: number; onSeek: (fraction: number) => void; part?: Part; tools?: MarkerTools }) {
-  const [width, setWidth] = useState(0);
+export function BarRuler({ grid, sections, duration, onSeek, part = WHOLE, tools, wide }: { grid: Grid | null; sections: SongMarker[]; duration: number; onSeek: (fraction: number) => void; part?: Part; tools?: MarkerTools; /** Its width, where that's known: measuring it takes a frame. */ wide?: number }) {
+  const [measured, setWidth] = useState(0);
+  const width = wide || measured;
   const tinted = useContext(OnColor);
-  const named = sections.filter((s) => s.name && s.atMs / 1000 < duration);
+  const named = namedIn(sections, duration);
   if (!duration || (!grid && !named.length)) return null;
   const span = part.to - part.from;
   const x = (seconds: number) => ((seconds / duration - part.from) / span) * width;
   const shown = grid && { ...grid, start: grid.start - part.from * duration };
   return (
-    <View onLayout={(e) => setWidth(e.nativeEvent.layout.width)} style={{ marginTop: 6, gap: 2 }}>
+    <View onLayout={(e) => setWidth(e.nativeEvent.layout.width)} style={{ marginTop: ABOVE, gap: BETWEEN }}>
       {named.length ? (
-        <View style={{ height: web ? 18 : 22 }}>
+        <View style={{ height: NAMES_H }}>
           {width
             ? named.map((s, i) => {
                 // Zoomed in, the one you're in the middle of still says what it is.
@@ -61,7 +73,7 @@ export function BarRuler({ grid, sections, duration, onSeek, part = WHOLE, tools
         </View>
       ) : null}
       {shown ? (
-        <View pointerEvents="none" style={{ height: 14 }}>
+        <View pointerEvents="none" style={{ height: NUMBERS_H }}>
           {barsToShow(shown, duration * span, width, web ? 44 : 38).map((n) => {
             const left = (barStart(shown, n) / (duration * span)) * width;
             return left > width - 14 ? null : (

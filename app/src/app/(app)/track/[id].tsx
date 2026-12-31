@@ -1,6 +1,6 @@
 import { barAt, barStart, barText, gridOf, mapTime, snapLoop, surelyTimed, type Timed } from '@shared/bars';
 import { stemsAt, versionOfStem } from '@shared/stemVersions';
-import { artistOf, type Note, type NoteKind, type SongMarker, type Track, type TrackVersion, versionFile, versionTag, versionTitle, vocalistsOf } from '@shared/types';
+import { artistOf, type Note, type NoteKind, type SongMarker, type Track, type TrackVersion, versionTag, versionTitle, vocalistsOf } from '@shared/types';
 import { router, useLocalSearchParams } from 'expo-router';
 import { ArrowUpRight, CalendarDays, Check, ChevronDown, ChevronUp, CloudDownload, Layers, Link2, ListFilter, ListTodo, MessageCircle, Metronome, MessageSquarePlus, MoreHorizontal, Pause, Pencil, Play, Plus, Reply, Share, SkipBack, SkipForward, Tag as TagIcon, Trash2, Upload } from 'lucide-react-native';
 import { Fragment, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react';
@@ -11,6 +11,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ABSwitch, type Heard, useAB } from '@/components/ABSwitch';
 import { addStems, openStemActions, openTagPicker, openTrackActions, renameTrack, saveTrackTitle, shareLink, uploadNewVersion, withStems } from '@/components/actions';
+import { FADING_PAGE, movePageFade, usePageFade } from '@/components/CoverFade';
 import { Credits, VocalistPill } from '@/components/Credits';
 import { Chip } from '@/components/Chip';
 import { useBarsShown } from '@/components/barsShown';
@@ -45,6 +46,7 @@ import type { MarkerTools } from '@/components/BarRuler';
 import { MarkerButton, moveMarker, openAddMarker, openMarkerMenu } from '@/components/markers';
 import { FollowButton, SongWave, ZoomButton } from '@/components/SongWave';
 import { altHeld, type WaveMark } from '@/components/Waveform';
+import { VersionCard } from '@/components/VersionCard';
 import { useWaveView } from '@/components/waveView';
 import { ago } from '@/lib/ago';
 import { api, ApiError } from '@/lib/api';
@@ -601,7 +603,7 @@ function MobileTrack(
     flight?: SongFlight;
   },
 ) {
-  const { track, item, playing, buffering, versions, notes, playingVersion, onClose, active = true, sheet, flight } = d;
+  const { track, item, playing, buffering, notes, playingVersion, onClose, active = true, sheet, flight } = d;
   const dismiss = useSheetDismiss(sheet);
   /** In the sheet the top has no rubber band (a pull there moves the sheet); the bottom keeps it. */
   const [bounces, setBounces] = useState(false);
@@ -612,6 +614,9 @@ function MobileTrack(
   const queueLen = usePlayer((s) => s.queue.length);
   const coverSize = reviewCoverSize(width);
   const landed = useLanded(flight, 1);
+  // In the sheet the color of the cover is behind the top (SongPages.tsx).
+  const onColor = !!useCoverColor(track) && !!flight;
+  const dim = onColor ? DIM_ON_COLOR : colors.textDim;
   const close = onClose ?? (() => (router.canGoBack() ? router.back() : router.replace('/')));
 
   /** Remembered while this song is open, for adding several in a row. */
@@ -652,7 +657,8 @@ function MobileTrack(
   }, [active]);
 
   const header = (
-    <>
+    <OnColor value={onColor}>
+    <View onLayout={(e) => flight?.setTopH(e.nativeEvent.layout.height)}>
       {/* The sheet has its own bar (SongPages.tsx). */}
       {sheet ? null : (
         <View style={styles.mTop}>
@@ -685,23 +691,23 @@ function MobileTrack(
             <Text style={{ fontFamily: fonts.bold, fontSize: 22, letterSpacing: -0.6, color: colors.text, flexShrink: 1 }} numberOfLines={2}>
               {track.title}
             </Text>
-            <Pencil size={14} color={colors.textFaint} strokeWidth={1.8} />
+            <Pencil size={14} color={onColor ? dim : colors.textFaint} strokeWidth={1.8} />
           </Touchable>
           {artistOf(track) ? (
-            <Text numberOfLines={1} style={{ fontSize: 15, color: colors.textDim, marginTop: -4 }}>
+            <Text numberOfLines={1} style={{ fontSize: 15, color: dim, marginTop: -4 }}>
               {artistOf(track)}
             </Text>
           ) : null}
           {track.producer ? (
             <Touchable onPress={() => openProducers([track.id])} accessibilityLabel={`Produced by ${track.producer}. Change`} hitSlop={6}>
-              <Text numberOfLines={1} style={{ fontSize: 14, color: colors.textDim, marginTop: -4 }}>
+              <Text numberOfLines={1} style={{ fontSize: 14, color: dim, marginTop: -4 }}>
                 {producerText(track)}
               </Text>
             </Touchable>
           ) : null}
           {track.vocalist ? (
             <Touchable onPress={() => openVocalists(track)} accessibilityLabel={`Vocals by ${track.vocalist}. Change`} hitSlop={6}>
-              <Text numberOfLines={1} style={{ fontSize: 14, color: colors.textDim, marginTop: -4 }}>
+              <Text numberOfLines={1} style={{ fontSize: 14, color: dim, marginTop: -4 }}>
                 Vocals by {vocalistsOf(track).join(', ')}
               </Text>
             </Touchable>
@@ -709,7 +715,7 @@ function MobileTrack(
           <View style={styles.subline}>
             {track.parentId ? <StemOf track={track} /> : <StatusPill track={track} />}
             {track.versionCount > 1 ? (
-              <Text variant="caption" style={{ fontSize: 14 }}>
+              <Text variant="caption" style={{ fontSize: 14, color: dim }}>
                 {playingVersion?.label || (playingVersion && playingVersion.versionNumber > track.versionCount ? `v${playingVersion.versionNumber}` : `v${playingVersion?.versionNumber} of ${track.versionCount}`)}
               </Text>
             ) : null}
@@ -717,13 +723,14 @@ function MobileTrack(
             {track.versionCount > 1 ? <MatchPill track={track} ab={d.ab} /> : null}
             <TempoKey trackId={track.id} version={playingVersion} onChanged={d.onVersionChanged} />
           </View>
-          <Text style={{ fontSize: 13, color: colors.textDim }}>{dates(track)}</Text>
+          <Text style={{ fontSize: 13, color: dim }}>{dates(track)}</Text>
         </View>
         <View style={{ marginRight: -8 }}>
           <DownloadButton track={track} />
         </View>
       </View>
-    </>
+    </View>
+    </OnColor>
   );
 
   return (
@@ -815,11 +822,9 @@ function MobileTrack(
             <Credits track={track} />
           </Section>
 
-          <Section title="Versions" action={{ label: 'Upload new', onPress: () => uploadNewVersion(track) }}>
-            {versions.map((v) => (
-              <VersionRow key={v.id} v={v} track={track} notes={d.notesOn(v)} playingId={item?.version.id} onPress={() => d.playVersion(v)} onMenu={() => d.versionMenu(v)} />
-            ))}
-          </Section>
+          <View style={{ marginTop: 28 }}>
+            <Versions d={d} />
+          </View>
 
           <StemsSection d={d} />
         </GHScrollView>
@@ -846,7 +851,7 @@ function MobileTrack(
     const [scrub, setScrub] = useState<number | null>(null);
     const at = useGlide({ position, duration, running: d.playing && !d.buffering && !d.quiet, until: d.loop?.end, held: scrub });
     const one = useBarOneHere(playingVersion);
-    const view = useWaveView({ position, duration, version: playingVersion, held: scrub !== null, pinned: one != null });
+    const view = useWaveView({ position, at, duration, version: playingVersion, held: scrub !== null, pinned: one != null });
     const bars = one != null && playingVersion ? { ...d.bars, grid: barsFrom(playingVersion, one) } : d.bars;
     return (
       <View style={{ marginTop: 22 }}>
@@ -893,7 +898,7 @@ function MobileTrack(
   /** The phone track screen. In the sheet, a swipe down anywhere on the content (not the dialogs above it) closes it. */
   function SheetScreen({ pan, overlay, children }: { pan: SheetPan | null; overlay: ReactNode; children: ReactNode }) {
     return (
-      <View style={[styles.screen, pan && { backgroundColor: '#000' }]}>
+      <View style={[styles.screen, pan && { backgroundColor: 'transparent' }]}>
         {pan ? (
           <GestureDetector gesture={pan}>
             <View style={{ flex: 1 }}>{children}</View>
@@ -916,7 +921,7 @@ function MobileTrack(
     const [scrub, setScrub] = useState<number | null>(null);
     const at = useGlide({ position, duration, running: d.playing && !d.buffering && !d.quiet, until: d.loop?.end, held: scrub });
     const one = useBarOneHere(playingVersion);
-    const view = useWaveView({ position, duration, version: playingVersion, held: scrub !== null, pinned: one != null });
+    const view = useWaveView({ position, at, duration, version: playingVersion, held: scrub !== null, pinned: one != null });
     const bars = one != null && playingVersion ? { ...d.bars, grid: barsFrom(playingVersion, one) } : d.bars;
     return (
       <View>
@@ -981,7 +986,7 @@ function MobileTrack(
   }
 
   function DesktopTrack(d: TrackData) {
-    const { track, item, playing, buffering, versions, notes, songVersion } = d;
+    const { track, playing, buffering, notes, songVersion } = d;
     const artist = artistOf(track);
     const tags = useLibrary((s) => s.tags);
     const [width, setWidth] = useState(900);
@@ -989,21 +994,33 @@ function MobileTrack(
     /** Phone-sized window: the cover goes above the title. */
     const small = width < 500;
     const trackTags = tags.filter((t) => track.tagIds.includes(t.id));
-    // On a computer the top has the color of the cover, and everything below it is in two columns. A phone's browser keeps the plain page.
+    // On a computer the top has the color of the cover, the waveform is on the plain page, and everything below it is in two columns. In a phone's browser the color is a soft fade that's gone before the waveform (CoverFade.tsx).
     const color = useCoverColor(track);
     const tinted = !isPhoneBrowser;
-    const dim = tinted && color ? DIM_ON_COLOR : colors.textDim;
-    const soft = tinted && color ? DIM_ON_COLOR : colors.textFaint;
+    const dim = color ? DIM_ON_COLOR : colors.textDim;
+    const soft = color ? DIM_ON_COLOR : colors.textFaint;
     const pad = small ? 20 : 36;
     const ic = { size: 14, color: colors.text, strokeWidth: 1.8 };
     // The part in full color is a good quarter to a third of the window, and the cover grows with it.
     const { height } = useWindowDimensions();
     const top = tinted ? Math.min(480, Math.round(height * 0.31)) : 0;
+    const [topH, setTopH] = useState(0);
+    useEffect(() => {
+      if (tinted) return;
+      usePageFade.setState({ fade: color && topH ? { color, height: topH } : null });
+      return () => usePageFade.setState({ fade: null });
+    }, [tinted, color, topH]);
     const cover = width > 640 ? Math.max(152, Math.min(248, top - (trackTags.length ? 142 : 96))) : isPhoneBrowser ? 132 : 96;
 
     return (
-      <PageScroll style={styles.screen} contentContainerStyle={{ paddingBottom: 36 }} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
-        <Band color={tinted ? color : null} from={0.74} to={0.42} pad={pad} style={{ paddingTop: tinted ? 28 : 20, paddingBottom: tinted ? 28 : 0, minHeight: top, justifyContent: 'flex-end' }}>
+      <PageScroll
+        nativeID={FADING_PAGE}
+        style={[styles.screen, !tinted && { backgroundColor: 'transparent' }]}
+        contentContainerStyle={{ paddingBottom: 36 }}
+        onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
+        scrollEventThrottle={tinted ? undefined : 1}
+        onScroll={tinted ? undefined : (e) => movePageFade(e.nativeEvent.contentOffset.y)}>
+        <Band color={color} plain={!tinted} onHeight={tinted ? undefined : setTopH} from={0.74} to={0.42} pad={pad} style={{ paddingTop: tinted ? 28 : 20, paddingBottom: tinted ? 28 : 0, minHeight: top, justifyContent: 'flex-end' }}>
           <View style={[styles.hero, small && { flexDirection: 'column', alignItems: 'flex-start', gap: 16 }]}>
             <Touchable
               onPress={() => (isPhoneBrowser ? openCoverMenu(track) : openSongInfo(track))}
@@ -1019,7 +1036,7 @@ function MobileTrack(
                 {track.parentId ? <StemOf track={track} /> : <StatusPill track={track} compact />}
                 {artist ? (
                   <View style={styles.metaItem}>
-                    <Avatar name={artist} size={18} bg={tinted && color ? SHADE : colors.surfaceHigh} />
+                    <Avatar name={artist} size={18} bg={color ? SHADE : colors.surfaceHigh} />
                     <Text style={styles.metaStrong}>{artist}</Text>
                   </View>
                 ) : null}
@@ -1080,7 +1097,7 @@ function MobileTrack(
             </View>
           ) : null}
         </Band>
-        <Band color={tinted ? color : null} from={0.27} to={0} pad={pad} style={{ paddingTop: tinted ? 18 : 32, paddingBottom: tinted ? 10 : 0 }}>
+        <Band color={null} pad={pad} style={{ paddingTop: tinted ? 18 : 32, paddingBottom: 0 }}>
           <DesktopSeek d={d} />
         </Band>
         {tinted ? (
@@ -1109,17 +1126,7 @@ function MobileTrack(
 
           <View style={[styles.grid, { flexDirection: twoCol ? 'row' : 'column', marginTop: 36 }]}>
             <View style={twoCol ? styles.cell : styles.cellStacked}>
-              <View style={styles.cellHead}>
-                <Text style={styles.colTitle}>Versions</Text>
-                <View style={{ flex: 1 }} />
-                <Touchable onPress={() => void uploadNewVersion(track)} hint="Upload a newer export of this song">
-                  <Text style={{ fontSize: 12, color: colors.textDim }}>Upload new</Text>
-                </Touchable>
-              </View>
-              {versions.map((v) => (
-                <VersionRow key={v.id} v={v} track={track} notes={d.notesOn(v)} playingId={item?.version.id} onPress={() => d.playVersion(v)} onMenu={() => d.versionMenu(v)} onRename={(f) => d.renameVersion(v, f)} />
-              ))}
-              {track.versionCount === 1 ? <Text style={styles.hint}>Export again with the same name to add a version.</Text> : null}
+              <Versions d={d} />
             </View>
             <View style={twoCol ? styles.cell : styles.cellStacked}>
               <StemsSection d={d} />
@@ -1140,11 +1147,11 @@ function MobileTrack(
 const shade = (color: string, from: number, to: number) => `linear-gradient(${over(color, from)}, ${over(color, to)})`;
 
 /** A strip of the page from edge to edge, in the color of the cover: `from` and `to` are how much of it, top and bottom. */
-function Band({ color, from, to, pad, style, children }: { color: string | null; from: number; to: number; pad: number; style: object; children: ReactNode }) {
+function Band({ color, plain, onHeight, from = 0, to = 0, pad, style, children }: { color: string | null; /** The color itself is somewhere else. */ plain?: boolean; onHeight?: (height: number) => void; from?: number; to?: number; pad: number; style: object; children: ReactNode }) {
   return (
     <OnColor value={!!color}>
-      <View>
-        {color ? <View style={[StyleSheet.absoluteFill, { backgroundImage: shade(color, from, to) } as object, styles.band]} /> : null}
+      <View onLayout={onHeight && ((e) => onHeight(e.nativeEvent.layout.height))}>
+        {color && !plain ? <View style={[StyleSheet.absoluteFill, { backgroundImage: shade(color, from, to) } as object, styles.band]} /> : null}
         <Animated.View style={[styles.inner, { paddingHorizontal: pad }, style, enter]}>{children}</Animated.View>
       </View>
     </OnColor>
@@ -1174,7 +1181,7 @@ function SongGrid({ d, width }: { d: TrackData; width: number }) {
         <FromLinks d={d} />
       </View>
       <View style={cols ? { width: files } : styles.cellStacked}>
-        <SongVersions d={d} width={files} />
+        <Versions d={d} />
         <SongStems d={d} width={files} />
         <View style={styles.rule} />
         <PartHead title="Credits" />
@@ -1238,47 +1245,19 @@ function DetailsButton({ open, what, onPress }: { open: boolean; what: string; o
   );
 }
 
-/** The list scrolls by itself, so the stems stay in sight however many versions there are. */
-function SongVersions({ d, width }: { d: TrackData; width: number }) {
-  const { track, versions, songVersion } = d;
-  const several = versions.length > 1;
-  const open = useTabs((s) => s.versionsOpen) && several;
-  /** A stem is on: none of the versions is. */
-  const on = d.stem ? undefined : songVersion?.id;
-  const toggle = () => useTabs.setState({ versionsOpen: !open });
-  const upload = () => void uploadNewVersion(track);
-  const row = (v: TrackVersion) => <VersionRow key={v.id} v={v} track={track} notes={d.notesOn(v)} playingId={on} onPress={() => d.playVersion(v)} onMenu={() => d.versionMenu(v)} onRename={(f) => d.renameVersion(v, f)} />;
-  const some = few(versions, width, 34, (v) => chipWidth(versionTag(v).length, false), (v) => v.id === songVersion?.id);
+function Versions({ d }: { d: TrackData }) {
   return (
-    <View>
-      <PartHead title="Versions" count={several ? versions.length : undefined}>
-        {open || !several ? (
-          <Touchable onPress={upload} hint="Upload a newer export of this song">
-            <Text style={styles.moreText}>Upload new</Text>
-          </Touchable>
-        ) : null}
-        {several ? <DetailsButton open={open} what="version" onPress={toggle} /> : null}
-      </PartHead>
-      {open ? (
-        <View {...dom({ dataSet: { files: 'versions' } })} style={styles.scroller}>
-          {versions.map(row)}
-        </View>
-      ) : (
-        <>
-          {several ? (
-            <View style={[styles.chips, { marginBottom: 8 }]}>
-              {some.map((v) => (
-                <FileChip key={v.id} label={versionTag(v)} hint={[v.label ? `Version ${v.versionNumber}` : null, versionFile(v), fmtDate(v.createdAt), noteCount(d.notesOn(v))].filter(Boolean).join(' · ')} on={v.id === on} onPress={() => d.playVersion(v)} onMenu={() => d.versionMenu(v)} />
-              ))}
-              {some.length < versions.length ? <FileChip label={`+${versions.length - some.length}`} hint={`${versions.length - some.length} more versions`} onPress={toggle} /> : null}
-              <FileChip label="Upload a new version" onPress={upload} icon={<Plus size={14} color={colors.textDim} strokeWidth={2} />} iconOnly />
-            </View>
-          ) : null}
-          {songVersion ? row(songVersion) : null}
-        </>
-      )}
-      {track.versionCount === 1 ? <Text style={styles.hint}>Export again with the same name to add a version.</Text> : null}
-    </View>
+    <VersionCard
+      track={d.track}
+      versions={d.versions}
+      // A stem is on: none of the versions is.
+      onId={d.stem ? undefined : d.songVersion?.id}
+      notesOn={d.notesOn}
+      onPlay={d.playVersion}
+      onMenu={d.versionMenu}
+      onRename={(v, field) => d.renameVersion(v, field)}
+      onUpload={() => void uploadNewVersion(d.track)}
+    />
   );
 }
 
@@ -1616,57 +1595,6 @@ function NoteCaption({ note }: { note: Note }) {
   return <Text style={{ fontSize: web ? 11 : 12, color: colors.textFaint, marginTop: 1 }}>{note.general ? `${note.authorName} · ${ago(note.createdAt)}` : note.authorName}</Text>;
 }
 
-const noteCount = (n: number) => (n ? `${n} ${n === 1 ? 'note' : 'notes'}` : null);
-
-function VersionRow({ v, track, notes, playingId, onPress, onMenu, onRename }: { v: TrackVersion; track: Track; /** How many it has. */ notes: number; playingId?: string; onPress: () => void; onMenu: () => void; /** Desktop: double-clicking one of its names. */ onRename?: (field: 'label' | 'name') => void }) {
-  const isCurrent = v.id === track.currentVersion?.id;
-  const isPlaying = playingId === v.id;
-  const meta = [fmtDate(v.createdAt), formatDuration(v.durationMs), fmtSize(v.sizeBytes), noteCount(notes), isCurrent ? 'Current' : null].filter(Boolean).join(' · ');
-  const body = (
-    <>
-      <View {...(web ? dom({ dataSet: { badge: '' } }) : null)} style={[styles.vBadge, styles.vLabel, isPlaying && { backgroundColor: colors.accent }]}>
-        <Text numberOfLines={1} style={{ fontFamily: fonts.semibold, fontSize: web ? 11.5 : 13, color: isPlaying ? colors.accentText : colors.text }}>
-          {versionTag(v)}
-        </Text>
-      </View>
-      <View style={{ flex: 1, minWidth: 0 }}>
-        <Text numberOfLines={1} style={{ fontFamily: fonts.medium, fontSize: web ? 13 : 15, color: colors.text }}>
-          {versionFile(v)}
-        </Text>
-        <Text numberOfLines={1} style={{ fontSize: web ? 11 : 12, color: colors.textDim, marginTop: 1 }}>
-          {meta}
-        </Text>
-        {/* Renamed: what the file is called. */}
-        {v.name ? (
-          <Text numberOfLines={1} style={{ fontSize: web ? 11 : 12, color: colors.textFaint, marginTop: 1 }}>
-            {v.filename}
-          </Text>
-        ) : null}
-      </View>
-      <IconButton label={`Options for ${v.label || `version ${v.versionNumber}`}`} onPress={onMenu} size={web ? 24 : 34}>
-        <MoreHorizontal size={web ? 14 : 18} color={colors.textDim} />
-      </IconButton>
-    </>
-  );
-  if (web) {
-    return (
-      <HoverRow
-        hint={onRename && !isPhoneBrowser ? 'Play this version. Double-click a name to change it' : 'Play this version'}
-        onPress={onPress}
-        onDoublePress={onRename && !isPhoneBrowser ? (at) => onRename(at.closest('[data-badge]') ? 'label' : 'name') : undefined}
-        onMenu={onMenu}
-        style={styles.versionRow}>
-        {body}
-      </HoverRow>
-    );
-  }
-  return (
-    <Touchable onPress={onPress} onLongPress={onMenu} style={styles.versionRow}>
-      {body}
-    </Touchable>
-  );
-}
-
 /** "Stem of chowa" — taps through to the song. */
 function StemOf({ track }: { track: Track }) {
   const song = useTrackById(track.parentId);
@@ -1938,7 +1866,7 @@ const styles = StyleSheet.create({
   coverPencil: { position: 'absolute', top: 10, right: 10, width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.55)' },
   screen: { flex: 1, backgroundColor: colors.bg },
   mTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginHorizontal: -8 },
-  times: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 6 },
+  times: { flexDirection: 'row', justifyContent: 'space-between' },
   time: { fontSize: 11.5, color: colors.textDim, fontVariant: ['tabular-nums'] },
   mControls: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 14, marginHorizontal: -4 },
   mPlay: { width: 62, height: 62, borderRadius: 31, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
@@ -1949,7 +1877,6 @@ const styles = StyleSheet.create({
   noteTime: { fontFamily: fonts.semibold, color: '#F2B880', fontSize: 14, width: 44, fontVariant: ['tabular-nums'], paddingTop: 1 },
   versionRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: web ? 6 : 7 },
   vBadge: { width: web ? 30 : 36, height: web ? 30 : 36, borderRadius: 7, backgroundColor: colors.surfaceHigh, alignItems: 'center', justifyContent: 'center' },
-  vLabel: { width: 'auto', minWidth: web ? 30 : 36, maxWidth: 104, paddingHorizontal: 6 },
   colTitle: { fontFamily: fonts.semibold, fontSize: web ? 12 : 13, color: colors.textDim },
   colCount: { fontFamily: fonts.medium, fontSize: 12, color: colors.textFaint, marginLeft: 8, fontVariant: ['tabular-nums'] },
   hero: { flexDirection: 'row', alignItems: 'flex-end', gap: 24 },

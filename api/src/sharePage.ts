@@ -156,10 +156,10 @@ ${share.allowComments ? `<div id="gwrite"></div>` : ""}<div id="gnotes"></div></
 <button class="tool" id="bars" type="button" data-tip="Show or hide the bar lines and numbers" hidden>${BARS}Bars</button>
 <button class="tool" id="part" type="button" aria-pressed="false" data-tip="Loop a part of the song">${LOOP}<span>Loop</span></button>
 <button class="tool" id="zoom" type="button">${ZOOM_IN}<span>Zoom</span></button>
-<button class="tool" id="follow" type="button" hidden>${FOLLOW}Follow</button>
+<button class="tool away" id="follow" type="button">${FOLLOW}Follow</button>
 <span class="end"><button class="tool" id="repeat" type="button" aria-pressed="false" data-tip="Play the song again when it ends">${REPEAT}Repeat</button><span class="vol" id="vol"><button class="tool" id="mute" type="button" aria-label="Mute">${LOUD}</button><input id="level" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume" data-tip="Volume"></span>
 <span class="time" id="tm">0:00 / ${formatDuration(first.durationMs)}</span></span></div>
-<div class="wave"><div class="cv"><canvas id="wf" role="img" aria-label="Waveform"></canvas><div class="loop" id="loop" hidden><i></i>${["Start", "End"].map((x) => `<b role="slider" tabindex="0" aria-label="${x} of the loop" aria-valuenow="0" data-tip="Drag it. It goes from bar to bar; hold Alt to put it anywhere"></b>`).join("")}</div></div><div class="map" id="map" hidden><i></i><b></b></div><div class="marks" id="parts"></div><div class="marks" id="nums"></div></div></div></div>
+<div class="wave"><div class="cv"><canvas id="wf" role="img" aria-label="Waveform"></canvas><div class="loop" id="loop" hidden><i></i>${["Start", "End"].map((x) => `<b role="slider" tabindex="0" aria-label="${x} of the loop" aria-valuenow="0" data-tip="Drag it. It goes from bar to bar; hold Alt to put it anywhere"></b>`).join("")}</div></div><div class="marks" id="parts"></div><div class="marks" id="nums"></div><div class="map away" id="map"><i></i><b></b></div></div></div></div>
 <div class="in"><div class="grid ${showComments ? "two" : "one"}">${showComments ? `${comments}<div class="side">${songs}${general}</div>` : songs}</div></div>
 </main>
 <div id="tip" role="tooltip"></div>

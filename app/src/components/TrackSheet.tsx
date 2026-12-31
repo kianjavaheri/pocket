@@ -11,7 +11,7 @@ import { useUi } from '@/stores/ui';
 import { haptic } from './primitives';
 import { SHEET_SPRING } from './sheetDismiss';
 import { FLIGHT } from './SongFlight';
-import { SongPages } from './SongPages';
+import { sheetTop, SongPages } from './SongPages';
 import { followFinger } from './fingerDrag';
 import type { SongView } from './ViewSwitch';
 
@@ -181,7 +181,7 @@ export function TrackSheetProvider({ children }: { children: ReactNode }) {
         <View pointerEvents={away ? 'none' : 'box-none'} aria-hidden={away} style={styles.host}>
           <Animated.View pointerEvents="none" style={[styles.backdrop, backdropStyle]} />
           <Animated.View style={[styles.sheet, sheetStyle]}>
-            <View style={{ flex: 1, paddingTop: Math.max(insets.top - 6, 10) }}>
+            <View style={{ flex: 1, paddingTop: sheetTop(insets.top) }}>
               <SongPages id={trackId} view={view} at={at} open={isOpen} sheet={sheet} onClose={close} onView={switchTo} />
             </View>
           </Animated.View>

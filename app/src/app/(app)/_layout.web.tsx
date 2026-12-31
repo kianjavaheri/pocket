@@ -5,6 +5,7 @@ import { StyleSheet, useWindowDimensions, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 
 import { dragRegion, installFocusStyle, installScrollbarStyle } from '@/components/desktop/dom';
+import { PageFade } from '@/components/CoverFade';
 import { Palette } from '@/components/desktop/Palette';
 import { closePalette, openPalette, usePalette } from '@/components/desktop/paletteStore';
 import { PhoneBar } from '@/components/desktop/PhoneBar';
@@ -116,6 +117,7 @@ function DesktopShell() {
       <View style={styles.root}>
         <View style={styles.body}>
           <View nativeID="main-area" style={styles.main}>
+            {trackId ? <PageFade bar={CHROME_H} /> : null}
             {whole ? null : <View style={[styles.narrowChrome, { paddingLeft: isMacDesktop ? 78 : 8 }]} {...dragRegion}>
               <IconButton label="Show sidebar" size={isPhoneBrowser ? 40 : undefined} onPress={() => setDrawer(true)}>
                 <PanelLeft size={isPhoneBrowser ? 20 : 15} color={colors.textDim} strokeWidth={1.8} />
@@ -425,13 +427,16 @@ function useShortcuts(sidebar: () => void) {
   }, []);
 }
 
+/** The bar at the top of a narrow window. */
+const CHROME_H = isPhoneBrowser ? 48 : isDesktop ? 44 : 40;
+
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg, height: '100%' as unknown as number },
   body: { flex: 1, flexDirection: 'row', minHeight: 0 },
   main: { flex: 1, minWidth: 0, backgroundColor: colors.bg },
   page: { flex: 1, minHeight: 0, flexDirection: 'row' },
   switch: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
-  narrowChrome: { height: isPhoneBrowser ? 48 : isDesktop ? 44 : 40, flexDirection: 'row', alignItems: 'center', gap: 4 },
+  narrowChrome: { height: CHROME_H, flexDirection: 'row', alignItems: 'center', gap: 4 },
   back: { flexDirection: 'row', alignItems: 'center', gap: 2, paddingVertical: 4, paddingRight: 8 },
   scrim: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.45)' },
   drawer: { position: 'absolute', top: 0, left: 0, bottom: 0, width: 280, shadowColor: '#000', shadowOpacity: 0.5, shadowRadius: 24 },

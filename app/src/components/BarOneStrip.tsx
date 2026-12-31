@@ -8,7 +8,7 @@ import { positionNow, usePlayer } from '@/stores/player';
 import { useUi } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
 import { cancelBarOne, findSound, moveBarOne, putBarOne, saveBarOne, useBarOne } from './barOne';
-import { SHADE, Text, Touchable, useToolInk } from './primitives';
+import { Text, Touchable, useToolInk } from './primitives';
 import type { WaveView } from './waveView';
 
 const web = Platform.OS === 'web';
@@ -85,7 +85,7 @@ export function BarOneStrip({ trackId, version, position, duration, view, onChan
 function Pill({ label, hint = '', main, plain, disabled, onPress }: { label: string; hint?: string; main?: boolean; plain?: boolean; disabled?: boolean; onPress: () => void }) {
   const ink = useToolInk();
   return (
-    <Touchable onPress={onPress} disabled={disabled} haptics accessibilityLabel={label} hint={hint} style={[styles.pill, plain ? { paddingHorizontal: 6 } : { backgroundColor: main ? colors.accent : SHADE }]}>
+    <Touchable onPress={onPress} disabled={disabled} haptics accessibilityLabel={label} hint={hint} style={[styles.pill, plain ? { paddingHorizontal: 6 } : { backgroundColor: main ? colors.accent : DARKER }]}>
       <Text style={[styles.text, { color: main ? colors.accentText : ink }]}>{label}</Text>
     </Touchable>
   );
@@ -123,11 +123,13 @@ function Nudge({ label, onStep, children }: { label: string; onStep: () => void;
   );
 }
 
+const DARKER = 'rgba(0,0,0,0.22)';
+
 const styles = StyleSheet.create({
   strip: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 18, rowGap: 8, marginBottom: 16 },
   group: { maxWidth: '100%', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
   text: { fontFamily: fonts.medium, fontSize: web ? 12.5 : 14 },
-  time: { flexDirection: 'row', alignItems: 'center', height: web ? 28 : 36, borderRadius: 18, backgroundColor: SHADE },
+  time: { flexDirection: 'row', alignItems: 'center', height: web ? 28 : 36, borderRadius: 18, backgroundColor: DARKER },
   at: { minWidth: web ? 56 : 66, textAlign: 'center', fontFamily: fonts.semibold, fontSize: web ? 12.5 : 14.5, color: colors.on, fontVariant: ['tabular-nums'] },
   nudge: { height: '100%', width: web ? 26 : 34, alignItems: 'center', justifyContent: 'center' },
   pill: { height: web ? 28 : 36, borderRadius: 18, paddingHorizontal: web ? 12 : 14, justifyContent: 'center' },

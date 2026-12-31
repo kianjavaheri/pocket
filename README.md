@@ -73,7 +73,8 @@ milliseconds, put it at the playhead or where the sound starts (`soundStart` in 
 **A/B.** The two slots hold any version or stem; clicking one switches to it at the same beat, the arrows swap them. "Match volume" says which side was turned down.
 
 **Sharing.** The link's page is `api/src/sharePage.ts` with `api/src/share/`. A link can also be an A/B test of two versions (`shares.ab_a`, `ab_b`; a link of
-its own). "Show your comments" (off by default) also shows what other listeners wrote and open to-dos. Comments can be answered from both sides
+its own). The menu (`components/ShareSheet.tsx`) has a small live version of that page on top (`SharePreview.tsx`), a tile for each thing the
+link can have (lit when it does; Password and the end date open a row under the tiles), and the link with "Copy"; the A/B tab has fields to pick what goes in A and B. "My notes" (off by default) also shows what other listeners wrote and open to-dos. Comments can be answered from both sides
 (`notes.parent_id`, `components/replies.tsx`).
 
 **The share page.** It credits the producers and artist from the song's info; whoever made the link is only named at the top as
@@ -121,9 +122,10 @@ that opens it (`desktop/QueueSide.tsx`); pointing at it lets the queue look out 
 only the button in the live bar. ⌥⌘B (Ctrl+Alt+B) opens and closes the queue too, and its inner edge can be dragged like the sidebar's.
 
 **A song's page on a computer.** The top has the color of the cover (`desktop/coverColor.ts`: the letter's color, or the main one of the
-picture) and fades out behind the waveform. Under it are two columns (`SongGrid` in
-`track/[id].tsx`): the notes at a moment with the general ones below them, and beside those the versions and the stems. Both of those
-are buttons, with the file that's on below the versions, until "Details" makes them lists that scroll by themselves. A phone's browser and the app have their own layout.
+picture); the waveform is on the plain page. Under it are two columns (`SongGrid` in
+`track/[id].tsx`): the notes at a moment with the general ones below them, and beside those the versions and the stems. The versions
+are rows in one box (`VersionCard.tsx`, the same on every device): five, and the rest behind "Show all". The stems are buttons, until "Details" makes them a list.
+A phone's browser and the app have their own layout. There the color is a soft fade that ends before the waveform (`CoverFade.tsx`); the app reads a cover's color from its blurhash (`lib/mainColor.ts`).
 
 **Play keys on the keyboard.** Computers only hand them to something that plays an audio element, and Web Audio isn't one. So
 `engine.web.ts` lets a silent element play along. The desktop app also takes the keys when it comes to the front with a song on.
@@ -230,6 +232,7 @@ node scripts/smoke-passwords.mjs http://localhost:8788       # changing and rese
 node ../app/test/edit.mjs             # the editor's clips and layers
 node ../app/test/mp3.mjs              # MP3 export (needs ffmpeg)
 node ../app/test/zip.mjs              # downloads as a zip
+node ../app/test/cover-color.mjs      # the color of a cover, read on an iPhone
 node ../app/test/backup.mjs           # backing up songs to a folder
 node ../app/test/loudness.mjs         # matching loudness between versions
 node ../app/test/folder-map.mjs       # the computer's folders on the phone

@@ -283,6 +283,12 @@
 		}
 		const dl = $("dl");
 		if (dl) dl.href = T[i].downloadUrl;
+		// The same bar is somewhere else in the other one: it's there at once.
+		[followed, lag] = [false, 0];
+		if (D.ab && follow && span < 1 && dur()) {
+			from = Math.min(1 - span, Math.max(0, line / dur() - span / 2));
+			[followed, before] = [true, line];
+		}
 		look(D.ab ? from : 0, D.ab ? span : 1);
 		if (overall && about == null) overall.text.placeholder = hint();
 	}
@@ -462,8 +468,8 @@
 		$("zoom").setAttribute("aria-pressed", String(on));
 		$("zoom").innerHTML = `${on ? D.icons.zoomOut : D.icons.zoomIn}<span>${on ? `${1 / span < 9.95 ? (1 / span).toFixed(1).replace(/\.0$/, "") : Math.round(1 / span)}×` : "Zoom"}</span>`;
 		tip($("zoom"), on ? "Show the whole song" : `Zoom in. Or pinch, or hold ${KEY} and scroll`);
-		$("follow").hidden = !on;
-		map.hidden = !on;
+		// Their room is always there, so nothing moves.
+		for (const e of [$("follow"), map]) e.classList.toggle("away", !on);
 		if (on) closer(T[cur]);
 		ruler();
 		show();
@@ -552,7 +558,7 @@
 		const x = (f) => ((f - from) / span) * w;
 		if (grid() && long) {
 			c.fillStyle = "rgba(255,255,255,.09)";
-			for (const n of bars(t, long, w, 16, from, from + span)) c.fillRect(Math.round(x((t.grid.start + (n - 1) * t.grid.bar) / long)), 0, 1, h - 10);
+			for (const n of bars(t, long, w, 16, from, from + span)) c.fillRect(Math.round(x((t.grid.start + (n - 1) * t.grid.bar) / long) * d) / d, 0, 1, h - 10);
 		}
 		const p = span < 1 && t.fine ? t.fine : t.peaks?.length ? t.peaks : Array.from({ length: 120 }, () => 0.12);
 		const at = drag ?? (long ? line / long : 0);
@@ -669,7 +675,12 @@
 	let made = null;
 	function slip() {
 		if (grid() && made && ((from < made.from && made.from > 0) || (from + span > made.to && made.to < 1))) return ruler();
-		for (const e of [$("parts"), $("nums")]) e.scrollLeft = (from / span) * wf.clientWidth;
+		const left = (from / span) * wf.clientWidth;
+		for (const e of [$("parts"), $("nums")]) {
+			e.scrollLeft = left;
+			// Safari only scrolls by whole points, and the waveform moves by less.
+			if (e.firstChild) e.firstChild.style.transform = `translateX(${Math.max(-1, Math.min(1, e.scrollLeft - left))}px)`;
+		}
 	}
 	const fracOf = (e, box = wf) => {
 		const r = box.getBoundingClientRect();

@@ -23,6 +23,9 @@ export interface SongFlight {
   /** Where the cover is on Listen (it depends on the phone's height). */
   listen: CoverSpot | null;
   setListen: (spot: CoverSpot) => void;
+  /** How high the top of Review is, up to its waveform: that far the color of the cover goes. */
+  topH: number;
+  setTopH: (height: number) => void;
 }
 
 export const FLIGHT = { duration: 420, easing: Easing.bezier(0.32, 0.72, 0, 1) };
@@ -35,7 +38,8 @@ export function useSongFlight(at: SharedValue<number>): SongFlight {
   const scrollY = useSharedValue(0);
   const [listen, setSpot] = useState<CoverSpot | null>(null);
   const setListen = (s: CoverSpot) => setSpot((was) => (was && was.x === s.x && was.y === s.y && was.size === s.size ? was : s));
-  return { at, scrollY, listen, setListen };
+  const [topH, setTopH] = useState(0);
+  return { at, scrollY, listen, setListen, topH, setTopH };
 }
 
 /** For a view's own cover: there while its view is (`end`: which one that is), hidden while the cover is traveling. */

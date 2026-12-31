@@ -1,7 +1,7 @@
-import { memo, useMemo, useRef, useState } from 'react';
+import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { type GestureResponderEvent, type LayoutChangeEvent, Platform, View } from 'react-native';
 import { GestureDetector, type LongPressGesture, usePanGesture, usePinchGesture, useSimultaneousGestures } from 'react-native-gesture-handler';
-import Animated, { FadeIn, FadeOut, type SharedValue, useAnimatedStyle } from 'react-native-reanimated';
+import Animated, { FadeIn, FadeOut, type SharedValue, useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
 
 import { colors, fonts } from '@/theme';
 import { type Grid, barStart } from '@shared/bars';
@@ -9,13 +9,13 @@ import { SLOT, type Slots, waveSlots } from '@/lib/waveSlots';
 import { barsToShow, barStep } from './BarRuler';
 import { Text } from './primitives';
 import { useSeekStyle } from './seekStyle';
-import { type Part, WHOLE } from './waveView';
+import { type Part, useFixedPoint, WHOLE } from './waveView';
 
 /** Bar lines stay this far apart. */
 const LINE_GAP = 11;
 const HANDLE_HIT = 28;
 /** Height of the plain line version (mostly touch area; the line itself is 4pt). */
-const LINE_H = 32;
+export const LINE_H = 32;
 const clamp01 = (f: number) => Math.min(1, Math.max(0, f));
 const web = Platform.OS === 'web';
 let alt = false;
@@ -59,10 +59,11 @@ export function Waveform({
   holdGesture,
   part = WHOLE,
   onZoom,
+  wide,
 }: {
   peaks: ArrayLike<number> | null;
   progress: number; // 0..1
-  /** The same, gliding (glide.ts), and where the finger is while there's one: for the ball on the line. */
+  /** The same of all of the song, gliding (glide.ts), and where the finger is while there's one: for the ball on the line. */
   at: SharedValue<number>;
   onSeek?: (fraction: number) => void;
   /** Where the finger is while scrubbing (for a live time readout); null once it's let go. */
@@ -85,10 +86,13 @@ export function Waveform({
   part?: Part;
   /** iPhone: two fingers. `by` times closer, around `f`; and `moved` along, in parts of the width. */
   onZoom?: (by: number, f: number, moved: number) => void;
+  /** Its width, where that's known: measuring it takes a frame. */
+  wide?: number;
 }) {
   const line = useSeekStyle((s) => s.style === 'line');
   const height = line ? LINE_H : waveHeight;
-  const [width, setWidth] = useState(0);
+  const [measured, setWidth] = useState(0);
+  const width = wide || measured;
   const [drag, setDrag] = useState<number | null>(null);
   const x0 = useRef(0);
   const preview = (f: number | null) => {
@@ -239,7 +243,7 @@ export function Waveform({
         <View pointerEvents="none" style={{ flex: 1, overflow: close ? 'hidden' : 'visible' }}>
           {/* Close up the song goes through each bar slowly enough to see: there it's filled as it plays, not one bar at a time. */}
           <Bars slots={slots} pitch={pitch} width={width} height={height} from={loop?.start} to={loop?.end} played={close ? 0 : shown} />
-          {close && width > 0 ? <Played at={at} width={width} height={height} slots={slots} pitch={pitch} from={loop?.start} to={loop?.end} /> : null}
+          {close && width > 0 ? <Played at={at} part={part} width={width} height={height} slots={slots} pitch={pitch} from={loop?.start} to={loop?.end} /> : null}
         </View>
       )}
       {lines.map((f, i) => (
@@ -308,28 +312,47 @@ const Bars = memo(function Bars({ slots, pitch, width, height, from, to, played,
   );
 });
 
+/** On the web: moves it there now, not a frame later. */
+export function putAt(el: unknown, x: number) {
+  if (web && el) (el as HTMLElement).style.transform = `translateX(${x}px)`;
+}
+
 /** Zoomed in: the bright part and a line at its end, gliding. A window that moves over it, and what's in it the other way. */
-function Played({ at, width, height, ...bars }: { at: SharedValue<number>; width: number; height: number; slots: Slots['slots']; pitch: number; from?: number; to?: number }) {
-  const x = (f: number) => {
-    'worklet';
-    return Math.min(width, Math.max(0, f * width));
-  };
-  const open = useAnimatedStyle(() => ({ transform: [{ translateX: x(at.get()) - width }] }));
-  const back = useAnimatedStyle(() => ({ transform: [{ translateX: width - x(at.get()) }] }));
-  const line = useAnimatedStyle(() => ({ opacity: at.get() >= 0 && at.get() <= 1 ? 1 : 0, transform: [{ translateX: x(at.get()) - 0.75 }] }));
+function Played({ at, part, width, height, ...bars }: { at: SharedValue<number>; part: Part; width: number; height: number; slots: Slots['slots']; pitch: number; from?: number; to?: number }) {
+  const fixed = useFixedPoint(part);
+  /** All of the song this close up. */
+  const long = width / (part.to - part.from);
+  /** From the start of what's drawn to the fixed point. */
+  const off = (fixed - part.from) * long;
+  // What the lines go by. In shared values, so the ones that are moving never go by what was drawn before.
+  const [fixedNow, longNow] = [useSharedValue(fixed), useSharedValue(long)];
+  const open = useAnimatedStyle(() => ({ transform: [{ translateX: (at.get() - fixedNow.get()) * longNow.get() }] }));
+  const back = useAnimatedStyle(() => ({ transform: [{ translateX: -(at.get() - fixedNow.get()) * longNow.get() }] }));
+  const line = useAnimatedStyle(() => ({ transform: [{ translateX: (at.get() - fixedNow.get()) * longNow.get() }] }));
+  const [a, b, c] = [useRef<React.ComponentRef<typeof View>>(null), useRef<React.ComponentRef<typeof View>>(null), useRef<React.ComponentRef<typeof View>>(null)];
+  useLayoutEffect(() => {
+    fixedNow.set(fixed);
+    longNow.set(long);
+    const now = (at.get() - fixed) * long;
+    putAt(a.current, now);
+    putAt(b.current, -now);
+    putAt(c.current, now);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fixed, long]);
   return (
     <>
-      <Animated.View style={[{ position: 'absolute', left: 0, top: 0, width, height, overflow: 'hidden' }, open]}>
-        <Animated.View style={[{ width, height }, back]}>
+      <Animated.View ref={a} style={[{ position: 'absolute', left: off - long, top: 0, width: long, height, overflow: 'hidden' }, open]}>
+        <Animated.View ref={b} style={[{ position: 'absolute', left: long - off, top: 0, width, height }, back]}>
           <Bars {...bars} width={width} height={height} played={1} lit />
         </Animated.View>
       </Animated.View>
-      <Animated.View style={[{ position: 'absolute', left: 0, top: 0, bottom: 0, width: 1.5, backgroundColor: colors.accent }, line]} />
+      <Animated.View ref={c} style={[{ position: 'absolute', left: off - 0.75, top: 0, bottom: 0, width: 1.5, backgroundColor: colors.accent }, line]} />
     </>
   );
 }
 
-const MAP_H = web ? 12 : 18;
+/** With the space around it. */
+export const MAP_H = web ? 16 : 20;
 /** Under a waveform that's zoomed in: all of the song, and the part that's shown. Drag it to go along the song. */
 export function PartBar({ part, at, onMove, holdGesture }: { part: Part; /** Where the song is, 0 to 1 of all of it. */ at: SharedValue<number>; /** In parts of what's shown. */ onMove: (by: number) => void; holdGesture?: LongPressGesture }) {
   const [width, setWidth] = useState(0);
@@ -364,7 +387,7 @@ export function PartBar({ part, at, onMove, holdGesture }: { part: Part; /** Whe
       onResponderMove={(e) => move(e.nativeEvent.pageX - x0.current)}
       onResponderRelease={() => setHeld(false)}
       onResponderTerminate={() => setHeld(false)}
-      style={[{ height: MAP_H, justifyContent: 'center', marginTop: web ? 4 : 2 }, web && ({ touchAction: 'none', cursor: held ? 'grabbing' : 'grab' } as object)]}>
+      style={[{ height: MAP_H, justifyContent: 'center' }, web && ({ touchAction: 'none', cursor: held ? 'grabbing' : 'grab' } as object)]}>
       <View pointerEvents="none" style={{ height: 4, borderRadius: 2, backgroundColor: '#222124', overflow: 'hidden' }}>
         <View style={{ position: 'absolute', top: 0, bottom: 0, left: part.from * width, width: Math.max(14, span * width), borderRadius: 2, backgroundColor: held ? '#7C7A75' : '#55534F' }} />
         <Animated.View style={[{ position: 'absolute', top: 0, bottom: 0, left: 0, width: 2, backgroundColor: colors.accent }, head]} />

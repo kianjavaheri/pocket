@@ -1,6 +1,7 @@
 // Zooming in on the waveform: which part of the song is shown.
 import type { TrackVersion } from '@shared/types';
 import { useEffect, useState } from 'react';
+import type { SharedValue } from 'react-native-reanimated';
 import { create } from 'zustand';
 
 import { detailOf } from '@/lib/detail';
@@ -62,10 +63,23 @@ const outside = (s: Strip, p: Part) => {
   return Math.abs(s.span - span) > 1e-6 || p.from < s.from - 1e-6 || (s.to < 1 && p.to > s.to - LEFT * span);
 };
 
+/**
+ * What glides over the drawing is placed on its own thread, a frame later than the drawing itself. If its place were counted from
+ * where the drawing starts, there'd be a frame of the wrong part of the song each time that's somewhere else. So it's counted from
+ * a point that stays put for as long as it's this close up.
+ */
+export function useFixedPoint({ from, to }: Part): number {
+  const span = to - from;
+  const [fixed, setFixed] = useState({ from, span });
+  if (Math.abs(fixed.span - span) < 1e-9) return fixed.from;
+  setFixed({ from, span });
+  return from;
+}
+
 export type WaveView = ReturnType<typeof useWaveView>;
 
 /** Kept while versions of the song are compared. `held`: a finger is on it. */
-export function useWaveView({ position, duration, version, held, pinned }: { position: number; duration: number; version?: TrackVersion | null; held: boolean; /** Not along with the song, for now. */ pinned?: boolean }) {
+export function useWaveView({ position, at, duration, version, held, pinned }: { position: number; /** The same, gliding (glide.ts), 0 to 1. */ at: SharedValue<number>; duration: number; version?: TrackVersion | null; held: boolean; /** Not along with the song, for now. */ pinned?: boolean }) {
   const [part, setPart] = useState(WHOLE);
   const [peaks, setPeaks] = useState<{ id: string; peaks: Float32Array } | null>(null);
   // Drawn as a line there's nothing to see closer.
@@ -98,6 +112,12 @@ export function useWaveView({ position, duration, version, held, pinned }: { pos
   if (follow && (!strip || outside(strip, part))) setStrip(stripFor(part));
   if (!follow && strip) setStrip(null);
 
+  /** What's shown at this very moment. (`part` follows the song a few times a second.) */
+  const exact = () => {
+    const span = part.to - part.from;
+    return follow && !still ? place(at.get() - span / 2, span) : part;
+  };
+
   const id = version?.id;
   useEffect(() => {
     if (!on || !version || peaks?.id === version.id) return;
@@ -118,14 +138,22 @@ export function useWaveView({ position, duration, version, held, pinned }: { pos
     follow,
     still,
     strip: follow ? strip : null,
+    /** Which file it's of. */
+    file: id,
     grip,
     peaks: on && peaks && peaks.id === id ? peaks.peaks : null,
     zoom: (by: number, f: number) => can && setPart((p) => zoomed(p, by, follow ? 0.5 : f, duration)),
     /** Going to look somewhere else: then it doesn't follow any more. */
     move: (by: number) => {
       if (!by || !on) return;
-      if (follow) useWaveFollow.getState().set(false);
-      setPart((p) => (p === WHOLE ? p : moved(p, by)));
+      if (!follow) return setPart((p) => (p === WHOLE ? p : moved(p, by)));
+      useWaveFollow.getState().set(false);
+      setPart(moved(exact(), by));
+    },
+    /** Along with the song or not. It stays where it is when it stops. */
+    setFollow: (yes: boolean) => {
+      if (!yes && follow) setPart(exact());
+      useWaveFollow.getState().set(yes);
     },
     /** As close as it goes, to where `f` (0 to 1 of the song) can be seen; where it is, if it's that close already. */
     closeTo: (f: number) => {

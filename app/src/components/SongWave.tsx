@@ -3,17 +3,18 @@
 import type { Grid } from '@shared/bars';
 import type { SongMarker } from '@shared/types';
 import { LocateFixed, ZoomIn, ZoomOut } from 'lucide-react-native';
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Platform, View } from 'react-native';
 import type { LongPressGesture } from 'react-native-gesture-handler';
-import Animated, { type SharedValue, useAnimatedStyle, useDerivedValue, useFrameCallback, useSharedValue } from 'react-native-reanimated';
+import Animated, { type SharedValue, useAnimatedStyle, useFrameCallback, useSharedValue } from 'react-native-reanimated';
 
 import { isPhoneBrowser } from '@/lib/device';
 import { colors, fonts } from '@/theme';
-import { BarRuler, type MarkerTools } from './BarRuler';
+import { BarRuler, type MarkerTools, rulerHeight } from './BarRuler';
 import { Text, Touchable, useToolInk } from './primitives';
-import { PartBar, type WaveMark, Waveform } from './Waveform';
-import { type Strip, useWaveFollow, type WaveView } from './waveView';
+import { LINE_H, MAP_H, PartBar, putAt, type WaveMark, Waveform } from './Waveform';
+import { useSeekStyle } from './seekStyle';
+import { type Strip, useFixedPoint, type WaveView, WHOLE } from './waveView';
 
 const web = Platform.OS === 'web';
 
@@ -65,11 +66,12 @@ export function SongWave({
   const part = strip ?? view.part;
   const span = part.to - part.from;
   const [width, setWidth] = useState(0);
-  const middle = useMiddle(at, duration, view.follow, view.still);
+  /** How wide the drawing is. */
+  const wide = strip ? (span / strip.span) * width : width;
+  const middle = useMiddle(at, duration, view.follow, view.still, view.file);
   /** From all of the song to what's drawn, and back. */
   const into = (f: number) => (f - part.from) / span;
   const out = (f: number) => part.from + f * span;
-  const shownAt = useDerivedValue(() => (at.get() - part.from) / span);
   const shownBars = useMemo(
     () => (on ? { grid: bars.grid && { ...bars.grid, start: bars.grid.start - part.from * bars.duration }, sections: bars.sections.map((s) => s - part.from * bars.duration), duration: bars.duration * span } : bars),
     [bars, on, part, span],
@@ -143,16 +145,17 @@ export function SongWave({
   }, [can]);
 
   const progress = duration ? position / duration : 0;
+  const plain = useSeekStyle((s) => s.style === 'line');
   return (
-    <>
+    <View>
       {guard(
         <View ref={box} collapsable={false} onLayout={(e) => setWidth(e.nativeEvent.layout.width)} style={web ? ({ touchAction: 'pan-y' } as object) : null}>
-          <Moving strip={strip} width={width} middle={middle} room={14}>
+          <Moving strip={strip} width={width} middle={middle} at={at} room={14}>
           <Waveform
             height={height}
             peaks={view.peaks ?? peaks}
             progress={into(progress)}
-            at={shownAt}
+            at={at}
             part={part}
             onSeek={(f) => onSeek(out(f))}
             onScrub={(f) => onScrub(f === null ? null : out(f))}
@@ -167,15 +170,21 @@ export function SongWave({
             one={one == null ? null : into(one)}
             onOne={onOne && ((f) => onOne(out(f)))}
             holdGesture={hold}
+            wide={wide}
           />
           </Moving>
-          {on ? <PartBar part={view.part} at={at} onMove={move} holdGesture={hold} /> : null}
+          {/* Room for the ruler, and for what says which part is shown. That's always there, so nothing moves when it's zoomed in. */}
+          <View style={{ height: rulerHeight(bars.grid, sections, duration) }} />
+          {plain ? null : <View style={{ height: MAP_H }}>{on ? <PartBar part={view.part} at={at} onMove={move} holdGesture={hold} /> : null}</View>}
         </View>,
       )}
-      <Moving strip={strip} width={width} middle={middle}>
-        <BarRuler grid={bars.grid} sections={sections} duration={duration} onSeek={onSeek} part={part} tools={markers} />
-      </Moving>
-    </>
+      {/* Not inside of that: a finger on a name isn't one on the waveform. */}
+      <View pointerEvents="box-none" style={{ position: 'absolute', left: 0, right: 0, top: plain ? LINE_H : height }}>
+        <Moving strip={strip} width={width} middle={middle} at={at}>
+          <BarRuler grid={bars.grid} sections={sections} duration={duration} onSeek={onSeek} part={part} tools={markers} wide={wide} />
+        </Moving>
+      </View>
+    </View>
   );
 }
 
@@ -187,16 +196,24 @@ const STRIDE = 0.12;
  * Where the middle of the view is while it follows: at the playhead, exactly, so pausing doesn't leave anything to catch up
  * with. After a jump it gets there quickly but not at once.
  */
-function useMiddle(at: SharedValue<number>, duration: number, follow: boolean, still: boolean): SharedValue<number> {
+function useMiddle(at: SharedValue<number>, duration: number, follow: boolean, still: boolean, file: unknown): SharedValue<number> {
   const middle = useSharedValue(at.get());
   const seen = useSharedValue(at.get());
   /** How far it still has to go. */
   const off = useSharedValue(0);
   /** (Not by stopping the frames: on the web they don't start again.) */
   const held = useSharedValue(still);
+  /** Another file (A/B): the same bar, but somewhere else in it. That's no jump. */
+  const other = useSharedValue(false);
   const frames = useFrameCallback((f) => {
     'worklet';
     const now = at.get();
+    if (other.get()) {
+      other.set(false);
+      seen.set(now);
+      off.set(0);
+      return middle.set(now);
+    }
     const step = now - seen.get();
     seen.set(now);
     // Held: it stays, and catches up afterwards.
@@ -216,27 +233,47 @@ function useMiddle(at: SharedValue<number>, duration: number, follow: boolean, s
     seen.set(at.get());
     off.set(0);
   }, [follow, at, middle, seen, off]);
+  useLayoutEffect(() => other.set(true), [other, duration, file]);
   useEffect(() => held.set(still), [held, still]);
   useEffect(() => frames.setActive(follow), [frames, follow]);
   return middle;
 }
 
+/** `width` 0: it stays. */
+function slideTo(f: number, span: number, fixed: number, width: number) {
+  'worklet';
+  return width ? -((Math.min(1 - span, Math.max(0, f - span / 2)) - fixed) / span) * width : 0;
+}
+
 /** With a strip: that slides along under the middle. `room`: above and below, for what sticks out. */
-function Moving({ strip, width, middle, room = 0, children }: { strip: Strip | null; width: number; middle: SharedValue<number>; room?: number; children: ReactNode }) {
-  const slide = useAnimatedStyle(() => {
-    if (!strip) return { transform: [{ translateX: 0 }] };
-    const from = Math.min(1 - strip.span, Math.max(0, middle.get() - strip.span / 2));
-    return { transform: [{ translateX: (-(from - strip.from) / strip.span) * width }] };
-  });
+function Moving({ strip, width, middle, at, room = 0, children }: { strip: Strip | null; width: number; middle: SharedValue<number>; at: SharedValue<number>; room?: number; children: ReactNode }) {
+  const fixed = useFixedPoint(strip ?? WHOLE);
+  const span = strip?.span ?? 1;
+  const on = !!strip;
+  const [spanNow, fixedNow, wide] = [useSharedValue(span), useSharedValue(fixed), useSharedValue(on ? width : 0)];
+  const slide = useAnimatedStyle(() => ({ transform: [{ translateX: slideTo(middle.get(), spanNow.get(), fixedNow.get(), wide.get()) }] }));
+  const box = useRef<React.ComponentRef<typeof View>>(null);
+  // It starts or stops to follow, or is closer up: in its new place together with the new drawing.
+  useLayoutEffect(() => {
+    spanNow.set(span);
+    fixedNow.set(fixed);
+    wide.set(on ? width : 0);
+    putAt(box.current, slideTo(at.get(), span, fixed, on ? width : 0));
+  }, [on, span, fixed, width, at, spanNow, fixedNow, wide]);
   return (
     <View style={strip ? { overflow: 'hidden', paddingVertical: room, marginVertical: -room } : null}>
-      <Animated.View style={[strip && { width: ((strip.to - strip.from) / strip.span) * width }, slide]}>{children}</Animated.View>
+      <Animated.View ref={box} style={slide}>
+        <View style={strip && { width: ((strip.to - strip.from) / span) * width, left: ((strip.from - fixed) / span) * width }}>{children}</View>
+      </Animated.View>
     </View>
   );
 }
 
 const keys = web && /Mac/i.test(navigator.platform) ? '⌘' : 'Ctrl';
 const amount = (span: number) => (1 / span < 9.95 ? (1 / span).toFixed(1).replace(/\.0$/, '') : String(Math.round(1 / span)));
+
+/** On a computer there's room for the buttons that only zooming in brings: it's kept, so nothing moves. */
+const roomy = web && !isPhoneBrowser;
 
 /** Computer: in and out again. On a phone two fingers do it, and this is only there to go back out. */
 export function ZoomButton({ view, size = 15 }: { view: WaveView; size?: number }) {
@@ -253,7 +290,8 @@ export function ZoomButton({ view, size = 15 }: { view: WaveView; size?: number 
       hitSlop={8}
       style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
       <Icon size={size} color={on ? colors.accent : ink} strokeWidth={on ? 2.2 : 1.9} />
-      {on ? <Text style={{ fontFamily: fonts.regular, fontSize: web ? 11.5 : 12.5, color: colors.text, fontVariant: ['tabular-nums'] }}>{amount(part.to - part.from)}×</Text> : null}
+      {/* (As wide whatever it says, so what's beside it stays where it is.) */}
+      {on || roomy ? <Text style={{ minWidth: 24, fontFamily: fonts.regular, fontSize: web ? 11.5 : 12.5, color: colors.text, fontVariant: ['tabular-nums'], opacity: on ? 1 : 0 }}>{on ? `${amount(part.to - part.from)}×` : ''}</Text> : null}
     </Touchable>
   );
 }
@@ -261,17 +299,18 @@ export function ZoomButton({ view, size = 15 }: { view: WaveView; size?: number 
 /** Beside it while it's zoomed in: whether the waveform moves along with the song. */
 export function FollowButton({ view, size = 15 }: { view: WaveView; size?: number }) {
   const ink = useToolInk();
-  if (!view.on) return null;
+  if (!view.on && !roomy) return null;
   const lit = view.follow;
   return (
     <Touchable
-      onPress={() => useWaveFollow.getState().set(!lit)}
+      disabled={!view.on}
+      onPress={() => view.setFollow(!lit)}
       haptics
       accessibilityLabel="Follow the playhead"
       accessibilityState={{ selected: lit }}
       hint={lit ? 'Stop following the playhead' : 'Follow the playhead: it stays in the middle and the waveform moves along'}
       hitSlop={8}
-      style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+      style={{ flexDirection: 'row', alignItems: 'center', gap: 5, visibility: view.on ? 'visible' : 'hidden' } as object}>
       <LocateFixed size={size} color={lit ? colors.on : ink} strokeWidth={lit ? 2.2 : 1.9} />
       {web && !isPhoneBrowser ? <Text style={{ fontFamily: fonts.medium, fontSize: 12, color: lit ? colors.on : ink }}>Follow</Text> : null}
     </Touchable>
