@@ -58,13 +58,17 @@ Songs added by hand wait right behind it, ahead of the rest of the list, also wh
 panel on the right that pushes the page aside (`desktop/QueuePanel.tsx`; in a narrow window it lies on top), on a phone a sheet
 (`QueueSheet.tsx`, from Listen). A swipe to the right on a song adds it (`SwipeToQueue.tsx`). It works on whichever device is playing.
 
-**Seek lines.** The player reports where it is five times a second. `glide.ts` moves the ball evenly in between, on every screen that
-has one. A song that's just starting is waited for, and small differences are made up on the way instead of jumping back.
+**Seek lines.** `glide.ts` moves the playhead on every screen that has one. In the browser and on the computer it goes by the sound's own
+clock, smoothed (`lib/playClock.ts`), so it starts and stops with the sound. On the iPhone the player reports where it is five times a
+second, and the line goes on evenly in between. A song that's just starting is waited for, and small differences are made up on the way instead of jumping back.
 
 **The waveform up close.** On a song's page the waveform zooms (`SongWave.tsx`, `waveView.ts`): the button, a pinch, or ⌘ and the wheel.
 A slim bar below moves the part that shows, and the view follows the song. The finer bars come from the sound itself (`lib/detail.ts`).
 
 While zoomed in, Follow keeps the playhead in view. Loop ends snap to bars when those show; Alt while dragging doesn't snap. Markers (the flag) have names.
+
+**Where bar 1 starts.** "Add bars", and the ↔ button beside Bars, put an amber line on the waveform (`barOne.ts`, `BarOneStrip.tsx`): drag it, move it by
+milliseconds, put it at the playhead or where the sound starts (`soundStart` in `shared/bars.ts`).
 
 **A/B.** The two slots hold any version or stem; clicking one switches to it at the same beat, the arrows swap them. "Match volume" says which side was turned down.
 
@@ -78,6 +82,14 @@ minutes), the bar in the time, zoom (button, pinch, Ctrl or ⌘ and scroll; clos
 under 15 minutes) and a volume slider, which iPhones hide because a page can't set the volume there. "Show version number" in
 the share menu (`shares.show_version`) puts "v2" beside the title. Visitors write timestamped comments and general notes
 (`notes.general`, migration 0026); in the app the general ones are under the song's own General notes, whatever version is on.
+
+The share page also loops a part (from bar to bar; Alt: anywhere) and repeats the song. An audio element can't loop without a gap, so for that
+the song is decoded and goes on from memory (`deck` in `page.js`; not for songs over 15 minutes, or 7 on a phone: those loop with a small
+gap). While zoomed in, Follow keeps the playhead in the middle. Tips: `data-tip`, with a key after two spaces.
+
+**Storage.** Every account can store 1 GB (`STORAGE_BYTES` in `api/src/lib/limits.ts`). For one account it can be something else:
+`users.storage_limit`, in bytes, or -1 for no limit. Everything counts: versions, stems, covers, project files, Recently deleted and uploads
+on their way (`GET /api/me/storage` says how much). An upload that stopped halfway makes room when the same file is sent again, or after a week.
 
 **Save to a folder.** For a song without a file on this computer, its page has "Save to (folder)" (`saveToFolder.tsx`): the folder chosen with the small
 button beside it, else the first watched one (`targetOf` in `lib/folderSongs.web.ts`). It can be any folder; files outside the watched ones are remembered per song.

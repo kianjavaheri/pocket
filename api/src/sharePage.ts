@@ -45,6 +45,9 @@ const line = (d: string) => `<svg viewBox="0 0 24 24" fill="none" stroke="curren
 const BARS = line("M2.5 6h19M4 6v13M12 6v13M20 6v13M8 6v6M16 6v6");
 const ZOOM_IN = line("M19 11a8 8 0 1 1-16 0a8 8 0 0 1 16 0M21 21l-4.35-4.35M11 8v6M8 11h6");
 const ZOOM_OUT = line("M19 11a8 8 0 1 1-16 0a8 8 0 0 1 16 0M21 21l-4.35-4.35M8 11h6");
+const LOOP = line("M9.5 6.5h6a5.5 5.5 0 0 1 0 11h-7a5.5 5.5 0 0 1-4.2-9M12 4 9.5 6.5 12 9");
+const REPEAT = line("m17 2 4 4-4 4M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v1a4 4 0 0 1-4 4H3");
+const FOLLOW = line("M2 12h3M19 12h3M12 2v3M12 19v3M19 12a7 7 0 1 1-14 0a7 7 0 0 1 14 0M15 12a3 3 0 1 1-6 0a3 3 0 0 1 6 0");
 const SPEAKER = "M11 5 6 9H2v6h4l5 4z";
 const LOUD = line(`${SPEAKER}M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14`);
 const SOFT = line(`${SPEAKER}M15.5 8.5a5 5 0 0 1 0 7`);
@@ -97,9 +100,9 @@ ${p.wrong ? `<div class="err" role="alert">That password isn’t right.</div>` :
 
 	const tools = [
 		share.ab
-			? `<div class="ab" role="group" aria-label="Which one you hear">${share.tracks.map((t, i) => `<button type="button" aria-pressed="${i === 0}" title="Key ${"AB"[i]}"><b>${"AB"[i]}</b><span>${esc(t.name)}</span></button>`).join("")}</div>`
+			? `<div class="ab" role="group" aria-label="Which one you hear">${share.tracks.map((t, i) => `<button type="button" aria-pressed="${i === 0}" data-tip="Hear this one from the same bar  ${"AB"[i]}"><b>${"AB"[i]}</b><span>${esc(t.name)}</span></button>`).join("")}</div>`
 			: "",
-		share.ab && lufs.every((x) => x != null) ? `<button class="match" id="match" type="button" aria-pressed="false" title="Turns the louder one down, so you compare the mix and not the volume">Match volume</button>` : "",
+		share.ab && lufs.every((x) => x != null) ? `<button class="match" id="match" type="button" aria-pressed="false" data-tip="Turns the louder one down, so you compare the mix and not the volume">Match volume</button>` : "",
 	].join("");
 	const comments = `<section class="moments"><h2>Timestamped comments<span id="count"></span></h2>
 ${share.allowComments ? `<div id="write"></div><p class="as" id="as" hidden></p>` : ""}
@@ -148,15 +151,18 @@ ${share.allowComments ? `<div id="gwrite"></div>` : ""}<div id="gnotes"></div></
 		`<main>
 <header class="top"><div class="in"><span class="brand">Pocket</span><p class="sent">Shared by <b>${esc(share.ownerName || "someone")}</b><span id="sent"></span></p></div>
 <div class="in hero">${art(first, ' id="art"')}<div class="about"><h1>${esc(share.title)}${list ? "" : tag(first)}</h1><p class="by">${facts.join("<i>·</i>")}</p>${list ? `<p class="now"><span id="ti"></span></p>` : ""}
-<div class="do"><button class="play" id="pp" type="button" aria-label="Play">${PLAY}</button>${first.downloadUrl ? `<a class="btn" id="dl" href="${esc(first.downloadUrl)}">${DOWN}Download</a>` : ""}</div></div></div></header>
+<div class="do"><button class="play" id="pp" type="button" aria-label="Play" data-tip="Play  Space">${PLAY}</button>${first.downloadUrl ? `<a class="btn" id="dl" data-tip="Download the file" href="${esc(first.downloadUrl)}">${DOWN}Download</a>` : ""}</div></div></div></header>
 <div class="band"><div class="in"><div class="tools">${tools}
-<button class="tool" id="bars" type="button" title="Show or hide the bar lines and numbers" hidden>${BARS}Bars</button>
-<button class="tool" id="zoom" type="button" title="Zoom in. Or pinch, or hold Ctrl or ⌘ and scroll">${ZOOM_IN}<span>Zoom</span></button>
-<span class="end"><span class="vol" id="vol"><button class="tool" id="mute" type="button" aria-label="Mute">${LOUD}</button><input id="level" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume"></span>
+<button class="tool" id="bars" type="button" data-tip="Show or hide the bar lines and numbers" hidden>${BARS}Bars</button>
+<button class="tool" id="part" type="button" aria-pressed="false" data-tip="Loop a part of the song">${LOOP}<span>Loop</span></button>
+<button class="tool" id="zoom" type="button">${ZOOM_IN}<span>Zoom</span></button>
+<button class="tool" id="follow" type="button" hidden>${FOLLOW}Follow</button>
+<span class="end"><button class="tool" id="repeat" type="button" aria-pressed="false" data-tip="Play the song again when it ends">${REPEAT}Repeat</button><span class="vol" id="vol"><button class="tool" id="mute" type="button" aria-label="Mute">${LOUD}</button><input id="level" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume" data-tip="Volume"></span>
 <span class="time" id="tm">0:00 / ${formatDuration(first.durationMs)}</span></span></div>
-<div class="wave"><canvas id="wf" role="img" aria-label="Waveform"></canvas><div class="map" id="map" hidden><i></i><b></b></div><div class="marks" id="parts"></div><div class="marks" id="nums"></div></div></div></div>
+<div class="wave"><div class="cv"><canvas id="wf" role="img" aria-label="Waveform"></canvas><div class="loop" id="loop" hidden><i></i>${["Start", "End"].map((x) => `<b role="slider" tabindex="0" aria-label="${x} of the loop" aria-valuenow="0" data-tip="Drag it. It goes from bar to bar; hold Alt to put it anywhere"></b>`).join("")}</div></div><div class="map" id="map" hidden><i></i><b></b></div><div class="marks" id="parts"></div><div class="marks" id="nums"></div></div></div></div>
 <div class="in"><div class="grid ${showComments ? "two" : "one"}">${showComments ? `${comments}<div class="side">${songs}${general}</div>` : songs}</div></div>
 </main>
+<div id="tip" role="tooltip"></div>
 <script>const D=${JSON.stringify(data).replace(/</g, "\\u003c")};
 ${script.replace(/<\/script/gi, "<\\/script")}</script>`,
 		[share.ab ? "A/B test" : list ? `${share.tracks.length} songs` : madeBy(first), `Shared by ${share.ownerName}`].filter(Boolean).join(" · "),

@@ -501,7 +501,8 @@ export const usePlayer = create<PlayerState>((set, get) => {
       if (get().playing) {
         engine.pause();
         stopPolling();
-        set({ playing: false });
+        // Exactly where it stopped, right away: `position` is a bit older.
+        set({ playing: false, position: engine.now?.() ?? get().position });
         tick();
         return;
       }
@@ -517,6 +518,8 @@ export const usePlayer = create<PlayerState>((set, get) => {
       engine.play();
       set({ playing: true });
       startPolling();
+      // The phone only says where it is when it's asked: a few times quickly, so the playhead sets off with the sound.
+      if (!engine.now) for (const ms of [40, 80, 120, 160]) setTimeout(() => get().playing && tick(), ms);
     },
     next() {
       const upNext = get().upNext ?? pickNext();

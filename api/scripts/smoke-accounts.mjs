@@ -34,7 +34,7 @@ assert(ups.slice(0, 5).every((r) => r.status === 201), `five accounts: ${ups.map
 assert(ups[5].status === 429 && /Too many tries/.test(ups[5].json.message), `the sixth is refused: ${ups[5].status}`);
 assert((await api("POST", "/api/auth/signup", { email: mail("x"), password: pw }, { ip: place(1) })).status === 201, "another place can");
 const { token, user } = ups[0].json;
-assert(user.confirmEmail === false && user.storageLimit === 2 * 1024 ** 3, "new: 2 GB, and nothing to confirm while email is off");
+assert(user.confirmEmail === false && user.storageLimit === 1024 ** 3, "new: 1 GB, and nothing to confirm while email is off");
 
 // Guessing passwords.
 const login = (password, ip, email = mail(0)) => api("POST", "/api/auth/login", { email, password }, { ip });
@@ -61,16 +61,42 @@ assert((await api("POST", "/api/me/confirm", { code: "11112222" }, { token })).s
 seed("confirm", "33334444");
 assert((await api("POST", "/api/auth/reset", { email: mail(0), code: "33334444", password: pw })).status === 400, "a confirming code doesn't change the password");
 const ok = await api("POST", "/api/me/confirm", { code: "3333 4444" }, { token });
-assert(ok.status === 200 && ok.json.storageLimit === 50 * 1024 ** 3, `confirmed: 50 GB (${ok.status})`);
+assert(ok.status === 200 && ok.json.storageLimit === 1024 ** 3, `confirmed: still 1 GB (${ok.status})`);
 
 // Room. Said beforehand, and a part that wasn't announced isn't taken.
 const small = ups[2].json;
 const up = (sizeBytes, filename = "Big.wav", t = small.token) => api("POST", "/api/uploads", { filename, sizeBytes, mime: "audio/wav" }, { token: t });
-assert((await up(1024 ** 3)).status === 201 && (await up(1024 ** 3, "Bigger.wav")).status === 201, "2 GB fits");
+const half = 512 * 1024 ** 2;
+const firstHalf = await up(half);
+assert(firstHalf.status === 201, "half of it fits");
+const tooBig = await up(600 * 1024 ** 2, "Too big.wav");
+assert(tooBig.status === 403 && /this is 600 MB, and 512 MB of your 1 GB is left/.test(tooBig.json.message), `says what's left: ${tooBig.json.message}`);
+const race = await Promise.all(Array.from({ length: 6 }, (_, i) => up(half, `At once ${i}.wav`)));
+assert(race.filter((r) => r.status === 201).length === 1 && race.filter((r) => r.json.error === "storage_full").length === 5, `six at once, room for one: ${race.map((r) => r.status)}`);
+const use = (t) => api("GET", "/api/me/storage", undefined, { token: t });
+let u = (await use(small.token)).json;
+assert(u.used === 1024 ** 3 && u.limit === 1024 ** 3, `and it says so: ${JSON.stringify(u)}`);
 const full = await up(10, "One more.wav");
-assert(full.status === 403 && full.json.error === "storage_full", `then it's full: ${full.status}`);
+assert(full.status === 403 && full.json.error === "storage_full" && /storage is full \(1 GB\)/.test(full.json.message), `then it's full: ${full.json.message}`);
+const image = (id, bytes) => fetch(`${BASE}/api/tracks/${id}/cover`, { method: "PUT", headers: { authorization: `Bearer ${small.token}`, "content-type": "image/png" }, body: new Uint8Array(bytes) });
+assert((await image(firstHalf.json.trackId, 5000)).status === 403, "no cover either");
+// One that was left halfway: the same file again takes its place, and after a week it doesn't count.
+sql(`UPDATE track_versions SET started_at = started_at - 700000 WHERE id = '${firstHalf.json.versionId}'`);
+const again = await up(half);
+assert(again.status === 201 && (await use(small.token)).json.used === 1024 ** 3, `the same file again: ${again.status}`);
+sql(`UPDATE track_versions SET started_at = started_at - ${8 * 86400000} WHERE id = '${again.json.versionId}'`);
+u = (await use(small.token)).json;
+assert(u.used === half, `an old one doesn't count: ${u.used}`);
+const painted = await image(again.json.trackId, 5000);
+u = (await use(small.token)).json;
+assert(painted.status !== 403 && u.used === half + 5000, `covers do: ${painted.status} ${u.used - half}`);
+assert((await image(again.json.trackId, 7000)).status !== 403, "another cover");
+for (let i = 0; i < 20 && (await use(small.token)).json.used !== half + 7000; i++) await new Promise((r) => setTimeout(r, 100));
+assert((await use(small.token)).json.used === half + 7000, "instead of the first");
+const fat = await fetch(`${BASE}/api/uploads/${(await up(3, "Small.wav")).json.versionId}/parts/1`, { method: "PUT", headers: { authorization: `Bearer ${small.token}` }, body: "far more than it said" });
+assert(fat.status === 413, `a part bigger than announced: ${fat.status}`);
 sql(`UPDATE users SET storage_limit = -1 WHERE id = '${small.user.id}'`);
-assert((await up(10, "One more.wav")).status === 201, "accounts from before have no limit");
+assert((await up(3 * 1024 ** 3, "One more.wav")).status === 201 && (await use(small.token)).json.limit === null, "accounts from before have no limit");
 const tiny = await up(3, "Tiny.wav", token);
 const part = (n) => api("PUT", `/api/uploads/${tiny.json.versionId}/parts/${n}`, null, { token, raw: "abc" });
 assert((await part(2)).status === 400, "no more parts than the file has");

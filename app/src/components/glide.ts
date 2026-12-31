@@ -1,7 +1,10 @@
-// A seek line that moves like the song does. The player says where it is a few times a second; in between
-// the line goes on by itself, drawn every frame without React.
+// A seek line that moves like the song does, drawn every frame without React. On a computer it goes by the clock of the
+// sound itself. On a phone the player says where it is a few times a second, and in between the line goes on by itself.
 import { useEffect, useRef } from 'react';
 import { Easing, ReduceMotion, type SharedValue, useSharedValue, withTiming } from 'react-native-reanimated';
+
+import { engine } from '@/lib/engine';
+import { Clock } from '@/lib/playClock';
 
 /** Closer than this (seconds) to where the player says it is, it just goes on. */
 const CLOSE = 0.12;
@@ -39,12 +42,41 @@ export function useGlide({ position, duration, running, until, held = null }: So
   const run = useRef<Run | null>(null);
   /** Pressed play, but no sound yet (a phone's speakers take a moment to wake up): where the player still is. */
   const waiting = useRef<number | null>(null);
+  /** Where the line stood when the sound stopped, and what the player says about that: a few ms apart, which isn't worth a jump. */
+  const stood = useRef<{ line: number; position: number | null } | null>(null);
+  const still = held !== null;
+  useEffect(() => {
+    if (!engine.now || !running || !duration || still) return;
+    const clock = new Clock(at.get() * duration);
+    let frame = requestAnimationFrame(function next(ms) {
+      const now = engine.now!();
+      // (Null: another device plays, and the other effect does it.)
+      if (now !== null) at.set(clamp01(clock.at(now, ms) / duration));
+      frame = requestAnimationFrame(next);
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      stood.current = { line: clock.line, position: null };
+    };
+  }, [running, duration, still, at]);
   useEffect(() => {
     const was = run.current;
+    if (running && held === null && duration && engine.now?.() != null) {
+      run.current = null;
+      waiting.current = null;
+      stood.current = null;
+      return;
+    }
     if (held !== null || !running || !duration) {
       run.current = null;
       waiting.current = null;
       if (held !== null || !duration) return at.set(held ?? 0);
+      const kept = stood.current;
+      if (kept && !running) {
+        kept.position ??= position;
+        if (kept.position === position && Math.abs(kept.line - position) < CLOSE) return at.set(clamp01(kept.line / duration));
+        stood.current = null;
+      }
       // Paused: it stays where it is. The player's last word is a bit older than that.
       const line = was && was.duration === duration ? placeOf(was) : position;
       return at.set(clamp01((Math.abs(line - position) < NEAR ? line : position) / duration));

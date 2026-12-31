@@ -29,6 +29,48 @@
 		},
 	};
 
+	// ------------------------------------------------------------ tips: what a button does, when it's pointed at (as in the app)
+
+	const KEY = /Mac|iPhone|iPad/i.test(navigator.platform) ? "⌘" : "Ctrl";
+	const bubble = $("tip");
+	let pointed = null;
+	let soon = 0;
+	let hidAt = 0;
+	/** "What it does  Key" */
+	const tell = () => {
+		const text = pointed?.isConnected && pointed.dataset.tip;
+		if (!text) return hush();
+		const [what, key] = text.split("  ");
+		bubble.replaceChildren(what);
+		if (key) bubble.append(make("span", "", key));
+		const [r, w, h] = [pointed.getBoundingClientRect(), bubble.offsetWidth, bubble.offsetHeight];
+		const y = r.bottom + 7 + h < innerHeight - 4 ? r.bottom + 7 : r.top - h - 7;
+		bubble.style.transform = `translate(${Math.max(6, Math.min(innerWidth - w - 6, r.left + r.width / 2 - w / 2))}px,${y}px)`;
+		bubble.classList.add("on");
+	};
+	const hush = () => {
+		clearTimeout(soon);
+		if (bubble.classList.contains("on")) hidAt = Date.now();
+		bubble.classList.remove("on");
+	};
+	const tip = (el, text) => {
+		if (el.dataset.tip === text) return;
+		el.dataset.tip = text;
+		if (el === pointed && bubble.classList.contains("on")) tell();
+	};
+	const point = (el, at) => {
+		if (el === pointed) return;
+		hush();
+		pointed = el;
+		// From one button to the next it's there at once.
+		if (el) soon = setTimeout(tell, at ?? (Date.now() - hidAt < 400 ? 0 : 380));
+	};
+	addEventListener("pointerover", (e) => e.pointerType !== "touch" && !e.buttons && point(e.target.closest?.("[data-tip]") ?? null));
+	addEventListener("pointerdown", hush);
+	addEventListener("scroll", hush, { passive: true });
+	document.documentElement.addEventListener("pointerleave", () => point(null));
+	addEventListener("focusin", (e) => point(e.target.matches?.(":focus-visible") ? e.target.closest("[data-tip]") : null));
+
 	// ------------------------------------------------------------ the link: since when, and how long still
 
 	const sent = () => {
@@ -38,16 +80,158 @@
 		const min = Math.ceil(left / 60000);
 		const until = left <= 0 ? "The link has expired" : `Expires in ${min < 60 ? `${min} min` : min < 48 * 60 ? some(Math.round(min / 60), "hour") : some(Math.round(min / 1440), "day")}`;
 		$("sent").textContent = ` on ${day}${left == null ? "" : ` · ${until}`}`;
-		$("sent").title = D.expiresAt == null ? "" : new Date(D.expiresAt).toLocaleString();
+		tip($("sent"), D.expiresAt == null ? "" : `Until ${new Date(D.expiresAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`);
 	};
 	sent();
 	setInterval(sent, 30000);
 
 	// ------------------------------------------------------------ playing
 
+	let ctx = null;
+	/** Has to start in a click, or browsers keep it silent. */
+	const speakers = () => {
+		// Else an iPhone on silent would play the song, and not its loop.
+		if (navigator.audioSession) navigator.audioSession.type = "playback";
+		ctx ??= new (window.AudioContext || window.webkitAudioContext)();
+		if (ctx.state !== "running") ctx.resume().catch(() => {});
+		return ctx;
+	};
+	/**
+	 * One player. It's an audio element, which starts right away; but that can't loop a part without a gap. So for a loop the
+	 * whole sound is decoded, and once that's done (`use`) it plays from memory, which can. To the rest of the page it's the same.
+	 */
+	function deck(url, preload) {
+		const el = Object.assign(new Audio(), { preload });
+		if (url) el.src = url;
+		let sound = null;
+		let node = null;
+		let vol = 1;
+		let going = false;
+		/** Where it was (seconds) when the speakers' clock said `since`. */
+		let at = 0;
+		let since = 0;
+		let loop = null;
+		let again = false;
+		const round = () => loop ?? (again && sound ? { start: 0, end: sound.duration } : null);
+		const now = () => {
+			if (!sound) return el.currentTime;
+			if (!going) return at;
+			const p = at + ctx.currentTime - since;
+			const r = round();
+			return r && at < r.end && p >= r.end ? r.start + ((p - r.end) % (r.end - r.start)) : Math.min(p, sound.duration);
+		};
+		const turn = () => {
+			const r = round();
+			node.source.loop = !!r;
+			if (r) [node.source.loopStart, node.source.loopEnd] = [r.start, r.end];
+		};
+		const quiet = () => {
+			if (!node) return;
+			const { source, gain } = node;
+			node = null;
+			source.onended = null;
+			gain.gain.setValueAtTime(gain.gain.value, ctx.currentTime);
+			gain.gain.linearRampToValueAtTime(0, ctx.currentTime + 0.006);
+			source.stop(ctx.currentTime + 0.01);
+		};
+		const start = (from) => {
+			quiet();
+			const source = Object.assign(ctx.createBufferSource(), { buffer: sound });
+			const gain = ctx.createGain();
+			source.connect(gain).connect(ctx.destination);
+			gain.gain.setValueAtTime(0, ctx.currentTime);
+			gain.gain.linearRampToValueAtTime(vol, ctx.currentTime + 0.006);
+			node = { source, gain };
+			turn();
+			source.start(0, from);
+			[at, since, going] = [from, ctx.currentTime, true];
+			source.onended = () => {
+				if (node?.source !== source) return;
+				[node, going, at] = [null, false, sound.duration];
+				d.onpause?.();
+				d.onended?.();
+			};
+		};
+		const d = {
+			get currentTime() {
+				return now();
+			},
+			set currentTime(t) {
+				const to = loop && t >= loop.end ? loop.start : t;
+				if (!sound) el.currentTime = to;
+				else if (going) start(to);
+				else at = to;
+			},
+			get duration() {
+				return sound?.duration ?? el.duration;
+			},
+			get paused() {
+				return sound ? !going : el.paused;
+			},
+			get readyState() {
+				return sound ? 4 : el.readyState;
+			},
+			set src(u) {
+				quiet();
+				[sound, going, at, loop] = [null, false, 0, null];
+				el.src = u;
+			},
+			set volume(v) {
+				vol = el.volume = v;
+				node?.gain.gain.setTargetAtTime(v, ctx.currentTime, 0.01);
+			},
+			async play() {
+				if (!sound) return el.play();
+				speakers();
+				if (!going) start(at >= sound.duration - 0.01 ? 0 : at);
+				d.onplay?.();
+			},
+			pause() {
+				if (!sound) return el.pause();
+				at = now();
+				going = false;
+				quiet();
+				d.onpause?.();
+			},
+			addEventListener: (...a) => el.addEventListener(...a),
+			/** Plays the song over and over. */
+			set again(yes) {
+				const p = now();
+				again = el.loop = yes;
+				if (node) {
+					[at, since] = [p, ctx.currentTime];
+					turn();
+				}
+			},
+			/** Plays only this part (seconds), over and over. */
+			set loop(l) {
+				const p = now();
+				loop = l;
+				if (l && p >= l.end) return void (d.currentTime = l.start);
+				if (!node) return;
+				[at, since] = [p, ctx.currentTime];
+				turn();
+			},
+			/** Goes on from memory, from where it is. */
+			use(audio) {
+				if (sound) return;
+				const [p, playing] = [el.currentTime, !el.paused];
+				sound = audio;
+				at = p;
+				if (!playing) return;
+				start(el.currentTime);
+				el.pause();
+			},
+			/** Until then: back to the start of the part, a little late. */
+			check: () => !sound && loop && !el.paused && el.currentTime >= loop.end - 0.01 && (el.currentTime = loop.start),
+		};
+		for (const name of ["onplay", "onpause", "onended", "ontimeupdate", "onloadedmetadata"]) el[name] = () => !sound && d[name]?.();
+		return d;
+	}
+
 	let cur = 0;
 	/** An A/B link plays both from the start, so going from one to the other is instant. */
-	const players = D.ab ? T.map((t) => Object.assign(new Audio(t.streamUrl), { preload: "auto" })) : [Object.assign(new Audio(), { preload: "metadata" })];
+	const players = D.ab ? T.map((t) => deck(t.streamUrl, "auto")) : [deck("", "metadata")];
 	const on = () => players[D.ab ? cur : 0];
 	const dur = () => (Number.isFinite(on().duration) && on().duration) || (T[cur].durationMs || 0) / 1000;
 	/** Where to go once it's known how long it is. */
@@ -55,6 +239,7 @@
 		const a = on();
 		if (a.readyState) a.currentTime = Math.min(Math.max(0, t), Math.max(0, dur() - 0.05));
 		else a.addEventListener("loadedmetadata", () => (a.currentTime = t), { once: true });
+		line = part && t >= part.end ? part.start : t;
 		show();
 	};
 	const play = () => on().play().catch(() => {});
@@ -72,7 +257,10 @@
 			const from = on();
 			const playing = !from.paused;
 			const to = t ?? across(from.currentTime);
+			// The part that's looped is the same bars over there.
+			const there = part && { start: across(part.start), end: across(part.start) + (part.end - part.start) * D.map[cur].speed };
 			cur = i;
+			if (there) loopPart(there.end <= dur() + 0.05 ? { start: there.start, end: Math.min(there.end, dur()) } : null);
 			seek(to);
 			if (playing) {
 				play();
@@ -81,8 +269,11 @@
 			document.querySelectorAll(".ab button").forEach((b, j) => b.setAttribute("aria-pressed", String(j === i)));
 		} else {
 			const playing = !on().paused;
+			loopPart(null);
+			delete T[cur].sound;
 			cur = i;
 			on().src = T[i].streamUrl;
+			line = 0;
 			if (t != null) seek(t);
 			if (playing || t == null) play();
 			document.querySelectorAll(".row").forEach((r, j) => r.classList.toggle("on", j === i));
@@ -108,22 +299,54 @@
 			const quiet = on().paused;
 			$("pp").innerHTML = quiet ? D.icons.play : D.icons.pause;
 			$("pp").setAttribute("aria-label", quiet ? "Play" : "Pause");
-			if (!quiet) requestAnimationFrame(run);
+			tip($("pp"), `${quiet ? "Play" : "Pause"}  Space`);
+			// It sets off when the sound does.
+			[clock.going, clock.sound, clock.soundAt] = [false, on().currentTime, performance.now()];
+			if (!quiet) run();
 		};
 		a.onloadedmetadata = () => a === on() && (ruler(), show());
-		a.ontimeupdate = () => a === on() && show();
+		a.ontimeupdate = () => (a.check(), a === on() && show());
 		a.onended = () => !D.ab && cur < T.length - 1 && (hear(cur + 1), play());
 	}
-	const run = () => {
-		show();
-		if (!on().paused) requestAnimationFrame(run);
-	};
+	/**
+	 * Where the playhead is, in seconds. The sound's own clock goes in small steps, which shows close up: this goes evenly, and
+	 * keeps to it. (As in the app: lib/playClock.ts)
+	 */
+	let line = 0;
+	const clock = { sound: 0, soundAt: 0, going: false };
+	let frames = 0;
+	let last = 0;
+	function run() {
+		if (frames) return;
+		last = performance.now();
+		frames = requestAnimationFrame(function next(ms) {
+			const passed = Math.min(0.1, Math.max(0, (ms - last) / 1000));
+			last = ms;
+			on().check();
+			const playing = !on().paused;
+			if (playing) {
+				const sound = on().currentTime;
+				if (sound !== clock.sound) [clock.sound, clock.soundAt, clock.going] = [sound, ms, true];
+				const stuck = ms - clock.soundAt > 200;
+				if (stuck) clock.going = false;
+				if (clock.going) line += passed;
+				const off = sound - line;
+				if (Math.abs(off) > 0.15) line = sound;
+				else if (clock.going || stuck) line += off * (1 - Math.exp(-passed / 0.25));
+			}
+			lag *= Math.exp(-passed / 0.08);
+			if (Math.abs(lag) * dur() < 0.001) lag = 0;
+			show();
+			frames = playing || lag ? requestAnimationFrame(next) : 0;
+		});
+	}
 	if (!D.ab) on().src = T[0].streamUrl;
 	$("pp").onclick = toggle;
 	document.querySelectorAll(".row").forEach((r, i) => (r.onclick = () => (i === cur ? toggle() : hear(i))));
 	document.querySelectorAll(".ab button").forEach((b, i) => (b.onclick = () => hear(i)));
 	addEventListener("keydown", (e) => {
 		const field = e.target.closest?.("input");
+		hush();
 		if (e.metaKey || e.ctrlKey || e.altKey || (field && (field.type !== "range" || e.code !== "Space"))) return;
 		if (e.code === "Space") toggle();
 		else if (e.key === "ArrowLeft") seek(on().currentTime - 5);
@@ -149,7 +372,7 @@
 		level.style.setProperty("--at", `${v * 100}%`);
 		$("mute").innerHTML = !v ? D.icons.mute : v < 0.5 ? D.icons.soft : D.icons.loud;
 		$("mute").setAttribute("aria-label", v ? "Mute" : "Unmute");
-		$("mute").title = v ? "Mute" : "Unmute";
+		tip($("mute"), v ? "Mute" : "Unmute");
 	};
 	level.oninput = () => {
 		// All the way down is quiet, and the speaker brings back what it was.
@@ -209,6 +432,7 @@
 		store.set("pocket.bars", barsOn ? "1" : "0");
 		ruler();
 		paint();
+		if (part) loopPart(part, true);
 		show();
 	};
 
@@ -217,13 +441,28 @@
 	let span = 1;
 	const CLOSEST = 3; // seconds
 	const out = (f) => from + f * span;
+	/** Zoomed in, the playhead stays in the middle and the waveform moves along under it. */
+	let follow = store.get("pocket.follow") === "1";
+	/** How far the middle still has to go to get there (0 to 1 of the song), after a jump. */
+	let lag = 0;
+	let followed = false;
+	const setFollow = (yes) => {
+		if (follow === yes) return;
+		follow = yes;
+		store.set("pocket.follow", yes ? "1" : "0");
+		$("follow").setAttribute("aria-pressed", String(yes));
+		tip($("follow"), yes ? "Stop following the playhead" : "Keep the playhead in the middle, with the waveform moving along");
+		show();
+	};
+	$("follow").onclick = () => setFollow(!follow);
 	const look = (f, s) => {
 		span = s > 0.995 ? 1 : s;
 		from = Math.min(1 - span, Math.max(0, f));
 		const on = span < 1;
 		$("zoom").setAttribute("aria-pressed", String(on));
-		$("zoom").innerHTML = `${on ? D.icons.zoomOut : D.icons.zoomIn}<span>${on ? `${(1 / span).toFixed(1).replace(/\.0$/, "")}×` : "Zoom"}</span>`;
-		$("zoom").title = on ? "Show the whole song" : "Zoom in. Or pinch, or hold Ctrl or ⌘ and scroll";
+		$("zoom").innerHTML = `${on ? D.icons.zoomOut : D.icons.zoomIn}<span>${on ? `${1 / span < 9.95 ? (1 / span).toFixed(1).replace(/\.0$/, "") : Math.round(1 / span)}×` : "Zoom"}</span>`;
+		tip($("zoom"), on ? "Show the whole song" : `Zoom in. Or pinch, or hold ${KEY} and scroll`);
+		$("follow").hidden = !on;
 		map.hidden = !on;
 		if (on) closer(T[cur]);
 		ruler();
@@ -233,10 +472,18 @@
 	const zoom = (by, f) => {
 		if (dur() < CLOSEST * 1.5) return;
 		const s = Math.min(1, Math.max(CLOSEST / dur(), span / by));
+		if (follow && span < 1) f = 0.5;
 		look(from + (span - s) * f, s);
 	};
-	const slide = (by) => span < 1 && look(from + by * span, span);
-	$("zoom").onclick = () => (span < 1 ? look(0, 1) : look((on().currentTime || 0) / (dur() || 1) - 0.125, Math.min(1, Math.max(0.25, CLOSEST / (dur() || 1)))));
+	const slide = (by) => {
+		if (span === 1 || !by) return;
+		// Going to look somewhere else.
+		setFollow(false);
+		look(from + by * span, span);
+	};
+	$("zoom").onclick = () => (span < 1 ? look(0, 1) : look(line / (dur() || 1) - 0.125, Math.min(1, Math.max(0.25, CLOSEST / (dur() || 1)))));
+
+	const decode = async (t, rate) => new OfflineAudioContext(1, 1, rate).decodeAudioData(await (await fetch(t.streamUrl)).arrayBuffer());
 
 	/**
 	 * Close up, the 200 points that come with a song are too few: then the sound itself is measured, once, a hundred times a
@@ -246,8 +493,7 @@
 		if (t.fine !== undefined || dur() > 900) return;
 		t.fine = null;
 		try {
-			const file = await (await fetch(t.streamUrl)).arrayBuffer();
-			const audio = await new OfflineAudioContext(1, 1, 22050).decodeAudioData(file);
+			const audio = t.sound ?? (await decode(t, 22050));
 			const step = audio.sampleRate / 100;
 			const fine = new Float32Array(Math.ceil(audio.length / step));
 			let top = 1e-6;
@@ -267,9 +513,22 @@
 
 	let before = 0;
 	function show() {
-		const at = drag != null ? drag * dur() : on().currentTime;
+		if (on().paused && Math.abs(on().currentTime - line) > 0.15 && on().readyState) line = on().currentTime;
+		const at = drag != null ? drag * dur() : line;
+		const following = follow && span < 1 && !!dur() && drag == null && !down.size && !gripped;
+		if (following) {
+			// Coming from somewhere else it goes there quickly, but not at once.
+			if (!followed) lag = at / dur() - from - span / 2;
+			else if (Math.abs(at - before) > 0.12) lag += (at - before) / dur();
+			before = at;
+			from = Math.min(1 - span, Math.max(0, at / dur() - lag - span / 2));
+			slip();
+			if (lag) run();
+		} else if (followed) lag = 0;
+		followed = following;
 		// Zoomed in it goes along with the song, a page at a time; not after someone who's looking somewhere else.
-		if (span < 1 && drag == null && dur()) {
+		if (following || (follow && span < 1)) before = at;
+		else if (span < 1 && drag == null && dur()) {
 			const [now, was] = [at / dur(), before / dur()];
 			const seen = (f) => f >= from - 1e-4 && f <= from + span;
 			const jumped = Math.abs(at - before) > 1.2;
@@ -293,10 +552,10 @@
 		const x = (f) => ((f - from) / span) * w;
 		if (grid() && long) {
 			c.fillStyle = "rgba(255,255,255,.09)";
-			for (const n of bars(t, long, w, 16)) c.fillRect(Math.round(x((t.grid.start + (n - 1) * t.grid.bar) / long)), 0, 1, h - 10);
+			for (const n of bars(t, long, w, 16, from, from + span)) c.fillRect(Math.round(x((t.grid.start + (n - 1) * t.grid.bar) / long)), 0, 1, h - 10);
 		}
 		const p = span < 1 && t.fine ? t.fine : t.peaks?.length ? t.peaks : Array.from({ length: 120 }, () => 0.12);
-		const at = drag ?? (long ? on().currentTime / long : 0);
+		const at = drag ?? (long ? line / long : 0);
 		// Every line stands for a fixed bit of the song, so they stay the same while it moves along.
 		const all = Math.max(1, Math.floor(w / 4.5 / span));
 		for (let i = Math.max(0, Math.floor(from * all) - 1); i < all; i++) {
@@ -311,7 +570,23 @@
 			c.roundRect(left, mid - tall / 2, 2.6, tall, 1.3);
 			c.fill();
 		}
+		$("loop").hidden = !part || !long;
 		if (!long) return;
+		if (part) {
+			const [a, b] = [x(part.start / long), x(part.end / long)];
+			const [area, l, r] = $("loop").children;
+			area.style.left = `${Math.min(w, Math.max(0, a))}px`;
+			area.style.width = `${Math.max(0, Math.min(w, b) - Math.max(0, a))}px`;
+			for (const [e, at] of [[l, a], [r, b]]) {
+				e.hidden = at < -1 || at > w + 1;
+				e.style.left = `${at}px`;
+			}
+		}
+		// Close up the color of the waveform says only roughly where it is.
+		if (span < 1 && at >= from && at <= from + span) {
+			c.fillStyle = "#F2EFE6";
+			c.fillRect(Math.min(w - 2, Math.max(0, x(at) - 1)), 0, 2, h - 10);
+		}
 		if (span < 1) {
 			const [part, head] = map.children;
 			part.style.left = `${from * 100}%`;
@@ -334,10 +609,10 @@
 			c.fill();
 		}
 	}
-	/** The bars to draw, thinned out so they're `gap` apart: 1, 5, 9… Only those that are shown. */
-	function bars({ grid }, long, w, gap) {
+	/** The bars to draw from `f` to `g` (0 to 1), thinned out so they're `gap` apart: 1, 5, 9… */
+	function bars({ grid }, long, w, gap, f, g) {
 		const step = [1, 2, 4, 8, 16, 32, 64, 128].find((s) => (s * grid.bar * w) / (long * span) >= gap);
-		const [a, b] = [Math.max(0, from * long), Math.min(long, (from + span) * long)];
+		const [a, b] = [Math.max(0, f * long), Math.min(long, g * long)];
 		const list = [];
 		if (step) for (let n = Math.ceil((a - grid.start - 0.001) / grid.bar / step) * step + 1; grid.start + (n - 1) * grid.bar <= b; n += step) list.push(n);
 		return list;
@@ -353,26 +628,48 @@
 		parts.replaceChildren();
 		nums.replaceChildren();
 		if (!long) return;
-		const x = (s) => ((s / long - from) / span) * w;
+		const x = (s) => ((s / long) / span) * w;
 		const named = (t.markers ?? []).filter((m) => m.name && m.atMs / 1000 < long);
+		const names = strip(w);
 		named.forEach((m, i) => {
-			// The one that's playing at the left edge keeps its name there.
 			const left = Math.max(0, x(m.atMs / 1000));
-			const room = Math.min(w, i + 1 < named.length ? x(named[i + 1].atMs / 1000) : w) - left - 6;
+			const room = (i + 1 < named.length ? x(named[i + 1].atMs / 1000) : w / span) - left - 6;
 			if (room < 18) return;
 			const b = make("button", "", m.name);
-			b.style.cssText = `left:${left}px;max-width:${room}px`;
 			b.onclick = () => seek(m.atMs / 1000);
-			parts.append(b);
+			tip(b, "Play from here");
+			// (The one that's playing at the left edge keeps its name there: CSS.)
+			const cell = make("div");
+			cell.style.cssText = `left:${left}px;width:${room}px`;
+			cell.append(b);
+			names.append(cell);
 		});
-		if (!grid()) return;
-		for (const n of bars(t, long, w, 44)) {
-			const left = x(t.grid.start + (n - 1) * t.grid.bar);
-			if (left > w - 14) continue;
-			const e = make("span", "", n);
-			e.style.left = `${left}px`;
-			nums.append(e);
+		if (names.childElementCount) parts.append(names);
+		if (grid()) {
+			// Some more than is shown, so it can move for a while.
+			made = { from: from - 1.5 * span, to: from + 2.5 * span };
+			const all = strip(w);
+			for (const n of bars(t, long, w, 44, made.from, made.to)) {
+				const left = x(t.grid.start + (n - 1) * t.grid.bar);
+				if (left > w / span - 14) continue;
+				const e = make("span", "", n);
+				e.style.left = `${left}px`;
+				all.append(e);
+			}
+			nums.append(all);
 		}
+		slip();
+	}
+	/** As wide as the song is now; it's scrolled to the part that's shown. */
+	const strip = (w) => {
+		const e = make("div", "strip");
+		e.style.width = `${w / span}px`;
+		return e;
+	};
+	let made = null;
+	function slip() {
+		if (grid() && made && ((from < made.from && made.from > 0) || (from + span > made.to && made.to < 1))) return ruler();
+		for (const e of [$("parts"), $("nums")]) e.scrollLeft = (from / span) * wf.clientWidth;
 	}
 	const fracOf = (e, box = wf) => {
 		const r = box.getBoundingClientRect();
@@ -455,6 +752,7 @@
 		map.setPointerCapture(e.pointerId);
 		grabbed = fracOf(e, map);
 		// Beside it: it comes to the finger first.
+		setFollow(false);
 		if (grabbed < from || grabbed > from + span) look(grabbed - span / 2, span);
 	};
 	map.onpointermove = (e) => {
@@ -464,6 +762,107 @@
 		grabbed = f;
 	};
 	map.onpointerup = map.onpointercancel = () => (grabbed = null);
+
+	// ------------------------------------------------------------ a part, over and over; and the whole song again
+
+	/** The part that's looped, in seconds. */
+	let part = null;
+	/** An end of it is being dragged. */
+	let gripped = null;
+	function loopPart(p, moving) {
+		part = p;
+		const b = $("part");
+		b.setAttribute("aria-pressed", String(!!p));
+		b.lastElementChild.textContent = p ? place(T[cur], p.start, p.end) : "Loop";
+		tip(b, p ? "Stop looping" : "Loop a part of the song");
+		if (!moving) {
+			on().loop = p;
+			if (p) gapless(cur);
+		}
+		draw();
+	}
+	/** Decodes the sound, so it can loop to the sample. Not very long songs: that wouldn't fit in memory. */
+	async function gapless(i) {
+		const t = T[i];
+		speakers();
+		if (dur() > (matchMedia("(pointer: coarse)").matches ? 420 : 900)) return;
+		const audio = await (t.decoding ??= decode(t, ctx.sampleRate)).catch(() => null);
+		delete t.decoding;
+		if (!audio || (!D.ab && i !== cur)) return;
+		t.sound = audio;
+		players[D.ab ? i : 0].use(audio);
+	}
+	/** The bars that fit in the song whole: the first one, and the end of the last. */
+	const edges = (g) => [Math.ceil((-g.start - NEAR) / g.bar) + 1, Math.floor((dur() - g.start + NEAR) / g.bar) + 1];
+	const startOf = (g, n) => Math.min(dur(), Math.max(0, g.start + (n - 1) * g.bar));
+	$("part").onclick = () => {
+		if (part) return loopPart(null);
+		if (!dur()) return;
+		const g = T[cur].grid;
+		const [first, end] = g ? edges(g) : [0, 0];
+		// Eight bars from the one that's playing; 15 seconds when it's not known where they are.
+		if (end > first) {
+			const n = Math.min(8, end - first);
+			const a = Math.min(Math.max(barAt(g, line), first), end - n);
+			loopPart({ start: startOf(g, a), end: startOf(g, a + n) });
+		} else {
+			const long = Math.min(dur(), 15);
+			const start = Math.max(0, Math.min(line, dur() - long));
+			loopPart({ start, end: start + long });
+		}
+		if (D.ab) gapless(1 - cur);
+	};
+	/** One end to `t`: from bar to bar when those are shown, unless Alt is held. */
+	const moveEnd = (which, t, free) => {
+		const g = grid();
+		if (g && !free) {
+			const [first, end] = edges(g);
+			const near = Math.min(end, Math.max(first, Math.round((t - g.start) / g.bar) + 1));
+			t = startOf(g, near);
+			if (which === "start" ? t > part.end - g.bar * 0.5 : t < part.start + g.bar * 0.5) return;
+		}
+		const least = 0.1;
+		loopPart(which === "start" ? { ...part, start: Math.max(0, Math.min(t, part.end - least)) } : { ...part, end: Math.min(dur(), Math.max(t, part.start + least)) }, true);
+	};
+	/** Let go: what's playing goes along. */
+	const settle = () => {
+		loopPart(part);
+		if (line < part.start) seek(part.start);
+		else line = on().currentTime;
+		show();
+	};
+	[["start", $("loop").children[1]], ["end", $("loop").children[2]]].forEach(([which, e]) => {
+		e.onpointerdown = (ev) => {
+			if (ev.button) return;
+			ev.preventDefault();
+			ev.stopPropagation();
+			e.setPointerCapture(ev.pointerId);
+			// It moves as far as the pointer does, wherever it was taken hold of.
+			gripped = { x: ev.clientX, t: part[which] };
+		};
+		e.onpointermove = (ev) => gripped && moveEnd(which, gripped.t + ((ev.clientX - gripped.x) / wf.clientWidth) * span * dur(), ev.altKey);
+		e.onpointerup = e.onpointercancel = () => {
+			if (!gripped) return;
+			gripped = null;
+			settle();
+		};
+		e.onkeydown = (ev) => {
+			const by = ev.key === "ArrowLeft" ? -1 : ev.key === "ArrowRight" ? 1 : 0;
+			if (!by) return;
+			ev.preventDefault();
+			ev.stopPropagation();
+			moveEnd(which, part[which] + by * (grid()?.bar ?? 1), ev.altKey);
+			settle();
+		};
+	});
+	let again = false;
+	$("repeat").onclick = () => {
+		again = !again;
+		for (const a of players) a.again = again;
+		$("repeat").setAttribute("aria-pressed", String(again));
+		tip($("repeat"), again ? "Play it once" : "Play the song again when it ends");
+	};
+
 	new ResizeObserver(() => {
 		ruler();
 		draw();
@@ -596,7 +995,7 @@
 	/** The moment it's about: when you started writing. */
 	let held = null;
 	const spot = () => {
-		at.textContent = held ? place(T[held.i], held.t) : place(T[cur], on().currentTime);
+		at.textContent = held ? place(T[held.i], held.t) : place(T[cur], line);
 	};
 	const signed = () => {
 		const as = $("as");
@@ -668,7 +1067,7 @@
 			const i = T.findIndex((t) => t.versionId === n.versionId);
 			if (!n.general) {
 				const b = make("button", "spot", (D.ab ? `${"AB"[i]} · ` : D.pack ? `${T[i].title} · ` : "") + place(T[i], n.atMs / 1000, n.endMs ? n.endMs / 1000 : null));
-				b.title = "Play from here";
+				tip(b, "Play from here");
 				b.onclick = () => {
 					hear(i, n.atMs / 1000);
 					play();
@@ -754,5 +1153,7 @@
 		addEventListener("focus", load);
 		setInterval(() => document.visibilityState === "visible" && load(), 30000);
 	}
+	$("follow").setAttribute("aria-pressed", String(follow));
+	tip($("follow"), follow ? "Stop following the playhead" : "Keep the playhead in the middle, with the waveform moving along");
 	look(0, 1);
 })();

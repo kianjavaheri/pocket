@@ -26,6 +26,7 @@ import type {
   TrackStatus,
   TrackVersion,
   TrashItem,
+  StorageUse,
   User,
 } from '@shared/types';
 // WinterCG fetch on native (supports binary bodies + streaming); plain browser fetch on web.
@@ -181,6 +182,8 @@ export const api = {
   apple: (identityToken: string, displayName: string | undefined, deviceName: string) =>
     request<AuthResponse>('POST', '/api/auth/apple', { identityToken, displayName, deviceName }),
   me: () => request<User>('GET', '/api/me'),
+  /** To the byte: old versions, stems, covers and Recently deleted too. */
+  storage: () => request<StorageUse>('GET', '/api/me/storage'),
   updateMe: (displayName: string) => request<User>('PATCH', '/api/me', { displayName }),
   /** Proven with the current password or a fresh Apple token. Signs out every other device. */
   setPassword: (p: { currentPassword?: string; identityToken?: string; password: string }) => request<User>('POST', '/api/me/password', p),

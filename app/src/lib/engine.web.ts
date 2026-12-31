@@ -407,6 +407,7 @@ export const engine: Engine = {
     if (playing && told && Math.abs(position() - told.at - (Date.now() - told.wall) / 1000) > 1.5) tell();
     return { position: position(), playing };
   },
+  now: () => (current ? position() : null),
   silenced: () => playing && ctx?.state !== 'running',
   setNowPlaying: setMediaSession,
   localFile: () => null,

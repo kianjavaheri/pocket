@@ -31,9 +31,12 @@ export function UploadTray() {
   const all = useUploads((s) => s.items);
   // The editor shows its own exports, for as long as you're there.
   const editing = useUi((s) => s.path === '/editor');
-  const items = editing ? all.filter((i) => !i.key?.startsWith('editor-export:')) : all;
+  const mine = editing ? all.filter((i) => !i.key?.startsWith('editor-export:')) : all;
   const { cancel, cancelQueued, retry } = useUploads.getState();
-  if (!items.length) return null;
+  // A whole folder can be too much: that's said once.
+  const full = mine.filter((i) => i.full);
+  const items = mine.filter((i) => !i.full);
+  if (!mine.length) return null;
 
   // In-flight and finished rows first, then the next few waiting; a big import collapses to a count.
   const started = items.filter((i) => i.status !== 'queued').slice(-3);
@@ -43,6 +46,27 @@ export function UploadTray() {
 
   return (
     <View style={{ paddingBottom: web ? 4 : 6 }}>
+      {full.length ? (
+        <View style={[styles.row, { alignItems: 'flex-start' }]}>
+          <View style={styles.icon}>
+            <AlertCircle size={web ? 14 : 18} color={colors.danger} />
+          </View>
+          <View style={{ flex: 1, gap: 1 }}>
+            <Text numberOfLines={1} style={{ fontFamily: fonts.medium, fontSize: web ? 12.5 : 14, color: colors.text }}>
+              {full.length === 1 ? full[0]!.name : `${full.length} songs didn’t fit`}
+            </Text>
+            <Text style={{ fontSize: web ? 11 : 12, lineHeight: web ? 15 : 17, color: colors.textDim }}>
+              {full.length === 1 ? full[0]!.error : 'There’s not enough room in your cloud storage. Delete songs you don’t need, also from Recently deleted.'}
+            </Text>
+          </View>
+          <IconButton label={full.length === 1 ? 'Try again' : 'Try them again'} size={web ? 22 : 30} onPress={() => full.forEach((i) => retry(i.id))}>
+            <RotateCw size={web ? 12 : 16} color={colors.text} />
+          </IconButton>
+          <IconButton label={full.length === 1 ? `Remove ${full[0]!.name}` : 'Remove them from this list'} size={web ? 22 : 30} onPress={() => full.forEach((i) => cancel(i.id))}>
+            <X size={web ? 12 : 16} color={colors.textDim} />
+          </IconButton>
+        </View>
+      ) : null}
       {shown.map((i) => {
         const pct = i.size ? i.sent / i.size : 0;
         return (

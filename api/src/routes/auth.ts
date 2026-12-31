@@ -1,10 +1,10 @@
 import type { Context, MiddlewareHandler } from "hono";
-import type { AuthResponse, User } from "../../../shared/types.ts";
+import type { AuthResponse, StorageUse, User } from "../../../shared/types.ts";
 import { type AppEnv, createRouter, fail, newId, now } from "../context.ts";
 import { verifyAppleToken } from "../lib/apple.ts";
 import { hashPassword, randomToken, sha256, verifyPassword } from "../lib/crypto.ts";
 import { followName } from "../lib/producers.ts";
-import { countTry, forgetTry, placeOf, storageLimit } from "../lib/limits.ts";
+import { countTry, forgetTry, placeOf, storageLimit, storageOf } from "../lib/limits.ts";
 import { canEmail, sendCode, spendCode } from "../lib/resetCode.ts";
 import { eraseAccount } from "../lib/eraseAccount.ts";
 import { body, z } from "../lib/validate.ts";
@@ -209,6 +209,12 @@ me.get("/", async (c) => {
 	const user = await c.env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(c.get("userId")).first<UserRow>();
 	if (!user) fail(404, "not_found", "Account not found.");
 	return c.json(toUser(c.env, user));
+});
+
+/** Exactly what it takes up: every version, stems, covers, project files and Recently deleted. */
+me.get("/storage", async (c) => {
+	const { used, limit } = await storageOf(c.env, c.get("userId"));
+	return c.json({ used, limit } satisfies StorageUse);
 });
 
 me.patch("/", async (c) => {

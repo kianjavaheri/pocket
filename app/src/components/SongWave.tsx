@@ -65,7 +65,7 @@ export function SongWave({
   const part = strip ?? view.part;
   const span = part.to - part.from;
   const [width, setWidth] = useState(0);
-  const middle = useMiddle(at, view.follow, view.still);
+  const middle = useMiddle(at, duration, view.follow, view.still);
   /** From all of the song to what's drawn, and back. */
   const into = (f: number) => (f - part.from) / span;
   const out = (f: number) => part.from + f * span;
@@ -181,20 +181,41 @@ export function SongWave({
 
 /** How fast it catches up after a jump, in ms. */
 const EASE = 80;
-/** Where the middle of the view is while it follows: at the playhead, and quickly but not at once after a jump. */
-function useMiddle(at: SharedValue<number>, follow: boolean, still: boolean): SharedValue<number> {
+/** Seconds. The playhead moves less than this from one frame to the next, unless it jumps. */
+const STRIDE = 0.12;
+/**
+ * Where the middle of the view is while it follows: at the playhead, exactly, so pausing doesn't leave anything to catch up
+ * with. After a jump it gets there quickly but not at once.
+ */
+function useMiddle(at: SharedValue<number>, duration: number, follow: boolean, still: boolean): SharedValue<number> {
   const middle = useSharedValue(at.get());
+  const seen = useSharedValue(at.get());
+  /** How far it still has to go. */
+  const off = useSharedValue(0);
   /** (Not by stopping the frames: on the web they don't start again.) */
   const held = useSharedValue(still);
   const frames = useFrameCallback((f) => {
     'worklet';
-    if (held.get()) return;
-    const off = at.get() - middle.get();
-    if (off) middle.set(Math.abs(off) < 1e-6 ? at.get() : middle.get() + off * (1 - Math.exp(-(f.timeSincePreviousFrame ?? 16) / EASE)));
+    const now = at.get();
+    const step = now - seen.get();
+    seen.set(now);
+    // Held: it stays, and catches up afterwards.
+    if (held.get()) return off.set(now - middle.get());
+    let left = off.get();
+    if (Math.abs(step) * duration > STRIDE) left += step;
+    if (left) {
+      left *= Math.exp(-(f.timeSincePreviousFrame ?? 16) / EASE);
+      if (Math.abs(left) * duration < 0.001) left = 0;
+      off.set(left);
+    }
+    if (middle.get() !== now - left) middle.set(now - left);
   }, false);
   useEffect(() => {
-    if (follow) middle.set(at.get());
-  }, [follow, at, middle]);
+    if (!follow) return;
+    middle.set(at.get());
+    seen.set(at.get());
+    off.set(0);
+  }, [follow, at, middle, seen, off]);
   useEffect(() => held.set(still), [held, still]);
   useEffect(() => frames.setActive(follow), [frames, follow]);
   return middle;

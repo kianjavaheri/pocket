@@ -20,6 +20,8 @@ export interface UploadItem {
   sent: number;
   status: 'queued' | 'uploading' | 'finishing' | 'done' | 'error';
   error?: string;
+  /** The cloud storage has no room for it. */
+  full?: boolean;
   trackId?: string;
   versionNumber?: number;
   /** The song already had this exact audio, as `versionNumber`: nothing was added. */
@@ -418,7 +420,7 @@ export const useUploads = create<UploadsState>((set, get) => {
             set((s) => ({ items: s.items.filter((i) => i.id !== item.id) }));
             job?.source?.onDropped?.('failed');
           } else if (!job?.ctrl.signal.aborted) {
-            patch(item.id, { status: 'error', error: e instanceof ApiError ? e.message : (e as Error).message });
+            patch(item.id, { status: 'error', error: e instanceof ApiError ? e.message : (e as Error).message, full: e instanceof ApiError && e.code === 'storage_full' });
             job?.source?.onDropped?.('failed');
           } else job.source?.dispose?.();
         } finally {
@@ -491,7 +493,7 @@ export const useUploads = create<UploadsState>((set, get) => {
       const make = makers.get(id);
       if (!make || jobs.has(id)) return;
       jobs.set(id, make());
-      patch(id, { status: 'queued', sent: 0, error: undefined });
+      patch(id, { status: 'queued', sent: 0, error: undefined, full: undefined });
       void drain();
     },
 

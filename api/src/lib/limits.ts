@@ -5,12 +5,10 @@ import { hmac } from "./crypto.ts";
 const MIN = 60_000;
 const GB = 1024 ** 3;
 
-/** What an account can store. Until its address is confirmed it's little, so nobody can fill the bucket with made-up accounts. */
-export const UNCONFIRMED_BYTES = 2 * GB;
-export const CONFIRMED_BYTES = 50 * GB;
+/** What an account can store. For one account it can be something else: `users.storage_limit`, in bytes (-1: no limit). */
+export const STORAGE_BYTES = GB;
 
-export const storageLimit = (u: { email_verified_at: number | null; storage_limit: number | null }): number | null =>
-	u.storage_limit === -1 ? null : (u.storage_limit ?? (u.email_verified_at ? CONFIRMED_BYTES : UNCONFIRMED_BYTES));
+export const storageLimit = (u: { storage_limit: number | null }): number | null => (u.storage_limit === -1 ? null : (u.storage_limit ?? STORAGE_BYTES));
 
 export const LIMITS = {
 	/** One address from one place. */
@@ -69,17 +67,58 @@ export async function forgetTry(c: Context<AppEnv>, tries: [Kind, string | null]
 	if (stmts.length) await DB.batch(stmts);
 }
 
-/** Refuses an upload that would go over what this account can store. Recently deleted counts: its files are still there. */
-export async function checkRoom(c: Context<AppEnv>, bytes: number): Promise<void> {
-	const row = await c.env.DB.prepare(
-		`SELECT email_verified_at, storage_limit,
-		   (SELECT COALESCE(SUM(size_bytes), 0) FROM track_versions WHERE user_id = ?1) + (SELECT COALESCE(SUM(size_bytes), 0) FROM trash WHERE user_id = ?1)
-		   + (SELECT COALESCE(SUM(size_bytes), 0) FROM project_files WHERE user_id = ?1) AS used
-		 FROM users WHERE id = ?1`,
-	)
-		.bind(c.get("userId"))
-		.first<{ email_verified_at: number | null; storage_limit: number | null; used: number }>();
-	const limit = row && storageLimit(row);
-	if (limit == null || row!.used + bytes <= limit) return;
-	fail(403, "storage_full", `Your account is full (${Math.round(limit / GB)} GB). Delete songs you don't need, also from Recently deleted.`);
+/** The storage throws unfinished uploads away after this long. */
+const UPLOAD_LIFE = 7 * 24 * 60 * MIN;
+/**
+ * Bytes of the account `?1` in the database, uploads on their way too (since `?2`). Recently deleted counts: its files are
+ * still there. Only covers aren't in it (coverBytes).
+ */
+const USED = `((SELECT COALESCE(SUM(size_bytes), 0) FROM track_versions WHERE user_id = ?1 AND (status = 'ready' OR started_at > ?2))
+	+ (SELECT COALESCE(SUM(size_bytes), 0) FROM trash WHERE user_id = ?1) + (SELECT COALESCE(SUM(size_bytes), 0) FROM project_files WHERE user_id = ?1))`;
+
+async function coverBytes(env: Env, userId: string): Promise<number> {
+	let sum = 0;
+	let cursor: string | undefined;
+	do {
+		const page = await env.BUCKET.list({ prefix: `u/${userId}/c/`, cursor });
+		for (const o of page.objects) sum += o.size;
+		cursor = page.truncated ? page.cursor : undefined;
+	} while (cursor);
+	return sum;
+}
+
+/** What an account has stored, to the byte, and what it can. */
+export async function storageOf(env: Env, userId: string): Promise<{ used: number; covers: number; limit: number | null }> {
+	const [row, covers] = await Promise.all([
+		env.DB.prepare(`SELECT storage_limit, ${USED} AS used FROM users WHERE id = ?1`).bind(userId, now() - UPLOAD_LIFE).first<{ storage_limit: number | null; used: number }>(),
+		coverBytes(env, userId),
+	]);
+	return { used: (row?.used ?? 0) + covers, covers, limit: row ? storageLimit(row) : STORAGE_BYTES };
+}
+
+const size = (bytes: number) => (bytes >= GB ? `${Math.round((bytes / GB) * 10) / 10} GB` : `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`);
+
+const tooFull = (bytes: number, used: number, limit: number): never => {
+	const left = limit - used;
+	const why = left < 1024 ** 2 ? `Your cloud storage is full (${size(limit)}).` : `Not enough room: this is ${size(bytes)}, and ${size(left)} of your ${size(limit)} is left.`;
+	return fail(403, "storage_full", `${why} Delete songs you don't need, also from Recently deleted.`);
+};
+
+/** Refuses what would go over what this account can store. `instead`: bytes that go away for it. */
+export async function checkRoom(c: Context<AppEnv>, bytes: number, instead = 0): Promise<{ statement: (insert: string, ...values: unknown[]) => Promise<void> }> {
+	const userId = c.get("userId");
+	const { used, covers, limit } = await storageOf(c.env, userId);
+	if (limit !== null && used + bytes - instead > limit) tooFull(bytes, used, limit);
+	return {
+		/**
+		 * Runs "INSERT INTO table (…)" with one row, `user_id` first, only if there's still room at that very moment: many
+		 * uploads that start at once would all see the same empty space.
+		 */
+		async statement(insert, ...values) {
+			const done = await c.env.DB.prepare(`${insert} SELECT ?1, ${values.map((_, i) => `?${i + 5}`).join(", ")} WHERE ?3 IS NULL OR ${USED} + ?4 <= ?3`)
+				.bind(userId, now() - UPLOAD_LIFE, limit === null ? null : limit - covers, bytes, ...values)
+				.run();
+			if (!done.meta.changes) tooFull(bytes, limit!, limit!);
+		},
+	};
 }

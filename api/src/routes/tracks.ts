@@ -175,7 +175,15 @@ uploads.post("/", async (c) => {
 	}
 	const userId = c.get("userId");
 	const { DB, BUCKET } = c.env;
-	await checkRoom(c, input.sizeBytes);
+	// The same file again, and the first try is long quiet (Pocket was closed halfway): that one makes room.
+	const { results: old } = await DB.prepare("SELECT id, r2_key, r2_upload_id FROM track_versions WHERE user_id = ? AND status = 'uploading' AND filename = ? AND size_bytes = ? AND started_at < ?")
+		.bind(userId, input.filename, input.sizeBytes, now() - 10 * 60_000)
+		.all<Pick<VersionRow, "id" | "r2_key" | "r2_upload_id">>();
+	for (const v of old) {
+		if (v.r2_upload_id) await BUCKET.resumeMultipartUpload(v.r2_key, v.r2_upload_id).abort().catch(() => {});
+		await DB.prepare("DELETE FROM track_versions WHERE id = ? AND status = 'uploading'").bind(v.id).run();
+	}
+	const room = await checkRoom(c, input.sizeBytes);
 	const title = input.title ?? titleFromFilename(input.filename);
 	const key = titleKey(title);
 	// Back-catalog imports carry the render date; everything else is "now".
@@ -228,12 +236,16 @@ uploads.post("/", async (c) => {
 		httpMetadata: { contentType: mime },
 		customMetadata: { filename: input.filename },
 	});
-	await DB.prepare(
-		`INSERT INTO track_versions (id, track_id, user_id, version_number, r2_key, r2_upload_id, filename, mime, size_bytes, status, made_for, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'uploading', ?, ?)`,
-	)
-		.bind(versionId, track.id, userId, versionNumber, r2Key, mpu.uploadId, input.filename, mime, input.sizeBytes, input.madeFor ?? null, t)
-		.run();
+	try {
+		await room.statement(
+			"INSERT INTO track_versions (user_id, id, track_id, version_number, r2_key, r2_upload_id, filename, mime, size_bytes, status, made_for, created_at, started_at)",
+			versionId, track.id, versionNumber, r2Key, mpu.uploadId, input.filename, mime, input.sizeBytes, "uploading", input.madeFor ?? null, t, now(),
+		);
+	} catch (e) {
+		await mpu.abort().catch(() => {});
+		if (isNewTrack) await DB.prepare("DELETE FROM tracks WHERE id = ?1 AND current_version_id IS NULL AND NOT EXISTS (SELECT 1 FROM track_versions WHERE track_id = ?1)").bind(track.id).run();
+		throw e;
+	}
 
 	return c.json(
 		{
@@ -269,7 +281,9 @@ uploads.put("/:versionId/parts/:partNumber", async (c) => {
 	if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > Math.max(1, Math.ceil(v.size_bytes / PART_SIZE))) fail(400, "bad_part", "Invalid part number.");
 	const len = Number(c.req.header("content-length") ?? 0);
 	if (!c.req.raw.body || !len) fail(400, "empty_part", "Part body is required (with Content-Length).");
-	if (len > PART_SIZE) fail(413, "part_too_large", `Parts must be at most ${PART_SIZE} bytes.`);
+	// No more than was announced: that's what there was room for.
+	const most = Math.min(PART_SIZE, v.size_bytes - (partNumber - 1) * PART_SIZE);
+	if (len > most) fail(413, "part_too_large", `This part can be at most ${most} bytes.`);
 	const part = await c.env.BUCKET.resumeMultipartUpload(v.r2_key, v.r2_upload_id).uploadPart(partNumber, c.req.raw.body);
 	return c.json({ partNumber: part.partNumber, etag: part.etag });
 });
@@ -647,6 +661,7 @@ export async function putCover(c: Context<AppEnv>, table: "tracks" | "packs", id
 	const len = Number(c.req.header("content-length") ?? 0);
 	if (!len || !c.req.raw.body) fail(400, "empty", "Image body is required.");
 	if (len > MAX_COVER_BYTES) fail(413, "too_large", "Cover images must be under 10 MB.");
+	await checkRoom(c, len, oldKey ? ((await c.env.BUCKET.head(oldKey))?.size ?? 0) : 0);
 	const key = `u/${c.get("userId")}/c/${id}-${randomToken(6)}.${ext}`;
 	await c.env.BUCKET.put(key, c.req.raw.body, { httpMetadata: { contentType: type } });
 	await c.env.DB.prepare(`UPDATE ${table} SET cover_key = ? WHERE id = ?`).bind(key, id).run();

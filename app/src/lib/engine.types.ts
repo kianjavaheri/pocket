@@ -33,6 +33,8 @@ export interface Engine {
   setVolume(volume: number): void;
   stop(): void;
   status(): Promise<{ position: number; playing: boolean }>;
+  /** Where it is this instant, in seconds, for what can say so without waiting (not the phone). Null: nothing is loaded here. */
+  now?(): number | null;
   setNowPlaying(meta: NowPlaying, canNext: boolean, canPrevious: boolean): void;
   /** It should be making sound but the browser doesn't let it (nobody clicked in the page yet). */
   silenced?(): boolean;

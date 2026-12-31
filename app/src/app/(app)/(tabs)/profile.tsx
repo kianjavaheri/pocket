@@ -8,7 +8,7 @@ import { useBottomChrome } from '@/components/bottomChrome';
 import { Avatar } from '@/components/Cover';
 import { openPassword, passwordLabel } from '@/components/PasswordSheet';
 import { IconButton, Text, Touchable } from '@/components/primitives';
-import { askToSignOut, fmtBytes, renameMe, storageOf } from '@/components/settingsActions';
+import { askToSignOut, fmtBytes, renameMe, storageOf, useCloudStorage } from '@/components/settingsActions';
 import { Group, LinkRow, Row } from '@/components/settingsRows';
 import { useOutbox } from '@/lib/outbox';
 import { thisDevice } from '@/lib/uploadTo';
@@ -30,6 +30,7 @@ export default function Profile() {
   const collections = useLibrary((s) => s.collections.length);
   const waiting = useOutbox((s) => s.waiting);
   const storage = storageOf(tracks);
+  const cloudStorage = useCloudStorage(tracks);
   const fresh = useComments(newComments);
 
   return (
@@ -64,7 +65,7 @@ export default function Profile() {
       </View>
 
       <Group title="Library">
-        <Row label="Cloud storage" value={user?.storageLimit ? `${fmtBytes(storage.cloudBytes)} of ${fmtBytes(user.storageLimit).replace('.00', '')}` : fmtBytes(storage.cloudBytes)} />
+        <Row label="Cloud storage" value={cloudStorage} />
         {storage.here ? <Row label={`Only on ${thisDevice}`} value={`${storage.here} · ${fmtBytes(storage.hereBytes)}`} /> : null}
         {waiting ? <Row label="Waiting to sync" value={`${waiting} ${waiting === 1 ? 'change' : 'changes'}`} /> : null}
         <LinkRow label="Editor" value="Beta" icon={<AudioLines {...ic} />} onPress={() => router.push('/editor')} />

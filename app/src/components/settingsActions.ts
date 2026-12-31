@@ -1,5 +1,7 @@
 // What the phone's Profile and Settings pages and the desktop settings window share.
-import type { Track } from '@shared/types';
+import type { StorageUse, Track } from '@shared/types';
+
+import { useEffect, useState } from 'react';
 
 import { api } from '@/lib/api';
 import { isLocalId } from '@/lib/localLibrary';
@@ -17,7 +19,7 @@ export const REPEAT_OPTIONS: { id: RepeatMode; label: string }[] = [
   { id: 'all', label: 'The whole list' },
 ];
 
-export const fmtBytes = (b: number) => (b > 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(2)} GB` : `${(b / 1024 ** 2).toFixed(0)} MB`);
+export const fmtBytes = (b: number) => (b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(2)} GB` : `${(b / 1024 ** 2).toFixed(0)} MB`);
 
 const sizeOf = (tracks: Track[]) => tracks.reduce((s, t) => s + (t.currentVersion?.sizeBytes ?? 0), 0);
 
@@ -25,6 +27,22 @@ const sizeOf = (tracks: Track[]) => tracks.reduce((s, t) => s + (t.currentVersio
 export function storageOf(tracks: Track[]) {
   const here = tracks.filter((t) => isLocalId(t.id));
   return { tracks: tracks.length, cloudBytes: sizeOf(tracks) - sizeOf(here) + useLibrary.getState().projectBytes, here: here.length, hereBytes: sizeOf(here) };
+}
+
+/** "412 MB of 1 GB". Old versions, stems, covers and Recently deleted count: that's known once the server said so. */
+export function useCloudStorage(tracks: Track[]): string {
+  const known = useAuth((s) => s.user?.storageLimit);
+  const [exact, setExact] = useState<StorageUse | null>(null);
+  useEffect(() => {
+    let alive = true;
+    api.storage().then((s) => alive && setExact(s), () => {});
+    return () => {
+      alive = false;
+    };
+  }, [tracks]);
+  const limit = exact ? exact.limit : known;
+  const used = fmtBytes(exact?.used ?? storageOf(tracks).cloudBytes);
+  return limit ? `${used} of ${fmtBytes(limit).replace('.00', '')}` : used;
 }
 
 export async function renameMe() {

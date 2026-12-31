@@ -13,7 +13,7 @@ import { UPLOAD_TO_LABELS } from '@/components/localSongs';
 import { openPassword, passwordLabel } from '@/components/PasswordSheet';
 import { Button, Field, IconButton, Text } from '@/components/primitives';
 import { useSeekStyle } from '@/components/seekStyle';
-import { askToSignOut, fmtBytes, renameMe, REPEAT_OPTIONS, storageOf } from '@/components/settingsActions';
+import { askToSignOut, fmtBytes, renameMe, REPEAT_OPTIONS, storageOf, useCloudStorage } from '@/components/settingsActions';
 import { setSpelling, type Spelling, useSpelling } from '@/components/tempoKeyFilter';
 import { API_URL } from '@/lib/api';
 import { rootNames } from '@/lib/exportFiles';
@@ -73,6 +73,7 @@ function useSections(): Section[] {
   const stay = usePlayer((s) => s.stayOnTrack);
   const follow = usePlayer((s) => s.followPlayback);
   const storage = storageOf(tracks);
+  const cloudStorage = useCloudStorage(tracks);
   const backup = useBackup();
 
   const notifications = useNotifications();
@@ -317,7 +318,7 @@ function useSections(): Section[] {
       {
         items: [
           { label: 'Songs', words: 'tracks count', control: String(storage.tracks) },
-          { label: 'Cloud storage', words: 'space size used', control: user?.storageLimit ? `${fmtBytes(storage.cloudBytes)} of ${fmtBytes(user.storageLimit).replace('.00', '')}` : fmtBytes(storage.cloudBytes) },
+          { label: 'Cloud storage', words: 'space size used', control: cloudStorage },
           ...(storage.here ? [{ label: `Only ${isDesktop ? 'on' : 'in'} ${thisDevice}`, words: 'local', control: `${storage.here} · ${fmtBytes(storage.hereBytes)}` }] : []),
           ...(waiting ? [{ label: 'Waiting to sync', words: 'offline changes', control: `${waiting} ${waiting === 1 ? 'change' : 'changes'}` }] : []),
         ],

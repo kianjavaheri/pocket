@@ -133,10 +133,15 @@ projectFiles.post("/", async (c) => {
 		await drop(c.env, was);
 		await DB.prepare("DELETE FROM project_files WHERE user_id = ? AND r2_key = ?").bind(user, was.r2_key).run();
 	}
-	await checkRoom(c, input.sizeBytes);
+	const room = await checkRoom(c, input.sizeBytes);
 	const key = `u/${user}/p/${input.id}-${crypto.randomUUID().slice(0, 8)}`;
 	const mpu = await BUCKET.createMultipartUpload(key, { httpMetadata: { contentType: "application/octet-stream" } });
-	await DB.prepare("INSERT OR REPLACE INTO project_files (user_id, source_id, r2_key, r2_upload_id, size_bytes, created_at) VALUES (?, ?, ?, ?, ?, ?)").bind(user, input.id, key, mpu.uploadId, input.sizeBytes, now()).run();
+	try {
+		await room.statement("INSERT OR REPLACE INTO project_files (user_id, source_id, r2_key, r2_upload_id, size_bytes, created_at)", input.id, key, mpu.uploadId, input.sizeBytes, now());
+	} catch (e) {
+		await mpu.abort().catch(() => {});
+		throw e;
+	}
 	return c.json({ ready: false, partSize: PART_SIZE, partCount: Math.ceil(input.sizeBytes / PART_SIZE) }, 201);
 });
 
@@ -147,7 +152,8 @@ projectFiles.put("/:id/parts/:n", async (c) => {
 	if (!Number.isInteger(n) || n < 1 || n > Math.ceil(f.size_bytes / PART_SIZE)) fail(400, "bad_part", "Invalid part number.");
 	const len = Number(c.req.header("content-length") ?? 0);
 	if (!c.req.raw.body || !len) fail(400, "empty_part", "Part body is required (with Content-Length).");
-	if (len > PART_SIZE) fail(413, "part_too_large", `Parts must be at most ${PART_SIZE} bytes.`);
+	const most = Math.min(PART_SIZE, f.size_bytes - (n - 1) * PART_SIZE);
+	if (len > most) fail(413, "part_too_large", `This part can be at most ${most} bytes.`);
 	const part = await c.env.BUCKET.resumeMultipartUpload(f.r2_key, f.r2_upload_id).uploadPart(n, c.req.raw.body);
 	return c.json({ partNumber: part.partNumber, etag: part.etag });
 });

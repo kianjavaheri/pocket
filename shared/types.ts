@@ -15,6 +15,12 @@ export interface User {
 	createdAt: number;
 }
 
+/** In bytes; `limit` null for none. */
+export interface StorageUse {
+	used: number;
+	limit: number | null;
+}
+
 export interface AuthResponse {
 	token: string;
 	user: User;
