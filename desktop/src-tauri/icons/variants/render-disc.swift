@@ -18,7 +18,7 @@ func draw(_ px: Int, dark: Bool) -> Data {
 
   ctx.saveGState()
   ctx.addEllipse(in: CGRect(x: c.x - fill, y: c.y - fill, width: 2 * fill, height: 2 * fill)); ctx.clip()
-  let colors = dark ? [rgb(28, 29, 32), rgb(10, 10, 11)] : [rgb(0xEC, 0xEF, 0xF1), rgb(0xE4, 0xE8, 0xEA)]
+  let colors = dark ? [rgb(0, 0, 0), rgb(0, 0, 0)] : [rgb(0xEC, 0xEF, 0xF1), rgb(0xE4, 0xE8, 0xEA)]
   let grad = CGGradient(colorsSpace: space, colors: colors as CFArray, locations: [0, 1])!
   ctx.drawLinearGradient(grad, start: CGPoint(x: 0, y: c.y - fill), end: CGPoint(x: 0, y: c.y + fill), options: [])
   ctx.restoreGState()

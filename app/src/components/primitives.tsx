@@ -18,7 +18,6 @@ import {
 import { create } from 'zustand';
 
 import { nativePlayer } from '../../modules/pocket-player';
-import { isPhoneBrowser } from '@/lib/device';
 import { kv } from '@/lib/storage';
 import { colors, fonts } from '@/theme';
 
@@ -58,10 +57,10 @@ export function Text({ variant = 'body', style, ...rest }: TextProps & { variant
   return <RNText {...rest} style={[variants[variant], style]} />;
 }
 
-/** On the color of a cover (the top of a song's page on a computer), pills and buttons are a shade of that. */
+/** On the color of a cover (the top of a song's page on a computer), pills and buttons are a lighter shade of that. */
 export const OnColor = createContext(false);
-/** (On a phone the color is almost gone where they are.) */
-export const SHADE = web && !isPhoneBrowser ? 'rgba(0,0,0,0.22)' : 'rgba(255,255,255,0.1)';
+/** Lighter, not darker: the color fades out among them, and there black can't be seen. */
+export const SHADE = 'rgba(255,255,255,0.1)';
 /** The small tools and times by a waveform. On a cover's color the usual gray is hard to read. */
 export const useToolInk = () => (useContext(OnColor) ? 'rgba(255,255,255,0.88)' : '#C9C7C1');
 

@@ -5,7 +5,7 @@ import { Platform, StyleSheet, View } from 'react-native';
 
 import { colors, fonts, formatDuration } from '@/theme';
 import { Cover } from './Cover';
-import { over, useCoverColor } from './desktop/coverColor';
+import { coverFade, useCoverColor } from './desktop/coverColor';
 import { Text } from './primitives';
 
 const web = Platform.OS === 'web';
@@ -36,7 +36,7 @@ export function SharePreview({ p }: { p: Preview }) {
   const color = useCoverColor(p.cover) ?? '#3A3A3F';
   return (
     <View aria-hidden pointerEvents="none" importantForAccessibility="no-hide-descendants" accessibilityElementsHidden style={styles.page}>
-      <View style={[styles.top, { backgroundImage: `linear-gradient(${over(color, 0.7)}, ${over(color, 0.42)})` } as object]} />
+      <View style={[styles.top, { backgroundImage: coverFade(color) } as object]} />
       <View style={{ gap: 25 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 11 }}>
           <Cover title={p.cover.title} url={p.cover.coverUrl} size={44} radius={7} />
@@ -108,11 +108,11 @@ function Wave({ peaks, marks }: { peaks: number[] | null; marks: number[] }) {
 const styles = StyleSheet.create({
   // As high whatever is on, so nothing under it moves.
   page: { height: 188, backgroundColor: colors.bg, borderRadius: web ? 9 : 12, borderCurve: 'continuous', padding: 13, overflow: 'hidden' },
-  top: { position: 'absolute', top: 0, left: 0, right: 0, height: 70 },
+  top: { position: 'absolute', top: 0, left: 0, right: 0, height: 84 },
   title: { fontFamily: fonts.semibold, fontSize: 14, color: colors.text },
   line: { fontSize: 11.5, color: 'rgba(255,255,255,0.72)', marginTop: 1 },
   small: { fontSize: 11.5, lineHeight: 15, color: colors.text },
-  box: { height: 24, flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 9, borderRadius: 12, backgroundColor: 'rgba(0,0,0,0.24)' },
+  box: { height: 24, flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 9, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.12)' },
   wave: { height: WAVE_H, flexDirection: 'row', alignItems: 'center', gap: GAP },
   mark: { position: 'absolute', top: -8, width: 5, height: 5, marginLeft: -2.5, borderRadius: 2.5, backgroundColor: NOTE },
 });

@@ -8,8 +8,8 @@ a { color: inherit; text-decoration: none; }
 :focus-visible { outline: 2px solid rgba(255, 255, 255, .55); outline-offset: 2px; }
 .in { width: 100%; max-width: 1180px; margin: 0 auto; padding: 0 36px; }
 
-/* The top has the color of the cover, like a song's page in the app. */
-.top { min-height: 340px; display: flex; flex-direction: column; background: linear-gradient(color-mix(in srgb, var(--c) 74%, var(--bg)), color-mix(in srgb, var(--c) 42%, var(--bg))); }
+/* The top has the color of the cover, gone before the waveform, like a song's page in the app (desktop/coverColor.ts). */
+.top { min-height: 340px; display: flex; flex-direction: column; background: linear-gradient(color-mix(in srgb, var(--c) 74%, var(--bg)), color-mix(in srgb, var(--c) 58%, var(--bg)) 42%, color-mix(in srgb, var(--c) 51%, var(--bg)) 54%, color-mix(in srgb, var(--c) 39%, var(--bg)) 65%, color-mix(in srgb, var(--c) 23%, var(--bg)) 77%, color-mix(in srgb, var(--c) 8%, var(--bg)) 88%, color-mix(in srgb, var(--c) 1.5%, var(--bg)) 95%, var(--bg)); }
 .top > .in:first-child { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 20px; padding-top: 22px; }
 .sent { font-size: 13px; color: rgba(255, 255, 255, .82); }
 .sent b { font-weight: 600; color: #fff; }
@@ -22,15 +22,15 @@ h1 { font-size: 40px; font-weight: 700; letter-spacing: -.035em; line-height: 1.
 .by { color: rgba(255, 255, 255, .82); margin-top: 7px; font-size: 13.5px; }
 .by b { font-weight: 600; color: #fff; }
 .by i { font-style: normal; opacity: .6; margin: 0 7px; }
-.ver { display: inline-block; vertical-align: middle; margin-left: .55em; padding: 3px 8px; border-radius: 7px; background: rgba(0, 0, 0, .22); color: rgba(255, 255, 255, .88); font-size: 13px; font-weight: 600; line-height: 18px; letter-spacing: 0; white-space: nowrap; }
+.ver { display: inline-block; vertical-align: middle; margin-left: .55em; padding: 3px 8px; border-radius: 7px; background: rgba(255, 255, 255, .12); color: rgba(255, 255, 255, .88); font-size: 13px; font-weight: 600; line-height: 18px; letter-spacing: 0; white-space: nowrap; }
 .now small { font-size: 13.5px; font-weight: 400; color: rgba(255, 255, 255, .82); margin-left: 10px; }
 .now { font-weight: 600; margin-top: 4px; overflow-wrap: anywhere; }
 .do { display: flex; gap: 10px; align-items: center; margin-top: 16px; }
 .play { width: 46px; height: 46px; border-radius: 50%; background: var(--accent); color: var(--accent-text); display: grid; place-items: center; flex: none; transition: transform .12s; }
 .play:active { transform: scale(.94); }
 .play svg { width: 19px; height: 19px; }
-.btn { display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 14px; border-radius: 9px; background: rgba(0, 0, 0, .22); font-weight: 600; font-size: 13px; }
-.btn:hover { background: rgba(0, 0, 0, .34); }
+.btn { display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 14px; border-radius: 9px; background: rgba(255, 255, 255, .1); font-weight: 600; font-size: 13px; }
+.btn:hover { background: rgba(255, 255, 255, .16); }
 .btn svg { width: 14px; height: 14px; }
 
 .band { padding: 18px 0 2px; }

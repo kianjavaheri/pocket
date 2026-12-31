@@ -15,6 +15,22 @@ export const over = (color: string, share: number) => {
   return hex(rgb(color).map((v, i) => v * share + page[i]! * (1 - share)) as Rgb);
 };
 
+/**
+ * The top of a song's page on a computer (and of the page a link opens: api/src/share/page.css). Full behind the cover and the
+ * title, and softly gone before the waveform: nearly black color behind that looks dirty.
+ */
+const TOP: [number, number][] = [
+  [0, 0.74],
+  [0.42, 0.58],
+  [0.54, 0.51],
+  [0.65, 0.39],
+  [0.77, 0.23],
+  [0.88, 0.08],
+  [0.95, 0.015],
+  [1, 0],
+];
+export const coverFade = (color: string) => `linear-gradient(${TOP.map(([at, share]) => `${over(color, share)} ${at * 100}%`).join(', ')})`;
+
 /** The color itself, partly see-through. */
 export const veil = (color: string, share: number) => `${color}${Math.round(share * 255).toString(16).padStart(2, '0')}`;
 

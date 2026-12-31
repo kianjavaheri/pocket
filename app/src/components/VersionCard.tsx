@@ -1,4 +1,4 @@
-// A song's versions: one box with a row for each, newest on top. The one that's on is lit.
+// A song's versions: a row for each, newest on top, straight on the page. The one that's on is lit.
 import { type Track, type TrackVersion, versionFile, versionTag } from '@shared/types';
 import { MoreHorizontal, Plus } from 'lucide-react-native';
 import { useState } from 'react';
@@ -59,7 +59,7 @@ export function VersionCard({ track, versions, onId, notesOn, onPlay, onMenu, on
           <Text style={styles.quiet}>New version</Text>
         </Touchable>
       </View>
-      <View onLayout={(e) => setWidth(e.nativeEvent.layout.width)} style={styles.card}>
+      <View onLayout={(e) => setWidth(e.nativeEvent.layout.width)} style={styles.rows}>
         {shown.map((v) => (
           <Row
             key={v.id}
@@ -159,11 +159,8 @@ function Row({ v, on, current, notes, roomy, onPress, onMenu, onRename }: { v: T
   );
 }
 
-/** How far the rows are from the box's edge: their corners follow its. */
-const INSET = web ? 5 : 6;
-
-/** Barely lighter than the page. */
-const CARD = web ? '#121214' : '#101012';
+/** The light goes this far past the text, which is in line with the title. */
+const PAST = 10;
 
 const styles = StyleSheet.create({
   head: { flexDirection: 'row', alignItems: 'center', minHeight: 24, marginBottom: 8 },
@@ -171,12 +168,12 @@ const styles = StyleSheet.create({
   count: { fontFamily: fonts.medium, fontSize: web ? 12 : 13, color: colors.textFaint, marginLeft: 8, fontVariant: ['tabular-nums'] },
   add: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   quiet: { fontFamily: fonts.medium, fontSize: web ? 12 : 14, color: colors.textDim },
-  card: { borderRadius: web ? 13 : 16, borderCurve: 'continuous', backgroundColor: CARD, padding: INSET, gap: 1 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: pointer ? 12 : 10, minHeight: pointer ? 46 : 54, paddingLeft: 10, paddingRight: pointer ? 6 : 4, borderRadius: web ? 8 : 10, borderCurve: 'continuous', cursor: 'default' } as object,
-  on: { backgroundColor: 'rgba(255,255,255,0.055)' },
+  rows: { marginHorizontal: -PAST, gap: 1 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: pointer ? 12 : 10, minHeight: pointer ? 46 : 54, paddingLeft: PAST, paddingRight: pointer ? 6 : 4, borderRadius: web ? 8 : 10, borderCurve: 'continuous', cursor: 'default' } as object,
+  on: { backgroundColor: pointer ? 'rgba(255,255,255,0.055)' : 'rgba(255,255,255,0.08)' },
   name: { fontFamily: fonts.medium, fontSize: pointer ? 13 : 15, color: colors.text },
   file: { fontSize: pointer ? 11.5 : 12.5, color: colors.textDim, marginTop: 1 },
   fact: { fontSize: pointer ? 11.5 : 12.5, color: colors.textDim, textAlign: 'right', fontVariant: ['tabular-nums'] },
-  all: { height: pointer ? 32 : 42, alignItems: 'center', justifyContent: 'center' },
+  all: { height: pointer ? 32 : 42, alignSelf: 'flex-start', paddingHorizontal: PAST, justifyContent: 'center' },
   hint: { fontSize: web ? 11.5 : 13, lineHeight: 17, color: colors.textFaint, marginTop: 10 },
 });

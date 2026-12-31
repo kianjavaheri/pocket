@@ -122,9 +122,9 @@ that opens it (`desktop/QueueSide.tsx`); pointing at it lets the queue look out 
 only the button in the live bar. ⌥⌘B (Ctrl+Alt+B) opens and closes the queue too, and its inner edge can be dragged like the sidebar's.
 
 **A song's page on a computer.** The top has the color of the cover (`desktop/coverColor.ts`: the letter's color, or the main one of the
-picture); the waveform is on the plain page. Under it are two columns (`SongGrid` in
+picture); it's softly gone before the waveform. Under it are two columns (`SongGrid` in
 `track/[id].tsx`): the notes at a moment with the general ones below them, and beside those the versions and the stems. The versions
-are rows in one box (`VersionCard.tsx`, the same on every device): five, and the rest behind "Show all". The stems are buttons, until "Details" makes them a list.
+are rows straight on the page, the one that's on lit (`VersionCard.tsx`, the same on every device): five, and the rest behind "Show all". The stems are buttons, until "Details" makes them a list.
 A phone's browser and the app have their own layout. There the color is a soft fade that ends before the waveform (`CoverFade.tsx`); the app reads a cover's color from its blurhash (`lib/mainColor.ts`).
 
 **Play keys on the keyboard.** Computers only hand them to something that plays an audio element, and Web Audio isn't one. So

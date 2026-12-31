@@ -2,6 +2,8 @@ import AppKit
 import ImageIO
 // Mac app tiles (Windows: render-disc.swift): pocket-tile.svg geometry inside a margin (macOS grid: 824 px tile at 100 px).
 // usage: tile <out.png> <dark|light> <margin px> <corner radius px>
+// The dark ones, black: `100 185` for the Mac (then `npx tauri icon` for its sizes, without its icon.ico), `0 0` for
+// app/assets/images/icon-dark.png, `22 220` for favicon.png there (196 px).
 let a = CommandLine.arguments
 let out = a[1], dark = a[2] == "dark", margin = CGFloat(Double(a[3])!), radius = CGFloat(Double(a[4])!)
 let px = 1024
@@ -20,12 +22,12 @@ if margin > 40 {
 }
 ctx.saveGState()
 ctx.addPath(shape); ctx.clip()
-let top = dark ? rgb(28, 29, 32, 1) : rgb(0xEC, 0xEF, 0xF1, 1)
-let bottom = dark ? rgb(10, 10, 11, 1) : rgb(0xE4, 0xE8, 0xEA, 1)
+let top = dark ? rgb(0, 0, 0, 1) : rgb(0xEC, 0xEF, 0xF1, 1)
+let bottom = dark ? rgb(0, 0, 0, 1) : rgb(0xE4, 0xE8, 0xEA, 1)
 let grad = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB)!, colors: [top, bottom] as CFArray, locations: [0, 1])!
 ctx.drawLinearGradient(grad, start: CGPoint(x: 0, y: tile.minY), end: CGPoint(x: 0, y: tile.maxY), options: [])
 ctx.restoreGState()
-if dark {
+if dark && radius > 0 {
   // Hairline edge so a black tile still reads on a dark Dock/taskbar.
   ctx.addPath(CGPath(roundedRect: tile.insetBy(dx: 1.5, dy: 1.5), cornerWidth: radius - 1.5, cornerHeight: radius - 1.5, transform: nil))
   ctx.setStrokeColor(rgb(255, 255, 255, 0.14)); ctx.setLineWidth(3); ctx.strokePath()

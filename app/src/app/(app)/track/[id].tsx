@@ -33,7 +33,7 @@ import { openCoverMenu, openSongInfo, useCoverBusy } from '@/components/SongInfo
 import { dom } from '@/components/desktop/dom';
 import { PageScroll } from '@/components/desktop/PageScroll';
 import { Replies, reply, ReplyButton } from '@/components/replies';
-import { over, useCoverColor } from '@/components/desktop/coverColor';
+import { coverFade, useCoverColor } from '@/components/desktop/coverColor';
 import { closeTrackTab, followTrackInActiveTab, useTabs } from '@/components/desktop/tabs';
 import { Button, Field, IconButton, OnColor, SHADE, Text, Touchable, useToolInk } from '@/components/primitives';
 import { openRenameVersion } from '@/components/RenameVersion';
@@ -1020,7 +1020,7 @@ function MobileTrack(
         onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
         scrollEventThrottle={tinted ? undefined : 1}
         onScroll={tinted ? undefined : (e) => movePageFade(e.nativeEvent.contentOffset.y)}>
-        <Band color={color} plain={!tinted} onHeight={tinted ? undefined : setTopH} from={0.74} to={0.42} pad={pad} style={{ paddingTop: tinted ? 28 : 20, paddingBottom: tinted ? 28 : 0, minHeight: top, justifyContent: 'flex-end' }}>
+        <Band color={color} plain={!tinted} onHeight={tinted ? undefined : setTopH} pad={pad} style={{ paddingTop: tinted ? 28 : 20, paddingBottom: tinted ? 28 : 0, minHeight: top, justifyContent: 'flex-end' }}>
           <View style={[styles.hero, small && { flexDirection: 'column', alignItems: 'flex-start', gap: 16 }]}>
             <Touchable
               onPress={() => (isPhoneBrowser ? openCoverMenu(track) : openSongInfo(track))}
@@ -1144,14 +1144,13 @@ function MobileTrack(
   );
 }
 
-const shade = (color: string, from: number, to: number) => `linear-gradient(${over(color, from)}, ${over(color, to)})`;
 
 /** A strip of the page from edge to edge, in the color of the cover: `from` and `to` are how much of it, top and bottom. */
-function Band({ color, plain, onHeight, from = 0, to = 0, pad, style, children }: { color: string | null; /** The color itself is somewhere else. */ plain?: boolean; onHeight?: (height: number) => void; from?: number; to?: number; pad: number; style: object; children: ReactNode }) {
+function Band({ color, plain, onHeight, pad, style, children }: { color: string | null; /** The color itself is somewhere else. */ plain?: boolean; onHeight?: (height: number) => void; pad: number; style: object; children: ReactNode }) {
   return (
     <OnColor value={!!color}>
       <View onLayout={onHeight && ((e) => onHeight(e.nativeEvent.layout.height))}>
-        {color && !plain ? <View style={[StyleSheet.absoluteFill, { backgroundImage: shade(color, from, to) } as object, styles.band]} /> : null}
+        {color && !plain ? <View style={[StyleSheet.absoluteFill, { backgroundImage: coverFade(color) } as object, styles.band]} /> : null}
         <Animated.View style={[styles.inner, { paddingHorizontal: pad }, style, enter]}>{children}</Animated.View>
       </View>
     </OnColor>
