@@ -1,7 +1,7 @@
 import AppKit
 import ImageIO
 // Mac app tiles (Windows: render-disc.swift): pocket-tile.svg geometry inside a margin (macOS grid: 824 px tile at 100 px).
-// usage: tile <out.png> <dark|light> <margin px> <corner radius px>
+// usage: tile <out.png> <dark|light> <margin px> <corner radius px> [mono: the ball in the color of the ring]
 // The dark ones, black: `100 185` for the Mac (then `npx tauri icon` for its sizes, without its icon.ico), `0 0` for
 // app/assets/images/icon-dark.png, `22 220` for favicon.png there (196 px).
 let a = CommandLine.arguments
@@ -41,7 +41,7 @@ let a0 = atan2(477.4 - 524.0, 719.1 - 500.0), a1 = atan2(300.1 - 524.0, 507.8 - 
 let p = CGMutablePath(); let n = 600
 for i in 0...n { let t = a0 + (a1 - a0) * Double(i) / Double(n); let pt = CGPoint(x: 500 + 224 * cos(t), y: 524 + 224 * sin(t)); i == 0 ? p.move(to: pt) : p.addLine(to: pt) }
 ctx.addPath(p); ctx.setLineWidth(68); ctx.setLineCap(.round); ctx.strokePath()
-ctx.setFillColor(rgb(0xF5, 0xB9, 0x46, 1))
+ctx.setFillColor(a.count > 5 ? ink : rgb(0xF5, 0xB9, 0x46, 1))
 ctx.fillEllipse(in: CGRect(x: 644 - 62, y: 352.4 - 62, width: 124, height: 124))
 let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: out) as CFURL, "public.png" as CFString, 1, nil)!
 CGImageDestinationAddImage(dest, ctx.makeImage()!, nil); CGImageDestinationFinalize(dest)

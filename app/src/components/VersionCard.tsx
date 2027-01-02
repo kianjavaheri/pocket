@@ -8,6 +8,7 @@ import { isPhoneBrowser } from '@/lib/device';
 import { colors, fonts, formatDuration } from '@/theme';
 import { dom } from './desktop/dom';
 import { useTabs } from './desktop/tabs';
+import { Flares } from './flares';
 import { IconButton, Text, Touchable } from './primitives';
 
 const web = Platform.OS === 'web';
@@ -108,9 +109,12 @@ function Row({ v, on, current, notes, roomy, onPress, onMenu, onRename }: { v: T
   const body = (
     <>
       <View style={{ flex: 1, minWidth: 0 }}>
-        <Text numberOfLines={1} {...(web ? dom({ dataSet: { badge: '' } }) : null)} style={[styles.name, on && { color: colors.on }]}>
-          {name}
-        </Text>
+        <View style={styles.first}>
+          <Text numberOfLines={1} {...(web ? dom({ dataSet: { badge: '' } }) : null)} style={[styles.name, on && { color: colors.on }]}>
+            {name}
+          </Text>
+          <Flares version={v} />
+        </View>
         <Text numberOfLines={1} style={styles.file}>
           {under}
         </Text>
@@ -171,7 +175,8 @@ const styles = StyleSheet.create({
   rows: { marginHorizontal: -PAST, gap: 1 },
   row: { flexDirection: 'row', alignItems: 'center', gap: pointer ? 12 : 10, minHeight: pointer ? 46 : 54, paddingLeft: PAST, paddingRight: pointer ? 6 : 4, borderRadius: web ? 8 : 10, borderCurve: 'continuous', cursor: 'default' } as object,
   on: { backgroundColor: pointer ? 'rgba(255,255,255,0.055)' : 'rgba(255,255,255,0.08)' },
-  name: { fontFamily: fonts.medium, fontSize: pointer ? 13 : 15, color: colors.text },
+  first: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  name: { flexShrink: 1, fontFamily: fonts.medium, fontSize: pointer ? 13 : 15, color: colors.text },
   file: { fontSize: pointer ? 11.5 : 12.5, color: colors.textDim, marginTop: 1 },
   fact: { fontSize: pointer ? 11.5 : 12.5, color: colors.textDim, textAlign: 'right', fontVariant: ['tabular-nums'] },
   all: { height: pointer ? 32 : 42, alignSelf: 'flex-start', paddingHorizontal: PAST, justifyContent: 'center' },

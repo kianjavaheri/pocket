@@ -1,10 +1,8 @@
 // Song details: cover, title, artist, producer, vocals, album, genre, year. For one song or many at once.
 // They show on the lock screen and car displays, and are written into downloaded MP3 and WAV files.
 import { joinProducers, type Track } from '@shared/types';
-import { ImageIcon, Trash2 } from 'lucide-react-native';
 import { useMemo, useRef, useState } from 'react';
 import { Platform, type ScrollView, StyleSheet, View } from 'react-native';
-import { create } from 'zustand';
 
 import { api, ApiError, type TrackPatch } from '@/lib/api';
 import { pickImage } from '@/lib/pick';
@@ -12,6 +10,7 @@ import { findTrack, useLibrary } from '@/stores/library';
 import { ui } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
 import { Cover } from './Cover';
+import { coverMenu, pickCover } from './coverEdit';
 import { NO_PRODUCERS } from './patchAll';
 import { Button, Field, Text } from './primitives';
 import { asKnown } from './producers';
@@ -24,8 +23,8 @@ const songs = (n: number) => `${n} ${n === 1 ? 'song' : 'songs'}`;
 type Key = 'title' | 'artist' | 'album' | 'genre' | 'year' | 'producer' | 'vocalist';
 const FIELDS: { key: Key; label: string; placeholder: string }[] = [
   { key: 'title', label: 'Title', placeholder: 'Song name' },
-  { key: 'artist', label: 'Artist', placeholder: 'Who made it' },
-  { key: 'producer', label: 'Producer', placeholder: 'Who produced it (commas for more)' },
+  { key: 'artist', label: 'Artist', placeholder: 'Whose song it is. Can stay empty' },
+  { key: 'producer', label: 'Producer', placeholder: 'Who made the beat (commas for more)' },
   { key: 'vocalist', label: 'Vocals', placeholder: 'Who sings or raps on it' },
   { key: 'album', label: 'Album', placeholder: 'Album, EP or pack' },
   { key: 'genre', label: 'Genre', placeholder: 'e.g. Trap, R&B' },
@@ -35,33 +34,12 @@ const FIELDS: { key: Key; label: string; placeholder: string }[] = [
 const valueOf = (t: Track, k: Key) => (k === 'year' ? (t.year ? String(t.year) : '') : (t[k] ?? ''));
 
 /** One song: everything, title included. */
-/** The song whose cover is being changed from its page. */
-export const useCoverBusy = create<{ id: string | null }>(() => ({ id: null }));
+/** A song's cover, from its page. */
+export const changeCover = (track: Track, remove = false) =>
+  pickCover(track.id, async (img) => useLibrary.getState().upsertTrack(await (img ? api.uploadCover(track.id, img.body, img.type) : api.removeCover(track.id))), remove);
 
-async function changeCover(track: Track, remove = false) {
-  try {
-    const img = remove ? null : await pickImage();
-    if (!img && !remove) return;
-    useCoverBusy.setState({ id: track.id });
-    useLibrary.getState().upsertTrack(await (img ? api.uploadCover(track.id, img.body, img.type) : api.removeCover(track.id)));
-  } catch (e) {
-    report(e);
-  } finally {
-    useCoverBusy.setState({ id: null });
-  }
-}
-
-/** Pressing and holding the cover on a song's page. Without a cover it goes straight to choosing one. */
-export function openCoverMenu(track: Track) {
-  if (!track.coverUrl) return void changeCover(track);
-  ui.actions({
-    title: 'Cover',
-    actions: [
-      { label: 'Choose another picture…', icon: <ImageIcon size={20} color={colors.text} strokeWidth={1.6} />, onPress: () => void changeCover(track) },
-      { label: 'Remove cover', icon: <Trash2 size={20} color={colors.danger} strokeWidth={1.6} />, destructive: true, separatorBefore: true, onPress: () => void changeCover(track, true) },
-    ],
-  });
-}
+/** Pressing and holding the cover on a song's page. */
+export const openCoverMenu = (track: Track) => coverMenu(!!track.coverUrl, (remove) => void changeCover(track, remove));
 
 export function openSongInfo(track: Track) {
   ui.custom({ title: 'Song info', centered: true, width: 440, render: () => <SongInfo ids={[track.id]} /> });

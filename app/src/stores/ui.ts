@@ -51,8 +51,8 @@ export type Dialog =
       allowEmpty?: boolean;
       /** iPhone: a choice under the text that can be switched on. */
       toggle?: PromptToggle;
-      /** iPhone: the number keyboard. */
-      numeric?: boolean;
+      /** iPhone: the number keyboard, or the one with a decimal point. */
+      numeric?: boolean | 'decimal';
       resolve: (v: string | null) => void;
     }
   | { kind: 'confirm'; title: string; message?: string; confirmLabel?: string; destructive?: boolean; resolve: (v: boolean) => void }
@@ -121,7 +121,7 @@ export const ui = {
   custom(opts: { title?: string; render: () => ReactNode; width?: number; panel?: boolean; centered?: boolean; sheet?: boolean; swipe?: boolean }) {
     useUi.setState({ dialog: { kind: 'custom', ...opts } });
   },
-  prompt(opts: { title: string; placeholder?: string; initial?: string; confirmLabel?: string; multiline?: boolean; allowEmpty?: boolean; toggle?: PromptToggle; numeric?: boolean }) {
+  prompt(opts: { title: string; placeholder?: string; initial?: string; confirmLabel?: string; multiline?: boolean; allowEmpty?: boolean; toggle?: PromptToggle; numeric?: boolean | 'decimal' }) {
     return new Promise<string | null>((resolve) => useUi.setState({ dialog: { kind: 'prompt', ...opts, resolve } }));
   },
   confirm(opts: { title: string; message?: string; confirmLabel?: string; destructive?: boolean }) {

@@ -17,7 +17,7 @@ Shortcuts: Space play/pause, ⌘K find or do anything, ⌘F search the list, ⌘
 ⌘\ toggle sidebar, ⌘, settings, ⌘+ / ⌘− / ⌘0 zoom (desktop app), ⌘←/→ previous/next.
 Double-click a track to play it, ⌘-click or middle-click for a new tab behind this one. For the song under the pointer (else the picked
 one): Enter opens it, ⌘Enter opens it in a tab behind this one, ⇧Enter plays it (`desktop/pointed.ts`); its right-click menu shows them. ↑ and ↓ pick the song above or below, and
-Enter is then for that one until the mouse moves. S starts and ends selecting several. Column headers sort up, then down, then not at all.
+Enter is then for that one until the mouse moves. S starts and ends selecting several. On a song's page X goes from A to B and back (also on an A/B link). Column headers sort up, then down, then not at all.
 
 **Listen and Review.** In the app both live in one sheet (`SongPages.tsx`) under a bar that never moves. Switching is one movement
 from 0 to 1: the cover travels between its two places (`SongFlight.tsx`) while the rest fades over. In a phone's browser Review
@@ -61,14 +61,41 @@ panel on the right that pushes the page aside (`desktop/QueuePanel.tsx`; in a na
 **Seek lines.** `glide.ts` moves the playhead on every screen that has one. In the browser and on the computer it goes by the sound's own
 clock, smoothed (`lib/playClock.ts`), so it starts and stops with the sound. On the iPhone the player reports where it is five times a
 second, and the line goes on evenly in between. A song that's just starting is waited for, and small differences are made up on the way instead of jumping back.
+Before a new `withTiming` to the end, the running one is cancelled: with the same target Reanimated keeps the old start time and only
+shortens the duration, and the line arrives early. The played part of the waveform is a clipped window over the bars (`Waveform.tsx`), so it fills through each bar.
 
 **The waveform up close.** On a song's page the waveform zooms (`SongWave.tsx`, `waveView.ts`): the button, a pinch, or ⌘ and the wheel.
+On phones (app, browser and share page) there are three buttons instead: out, the level (a tap shows the whole song), in.
 A slim bar below moves the part that shows, and the view follows the song. The finer bars come from the sound itself (`lib/detail.ts`).
 
 While zoomed in, Follow keeps the playhead in view. Loop ends snap to bars when those show; Alt while dragging doesn't snap. Markers (the flag) have names.
 
 **Where bar 1 starts.** "Add bars", and the ↔ button beside Bars, put an amber line on the waveform (`barOne.ts`, `BarOneStrip.tsx`): drag it, move it by
 milliseconds, put it at the playhead or where the sound starts (`soundStart` in `shared/bars.ts`).
+
+**Flares.** What's special about a version, as an icon by its number instead of in its name ("v4" with a microphone, not "v4 w/ vocals").
+`VERSION_FLARES` in `shared/types.ts` has the list (only Vocals so far), `track_versions.flares` keeps them (JSON, migration 0029), and
+`components/flares.tsx` shows them. To add one: a line in that list and its icon and name pattern in `flares.tsx`. They're in a version's menu and in its rename
+window. Where there's only text (the share page, the player) it says "with vocals". Adding one takes the word out of the version's name, with a way back.
+
+**The sidebar.** Status, Tags and Collections fold up with a click on their name (`folded` in `desktop/tabs.ts`, kept per device). The narrow sidebar
+(`SidebarRail.tsx`) leaves those out, and only has search, the library, to-do, comments while there are new ones, and the editor; ⌘K finds the rest. The tab bar has the
+sidebar's color, so the two are one frame around the page. The sidebar's button (`SidebarButton` in `TabBar.tsx`) is over both and never moves: next to the
+window's own buttons on a Mac, else above the narrow sidebar.
+
+**To-do and Comments.** Both pages go song by song: a strip with the cover, a play button and the waveform, marked where each to-do or comment is
+(`components/SongStrip.tsx`), with the list under it. Playing one from there stays on the page (`hearAt` in `noteJump.ts`). Comments can be answered in place
+or turned into a to-do; `/api/notes/comments` also sends the full threads (`threads`) for this.
+
+**Collection covers.** A collection shows its songs' covers until it gets a picture of its own (`packs.cover_key`, `PUT` and `DELETE /api/packs/:id/cover`): click
+the cover on its page, or Cover in its menu. Its share link shows it too. Covers that change with a click are `components/coverEdit.tsx`, for songs as well.
+
+**Favorites.** The star on a song sets `tracks.favorite_at` (migration 0028; the time, so the newest star is first). The Favorites collection
+isn't stored: the app makes it from the starred songs (`components/favorites.tsx`), so it can't be renamed, shared or deleted. An older
+server drops the field, so deploy that first. Stems have no star.
+
+**Errors in animations.** `index.js` loads `lib/uiGuard.ts` before anything else. On the iPhone an error inside an animation frame closes
+the app; the guard catches it and writes it to `pocket.uiErrors` in the app's storage (the last 40, only on that phone). Test: `app/test/ui-guard.mjs`.
 
 **A/B.** The two slots hold any version or stem; clicking one switches to it at the same beat, the arrows swap them. "Match volume" says which side was turned down.
 
@@ -81,7 +108,7 @@ link can have (lit when it does; Password and the end date open a row under the 
 "Shared by", with the day the link was made and how long it still works. It has the app's Bars switch (off: everything in
 minutes), the bar in the time, zoom (button, pinch, Ctrl or ⌘ and scroll; close up it measures the audio itself, for songs
 under 15 minutes) and a volume slider, which iPhones hide because a page can't set the volume there. "Show version number" in
-the share menu (`shares.show_version`) puts "v2" beside the title. Visitors write timestamped comments and general notes
+the share menu (`shares.show_version`) puts "v2" beside the title. Visitors write timestamped comments (the box is right under the waveform) and general notes
 (`notes.general`, migration 0026); in the app the general ones are under the song's own General notes, whatever version is on.
 
 The share page also loops a part (from bar to bar; Alt: anywhere) and repeats the song. An audio element can't loop without a gap, so for that
@@ -96,6 +123,21 @@ on their way (`GET /api/me/storage` says how much). An upload that stopped halfw
 button beside it, else the first watched one (`targetOf` in `lib/folderSongs.web.ts`). It can be any folder; files outside the watched ones are remembered per song.
 
 **Collections picker.** `collectionMenu` in `collections.tsx`: opens beside a song's menu, stays open, and takes songs out as well as in.
+
+**Faster and slower.** `shared/speed.ts` has the numbers, the words and the sound: 0.5× to 2×, like a tape or with the pitch kept (`stretch`, which
+lays short pieces closer together or further apart; `resample` for a tape in a file). On a song (`components/Speed.tsx`, `sped` in `stores/player.ts`) it only
+changes what you hear, and ends with that song; the time shown is always the song's own.
+A tempo that's typed in gives the exact speed for it (`speedFor`). The computer plays a worked out copy when the pitch stays
+(`engine.web.ts`), the iPhone uses Apple's units (`PlaybackEngine.swift`), and a share page lets the audio element do it until a part is looped. In the editor
+a clip has `speed` and `keepPitch`, and exports with them (`editor/sped.ts`, `ios/EditSpeed.swift` on the iPhone). The share page gets `shared/speed.ts` through
+`import … from "x.ts?page"` (`api/pageScript.ts`).
+
+**Lists and covers.** The library, collections and the other song lists show as rows or as covers:
+`useListLook` in `lib/libraryView.ts` remembers it for each list on this device. `desktop/Lines.tsx` draws only the lines in view. What all songs of a
+collection have in common (the producer, a tag) is said once on top (`inCommon`).
+
+**What's under the title on a phone.** `SongFacts.tsx` keeps it to one line of credits and one with status, version, BPM and key. Comparing (the A/B slots,
+swap, Match volume) unfolds from the A/B button and stays the way it was left on this device. The dates are in the info panel. The computer page has its own layout.
 
 **Editor exports.** `editor/kinds.ts` lists the file types: WAV (as the original, 24-bit, 16-bit), FLAC and MP3 on a computer; WAV, FLAC and M4A on the iPhone.
 
@@ -244,6 +286,7 @@ node ../app/test/local-trash.mjs      # Recently deleted, device-only songs
 node ../app/test/phone-start.mjs      # every iPhone screen loads (no browser-only code on start)
 node ../app/test/connect.mjs          # playing on another device, and controlling it from here
 node ../app/test/own-name.mjs         # songs on this device follow a changed name
+node ../app/test/speed.mjs            # faster and slower: pitch, length and timing
 node ../app/test/web-audio.mjs        # desktop playback after sitting idle or asleep
 node ../app/test/export-folder.mjs    # the desktop export folders: uploads, moves, copies, deletes, collections
 node ../app/test/folder-songs.mjs     # songs from other devices saved into those folders
@@ -276,6 +319,10 @@ decides by the cookie `pocket_app`, which only says "signed in here" and is set 
 (`api/src/landing.ts`, `app/src/stores/auth.ts`). Every other address is unchanged. `/sign-in?new` opens on
 Create account. `cf dev` and `cf deploy` copy `landing/` into `app/dist` themselves, so build the app first;
 the Mac, Windows and iPhone apps don't include it.
+
+In `landing/page.js` all of a clip is a button (`press`): a click pauses and plays it, and with a mouse a label says so in
+place of the cursor. The phone beside the window comes to the front when it's clicked (`bring`). The mouse wheel scrolls
+the page with some weight, the same way as on kianjavaheri.com.
 
 ### Password emails
 
@@ -347,5 +394,8 @@ to start with. With the second on, closing the window hides it: back via the Doc
 
 On Windows the chosen app icon is set on the window, the taskbar, the icon by the clock and Pocket's own shortcuts
 (`windows_icon` in `lib.rs`), again at every start.
+
+There are four icons: Dark, Light, Dark mono and Light mono (the ball in the color of the ring). `icons/variants/render-tile.swift` draws the
+Mac and iPhone ones, `render-disc.swift` the Windows ones; how to run them is at the top of each file.
 
 Windows installers must be built on Windows (or CI) — `npm run build` there produces them.

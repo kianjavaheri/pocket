@@ -65,8 +65,8 @@ let telling: ReturnType<typeof setTimeout> | null = null;
 const itemsOf = (queue: QueueItem[]): Item[] => queue.map(({ trackId: id, version, pinned, at, added }) => ({ id, at, added, ...(pinned ? { version } : null) }));
 
 function shared(withQueue: boolean): Shared {
-  const { queue, index, from, position, duration, playing, buffering, shuffle, repeat, stayOnTrack, loop, upNext, before } = usePlayer.getState();
-  return { ...(withQueue ? { items: itemsOf(queue) } : null), index, from, position, duration, playing, buffering, shuffle, repeat, stayOnTrack, loop, upNext, before };
+  const { queue, index, from, position, duration, playing, buffering, shuffle, repeat, stayOnTrack, loop, sped, upNext, before } = usePlayer.getState();
+  return { ...(withQueue ? { items: itemsOf(queue) } : null), index, from, position, duration, playing, buffering, shuffle, repeat, stayOnTrack, loop, sped, upNext, before };
 }
 
 function tellWatchers(everything = false) {
@@ -98,8 +98,8 @@ usePlayer.subscribe((s, prev) => {
   if (s.playing !== prev.playing || s.elsewhere !== prev.elsewhere) setLiveBusy(s.playing && !s.elsewhere);
   if (s.playing !== prev.playing || s.queue !== prev.queue || s.index !== prev.index || s.elsewhere !== prev.elsewhere) tellNow();
   if (s.elsewhere || !watchers.size) return;
-  const expected = told ? told.position + (told.playing ? (Date.now() - told.at) / 1000 : 0) : 0;
-  const changed = (['queue', 'index', 'from', 'duration', 'playing', 'buffering', 'shuffle', 'repeat', 'stayOnTrack', 'loop', 'upNext'] as const).some((k) => s[k] !== prev[k]);
+  const expected = told ? told.position + (told.playing ? ((Date.now() - told.at) / 1000) * (s.sped?.speed ?? 1) : 0) : 0;
+  const changed = (['queue', 'index', 'from', 'duration', 'playing', 'buffering', 'shuffle', 'repeat', 'stayOnTrack', 'loop', 'sped', 'upNext'] as const).some((k) => s[k] !== prev[k]);
   if (changed || Math.abs(s.position - expected) > 0.7) tellSoon();
 });
 
@@ -128,7 +128,7 @@ let silence: ReturnType<typeof setTimeout> | null = null;
 function tick() {
   if (!shown?.state.playing) return;
   const { state, at } = shown;
-  let position = state.position + (Date.now() - at) / 1000;
+  let position = state.position + ((Date.now() - at) / 1000) * (state.sped?.speed ?? 1);
   const l = state.loop;
   if (l && state.position < l.end && position >= l.end) position = l.start + ((position - l.end) % (l.end - l.start));
   usePlayer.setState({ position: Math.min(position, state.duration || position) });
@@ -140,14 +140,14 @@ function show(state: Shared) {
   shown = { state, at: Date.now() };
   if (ticker) clearInterval(ticker);
   ticker = state.playing ? setInterval(tick, 250) : null;
-  const { index, from, position, duration, playing, buffering, shuffle, repeat, stayOnTrack, loop, upNext, before } = state;
+  const { index, from, position, duration, playing, buffering, shuffle, repeat, stayOnTrack, loop, sped = null, upNext, before } = state;
   const known = queueFrom(items, index);
   // A song this device hasn't heard of yet: it shows up as soon as the library is in step.
   if (!known && items.length) void useLibrary.getState().refresh();
   const same = usePlayer.getState().queue;
   const queue = known?.queue ?? [];
   const unchanged = same.length === queue.length && same.every((q, i) => q.trackId === queue[i]!.trackId && q.version === queue[i]!.version && q.at === queue[i]!.at && !q.added === !queue[i]!.added);
-  usePlayer.setState({ queue: unchanged ? same : queue, index: known?.index ?? 0, from, position, duration, playing, buffering, shuffle, repeat, stayOnTrack, loop, upNext: known ? known.place(upNext) : upNext, before: known ? (before === undefined ? (!shuffle && known.index ? known.index - 1 : null) : known.place(before)) : null });
+  usePlayer.setState({ queue: unchanged ? same : queue, index: known?.index ?? 0, from, position, duration, playing, buffering, shuffle, repeat, stayOnTrack, loop, sped, upNext: known ? known.place(upNext) : upNext, before: known ? (before === undefined ? (!shuffle && known.index ? known.index - 1 : null) : known.place(before)) : null });
 }
 
 useLibrary.subscribe((s, prev) => {
@@ -179,10 +179,10 @@ function letGo(): Taken | null {
   shown = null;
   items = [];
   if (!useConnect.getState().on) return null;
-  const { queue, index, from, position, shuffle, repeat, stayOnTrack, loop } = usePlayer.getState();
+  const { queue, index, from, position, shuffle, repeat, stayOnTrack, loop, sped } = usePlayer.getState();
   useConnect.setState({ on: null });
   playElsewhere(null);
-  return { queue, index, from, position, shuffle, repeat, stayOnTrack, loop };
+  return { queue, index, from, position, shuffle, repeat, stayOnTrack, loop, sped };
 }
 
 function comeBack(play: boolean) {
@@ -197,6 +197,7 @@ function goTo(device: Device) {
 }
 
 let looping: ReturnType<typeof setTimeout> | null = null;
+let speeding: ReturnType<typeof setTimeout> | null = null;
 /** A button here, for the device that plays. Shown right away; what it says next is what counts. */
 function command(what: Sendable, args: unknown[]) {
   const { on } = useConnect.getState();
@@ -222,6 +223,14 @@ function command(what: Sendable, args: unknown[]) {
     if (shown) guess({ loop: args[0] as Shared['loop'] });
     if (looping) clearTimeout(looping);
     looping = setTimeout(() => ask('setLoop', [args[0]]), 150);
+    return;
+  } else if (what === 'setSpeed') {
+    const [speed, keepPitch] = args as [number, boolean];
+    const id = p.queue[p.index]?.trackId;
+    if (shown && id) guess({ sped: speed === 1 ? null : { trackId: trackById(id)?.parentId ?? id, speed, keepPitch } });
+    usePlayer.setState({ keepPitch });
+    if (speeding) clearTimeout(speeding);
+    speeding = setTimeout(() => ask('setSpeed', [speed, keepPitch]), 150);
     return;
   } else if (what === 'playTracks') {
     const [ids, start, from, versions] = args as [string[], number | undefined, string | null | undefined, Record<string, TrackVersion> | undefined];
@@ -313,8 +322,8 @@ async function takeOver(from: string, state: Shared) {
     known = queueFrom(state.items ?? [], state.index);
   }
   if (!known) return void tell(from, { kind: 'oops', text: 'It doesn’t have that song yet. Try again in a moment.' });
-  const { position, shuffle, repeat, stayOnTrack, loop, playing } = state;
-  await usePlayer.getState().take({ ...known, from: state.from, position, shuffle, repeat, stayOnTrack, loop }, playing);
+  const { position, shuffle, repeat, stayOnTrack, loop, sped, playing } = state;
+  await usePlayer.getState().take({ ...known, from: state.from, position, shuffle, repeat, stayOnTrack, loop, sped }, playing);
   for (const id of new Set(known.queue.filter((q) => q.pinned).map((q) => q.trackId))) void renewLinks(id);
   tellWatchers(true);
   if (playing) checkSound(from);

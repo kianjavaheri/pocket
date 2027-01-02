@@ -166,8 +166,9 @@ export function TrackSheetProvider({ children }: { children: ReactNode }) {
 
   const sheetStyle = useAnimatedStyle(() => ({
     transform: [{ translateY: sheetY.get() }],
-    // An edge while it's on the move; all the way up it would be a line across the top.
-    borderColor: `rgba(255,255,255,${interpolate(sheetY.get(), [0, 40], [0, 0.1], 'clamp')})`,
+    // An edge while it's on the move; all the way up it would be a line across the top. (Rounded: a tiny number is written as
+    // 2.5e-10, which isn't a color to Reanimated, and that closes the app.)
+    borderColor: `rgba(255,255,255,${Math.round(interpolate(sheetY.get(), [0, 40], [0, 0.1], 'clamp') * 1000) / 1000})`,
     borderTopLeftRadius: interpolate(sheetY.get(), [0, 24], [24, 28], 'clamp'),
     borderTopRightRadius: interpolate(sheetY.get(), [0, 24], [24, 28], 'clamp'),
   }));

@@ -1,20 +1,23 @@
 // Browser and computer: clips as a file. make.native.ts does it on the iPhone.
 import * as E from '@shared/edit';
+import { resample, stretch } from '@shared/speed';
 
+import { breather, bufferOf } from '@/lib/breathe';
 import { toFlac } from '@/lib/flac';
 import { mp3Rate, toMp3 } from '@/lib/mp3';
 import type { UploadSource } from '@/lib/source';
 import { newFile } from '@/lib/wavFiles';
 import { extOfKind, formatOf, KBPS, type Kind, MIME } from './kinds';
 import { sourceOf } from './sources';
+import { spedNow } from './sped';
 
-/** A whole file at another rate. Kept for the length of one save: clips often share a file. */
+/** A whole file at another rate, or faster or slower. Kept for the length of one save: clips often share a file. */
 function resampler() {
   const done = new Map<string, Promise<Float32Array[]>>();
   /** As many as play at once: any fewer and layers would take turns throwing each other's out. */
   const MOST = E.MAX_LANES;
-  return (id: string, rate: number) => {
-    const key = `${id} ${rate}`;
+  return (id: string, rate: number, speed = 1, keepPitch = false) => {
+    const key = `${id} ${rate} ${speed} ${keepPitch}`;
     let job = done.get(key);
     if (!job) {
       if (done.size >= MOST) done.delete(done.keys().next().value!);
@@ -22,7 +25,11 @@ function resampler() {
         key,
         (job = (async () => {
           const s = sourceOf(id);
-          const { buffer } = s;
+          const buffer = speed !== 1 && keepPitch ? (spedNow(id, speed) ?? (await bufferOf(s.buffer, (channels) => stretch(channels, s.buffer.sampleRate, speed, breather())))) : s.buffer;
+          if (speed !== 1) {
+            const channels = Array.from({ length: buffer.numberOfChannels }, (_, c) => buffer.getChannelData(c));
+            return resample(channels, (buffer.sampleRate / rate) * (keepPitch ? 1 : speed), breather());
+          }
           let out = buffer;
           if (buffer.sampleRate !== rate) {
             const ctx = new OfflineAudioContext(buffer.numberOfChannels, Math.ceil((buffer.length / buffer.sampleRate) * rate), rate);

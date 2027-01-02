@@ -6,7 +6,7 @@ import { stripAudioExt, type Track, type TrackVersion, versionTag } from '@share
 
 import { api } from '@/lib/api';
 import { extOf, fromUri } from '@/lib/source';
-import { atRate, openLocal, songFile } from '@/lib/wavFiles';
+import { atRate, atSpeed, openLocal, songFile } from '@/lib/wavFiles';
 import { type OpenFile, VIDEO_EXTENSIONS } from '@/lib/wavFiles.types';
 import { isAudioFile } from '@/stores/uploads';
 import { useLibrary } from '@/stores/library';
@@ -32,8 +32,8 @@ export interface Source extends EditSource {
   color: string;
   video: null;
   song: { id: string; version: TrackVersion } | null;
-  /** The same at other rates, for next to files that have one. */
-  rates: Map<number, Promise<{ uri: string; dispose: () => void }>>;
+  /** The same at other rates, for next to files that have one, and at other speeds. */
+  rates: Map<string, Promise<{ uri: string; dispose: () => void }>>;
 }
 
 const MAX_TOTAL_MINUTES = 60;
@@ -51,15 +51,36 @@ export const sourceOf = (id: string): Source => {
 export const channelsOf = (_s: Source): Float32Array[] => [];
 export const isSilent = (s: Source) => s.loud.every((v) => !v);
 
-/** Its sound at this rate, as a file. */
-export async function fileAt(s: Source, rate: number): Promise<string> {
-  if (rate === s.rate) return s.file.uri!;
-  let made = s.rates.get(rate);
+/** Made files that are kept though nothing uses them (for an undo). They're bigger than the song's own. */
+const SPARE = 3;
+/** Its sound at this rate and speed, as a file. */
+export async function fileAt(s: Source, rate: number, speed = 1, keepPitch = false): Promise<string> {
+  if (rate === s.rate && speed === 1) return s.file.uri!;
+  const key = speed === 1 ? `${rate}` : `${rate} ${speed} ${keepPitch}`;
+  let made = s.rates.get(key);
   if (!made) {
-    s.rates.set(rate, (made = atRate(s.file.uri!, rate)));
-    made.catch(() => s.rates.delete(rate));
+    made = speed === 1 ? atRate(s.file.uri!, rate) : atSpeed(s.file.uri!, rate, speed, keepPitch);
+    made.catch(() => s.rates.delete(key));
   }
-  return (await made).uri;
+  // (The one used last is the last to go.)
+  s.rates.delete(key);
+  s.rates.set(key, made);
+  const { uri } = await made;
+  return uri;
+}
+/** Throws the oldest ones away, never one of `used`. */
+export function tidyFiles(ids: string[], used: Set<string>) {
+  for (const s of new Set(ids.map(sourceOf))) {
+    const keys = [...s.rates.keys()];
+    for (const key of keys.slice(0, -SPARE)) {
+      const made = s.rates.get(key)!;
+      void made.then((f) => {
+        if (used.has(f.uri) || s.rates.get(key) !== made) return;
+        s.rates.delete(key);
+        f.dispose();
+      }, () => {});
+    }
+  }
 }
 
 let saving: Promise<unknown> = Promise.resolve();

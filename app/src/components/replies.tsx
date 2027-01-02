@@ -13,7 +13,10 @@ const web = Platform.OS === 'web';
 /** Asks what to say, and says it. Null: nothing after all, or it didn't work (that's been told). */
 export async function reply(to: Note): Promise<Note | null> {
   const text = await ui.prompt({ title: to.authorName ? `Reply to ${to.authorName}` : 'Reply', placeholder: 'They see it on the page you shared', confirmLabel: 'Reply', multiline: true });
-  if (!text?.trim()) return null;
+  return text?.trim() ? sendReply(to, text) : null;
+}
+
+export async function sendReply(to: Note, text: string): Promise<Note | null> {
   try {
     return await api.addNote({ trackId: to.trackId, versionId: to.versionId, atMs: to.atMs, endMs: to.endMs, kind: 'comment', body: text.trim(), parentId: to.parentId ?? to.id });
   } catch (e) {
@@ -31,20 +34,28 @@ export function ReplyButton({ onPress }: { onPress: () => void }) {
 }
 
 /** Under a comment: what was said back, by you and by them. */
-export function Replies({ notes, indent, onReply, onMenu }: { notes: Note[]; indent: number; onReply: () => void; onMenu: (n: Note) => void }) {
+export function Replies({ notes, indent, onReply, onMenu }: { notes: Note[]; indent: number; /** Without it there's no button. */ onReply?: () => void; onMenu?: (n: Note) => void }) {
   if (!notes.length) return null;
   return (
     <View style={[styles.thread, { marginLeft: indent }]}>
-      {notes.map((n) => (
-        <Touchable key={n.id} onLongPress={() => onMenu(n)} {...(web ? ({ onContextMenu: (e: Event) => (e.preventDefault(), onMenu(n)) } as object) : null)} style={{ gap: 1 }}>
-          <Text style={styles.who}>
-            <Text style={{ fontFamily: fonts.semibold, color: colors.textDim }}>{n.authorName ?? 'You'}</Text>
-            {`  ${ago(n.createdAt)}`}
-          </Text>
-          <Text style={styles.body}>{n.body}</Text>
-        </Touchable>
-      ))}
-      <ReplyButton onPress={onReply} />
+      {notes.map((n) => {
+        const said = (
+          <>
+            <Text style={styles.who}>
+              <Text style={{ fontFamily: fonts.semibold, color: colors.textDim }}>{n.authorName ?? 'You'}</Text>
+              {`  ${ago(n.createdAt)}`}
+            </Text>
+            <Text style={styles.body}>{n.body}</Text>
+          </>
+        );
+        if (!onMenu) return <View key={n.id} style={{ gap: 1 }}>{said}</View>;
+        return (
+          <Touchable key={n.id} onLongPress={() => onMenu(n)} {...(web ? ({ onContextMenu: (e: Event) => (e.preventDefault(), onMenu(n)) } as object) : null)} style={{ gap: 1 }}>
+            {said}
+          </Touchable>
+        );
+      })}
+      {onReply ? <ReplyButton onPress={onReply} /> : null}
     </View>
   );
 }

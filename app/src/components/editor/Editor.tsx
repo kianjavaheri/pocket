@@ -1,12 +1,14 @@
 import * as E from '@shared/edit';
 import { barAt } from '@shared/bars';
 import { formatDuration } from '@shared/design';
+import { speedText } from '@shared/speed';
 import { versionFile, versionTag } from '@shared/types';
 import { useFocusEffect } from 'expo-router';
 import {
   ChevronLeft,
   FolderOpen,
   FoldHorizontal,
+  Gauge,
   Layers,
   Library,
   Magnet,
@@ -53,6 +55,7 @@ import { pickFiles } from './pickFiles';
 import { leave, openProject, type Project, saveNow, sizeOf, useProjects } from './projects';
 import { onlyHere, showProjects, useProjectSync } from './projectSync';
 import { type Source, sourceOf } from './sources';
+import { openClipSpeed, useSpeedOf } from './speedMenu';
 import {
   addSong,
   change,
@@ -388,7 +391,7 @@ function Clips({ p }: { p: Project }) {
       {p.edit.clips.map((c) => {
         const src = all.get(c.src);
         if (!src) return null;
-        const seconds = (c.out - c.in) / src.rate;
+        const seconds = (c.out - c.in) / (src.rate * E.speedOf(c));
         const w = Math.max(2, seconds * per - 3);
         const x = c.at * per;
         return (
@@ -569,7 +572,7 @@ function VideoScreen({ height }: { height: number | null }) {
       // Right on the end counts as the last clip's last picture.
       const clip = clipShown(edit, at) ?? (at > 0 ? clipShown(edit, at - 0.02) : undefined);
       const s = peek ? sourceOf(peek.src) : clip ? sourceOf(clip.src) : null;
-      const time = peek ? peek.time : clip && s ? clip.in / s.rate + at - clip.at : 0;
+      const time = peek ? peek.time : clip && s ? clip.in / s.rate + (at - clip.at) * E.speedOf(clip) : 0;
       const el = s?.video?.el ?? null;
       if (el !== shown) {
         shown?.pause();
@@ -581,6 +584,8 @@ function VideoScreen({ height }: { height: number | null }) {
       if (now !== last) setState((last = now));
       if (!el || now !== 'picture' || el.readyState < 1) return;
       if (playing && !peek) {
+        const speed = clip ? E.speedOf(clip) : 1;
+        if (el.playbackRate !== speed) el.playbackRate = speed;
         if (el.paused) void el.play().catch(() => {});
         if (Math.abs(el.currentTime - time) > 0.12 && !el.seeking) el.currentTime = time;
       } else {
@@ -639,6 +644,7 @@ function Toolbar({ view }: { view: Timeline | null }) {
         <Waves size={14} color="currentColor" />
         <span className="ed-word">Remove silence</span>
       </B>
+      <SpeedOfClips some={some} />
       <B label="Start over: every file whole again" onClick={() => change(E.startOver(useEditor.getState().edit, sourceOf), [])}>
         <RotateCcw size={14} color="currentColor" />
         <span className="ed-word">Start over</span>
@@ -654,6 +660,23 @@ function Toolbar({ view }: { view: Timeline | null }) {
         <Maximize2 size={14} color="currentColor" />
       </B>
     </div>
+  );
+}
+
+function SpeedOfClips({ some }: { some: boolean }) {
+  const clips = useEditor((s) => s.edit.clips);
+  const sel = useEditor((s) => s.sel);
+  const ids = (some ? clips.filter((c) => sel.includes(c.id)) : clips).map((c) => c.id);
+  const { speed } = useSpeedOf(ids);
+  return (
+    <span data-menu-anchor="left" style={{ display: 'flex' }}>
+      <B label={some ? 'Play the selected clips faster or slower' : 'Play everything faster or slower'} disabled={!ids.length} className={speed === 1 ? '' : 'ed-on'} onClick={() => openClipSpeed(ids, some ? `Speed of ${ids.length === 1 ? 'the selected clip' : `${ids.length} clips`}` : 'Speed of everything')}>
+        <Gauge size={14} color="currentColor" />
+        <span className="ed-word" style={{ minWidth: 38, textAlign: 'left' }}>
+          {speed === 1 ? 'Speed' : speedText(speed)}
+        </span>
+      </B>
+    </span>
   );
 }
 

@@ -14,6 +14,7 @@ import { findTrack, useLibrary } from '@/stores/library';
 import { prefetchVersion, usePlayer } from '@/stores/player';
 import { type SheetAction, ui } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
+import { Flares } from './flares';
 import { OnColor, SHADE, Text, Touchable, useToolInk } from './primitives';
 import { useStemFiles } from './songStems';
 
@@ -130,6 +131,8 @@ export function useAB({ track, versions, stemFiles, songVersion, shown }: { trac
       const next = !x || fileId === slots.a.file.id || fileId === slots.b.file.id ? slots : on?.file.id === slots.b.file.id ? { a: x, b: slots.b } : { a: slots.a, b: x };
       useSlots.setState({ [songId]: next });
     },
+    /** The one X goes to: of the two, what isn't on. */
+    other: (): Heard | undefined => (a && b ? (on?.file.id === a.file.id ? b : a) : undefined),
     /** One of the two was pressed: from now on they only change when you change them. */
     hold: () => slots && useSlots.setState({ [songId]: slots }),
     put: (side: Side, fileId: string) => {
@@ -193,12 +196,13 @@ export function ABSwitch({ ab, onHear }: { ab: AB; onHear: (x: Heard) => void })
           hitSlop={{ top: 8, bottom: 8 }}
           accessibilityLabel={lit ? `${S}, ${x.name}, is on` : `Hear ${S}, ${x.name}`}
           accessibilityState={{ selected: lit }}
-          hint={lit ? undefined : `Hear ${x.name} from the same beat`}
+          hint={lit ? undefined : `Hear ${x.name} from the same beat${pointer ? '  X' : ''}`}
           style={[styles.name, pointer && { paddingRight: 2 }]}>
           <Text style={[styles.letter, { color: quiet }, lit && { color: colors.on }]}>{S}</Text>
           <Text numberOfLines={1} style={[styles.text, { color: quiet }, lit && { color: colors.text }]}>
             {x.name}
           </Text>
+          <Flares version={x.file} bare color={lit ? colors.text : quiet} />
           {lit && !pointer ? <ChevronDown size={12} color={quiet} strokeWidth={2.2} /> : null}
         </Touchable>
         {pointer ? (

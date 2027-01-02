@@ -20,16 +20,16 @@ export const over = (color: string, share: number) => {
  * title, and softly gone before the waveform: nearly black color behind that looks dirty.
  */
 const TOP: [number, number][] = [
-  [0, 0.74],
-  [0.42, 0.58],
-  [0.54, 0.51],
-  [0.65, 0.39],
-  [0.77, 0.23],
-  [0.88, 0.08],
-  [0.95, 0.015],
-  [1, 0],
+  [200, 0.6],
+  [120, 0.52],
+  [88, 0.47],
+  [64, 0.37],
+  [40, 0.2],
+  [18, 0.05],
+  [0, 0],
 ];
-export const coverFade = (color: string) => `linear-gradient(${TOP.map(([at, share]) => `${over(color, share)} ${at * 100}%`).join(', ')})`;
+/** `TOP` is in pixels from the end: however high it is, the last buttons and tags are on the color. `scale`: for a small picture of it. */
+export const coverFade = (color: string, scale = 1) => `linear-gradient(${over(color, 0.74)}, ${TOP.map(([from, share]) => `${over(color, share)} calc(100% - ${from * scale}px)`).join(', ')})`;
 
 /** The color itself, partly see-through. */
 export const veil = (color: string, share: number) => `${color}${Math.round(share * 255).toString(16).padStart(2, '0')}`;

@@ -229,17 +229,18 @@ function openSections(v: TrackVersion, bars: BarInfo, save: (patch: Partial<BarI
 
 // ---------------------------------------------------------------- file info (loudness lives here)
 
-export function InfoButton({ version, size = web ? 15 : 19 }: { version?: TrackVersion | null; size?: number }) {
+export function InfoButton({ track, version, size = web ? 15 : 19 }: { track: Track; version?: TrackVersion | null; size?: number }) {
   const ink = useToolInk();
   if (!version) return null;
   return (
-    <Touchable onPress={() => openInfo(version)} accessibilityLabel="File info" hitSlop={8}>
+    <Touchable onPress={() => openInfo(track, version)} accessibilityLabel="File info" hitSlop={8}>
       <Info size={size} color={ink} strokeWidth={1.9} />
     </Touchable>
   );
 }
 
-function openInfo(v: TrackVersion) {
+const day = (ms: number) => new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+function openInfo(t: Track, v: TrackVersion) {
   const ext = v.filename.includes('.') ? v.filename.split('.').pop()!.toUpperCase() : '';
   const fmt = [ext, v.sampleRate ? `${(v.sampleRate / 1000).toFixed(v.sampleRate % 1000 ? 1 : 0)} kHz` : null, v.channels ? (v.channels === 1 ? 'Mono' : v.channels === 2 ? 'Stereo' : `${v.channels} ch`) : null]
     .filter(Boolean)
@@ -253,6 +254,8 @@ function openInfo(v: TrackVersion) {
     ['Length', formatDuration(v.durationMs) || '—'],
     ['Format', fmt || '—'],
     ['Size', `${(v.sizeBytes / 1024 / 1024).toFixed(1)} MB`],
+    ['Song added', day(t.createdAt)],
+    ...(day(v.createdAt) === day(t.createdAt) ? [] : [[`Version ${v.versionNumber} added`, day(v.createdAt)] as [string, string]]),
   ];
   ui.custom({
     title: versionFile(v),

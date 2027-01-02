@@ -2,7 +2,7 @@
 // two fingers on a trackpad or a screen, or ⌘ (Ctrl) and the wheel.
 import type { Grid } from '@shared/bars';
 import type { SongMarker } from '@shared/types';
-import { LocateFixed, ZoomIn, ZoomOut } from 'lucide-react-native';
+import { LocateFixed, Minus, Plus, ZoomIn, ZoomOut } from 'lucide-react-native';
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Platform, View } from 'react-native';
 import type { LongPressGesture } from 'react-native-gesture-handler';
@@ -21,7 +21,6 @@ const web = Platform.OS === 'web';
 export function SongWave({
   view,
   peaks,
-  position,
   duration,
   at,
   height,
@@ -40,7 +39,6 @@ export function SongWave({
 }: {
   view: WaveView;
   peaks: number[] | null;
-  position: number;
   duration: number;
   at: SharedValue<number>;
   height: number;
@@ -144,7 +142,6 @@ export function SongWave({
     };
   }, [can]);
 
-  const progress = duration ? position / duration : 0;
   const plain = useSeekStyle((s) => s.style === 'line');
   return (
     <View>
@@ -154,7 +151,6 @@ export function SongWave({
           <Waveform
             height={height}
             peaks={view.peaks ?? peaks}
-            progress={into(progress)}
             at={at}
             part={part}
             onSeek={(f) => onSeek(out(f))}
@@ -275,11 +271,34 @@ const amount = (span: number) => (1 / span < 9.95 ? (1 / span).toFixed(1).replac
 /** On a computer there's room for the buttons that only zooming in brings: it's kept, so nothing moves. */
 const roomy = web && !isPhoneBrowser;
 
-/** Computer: in and out again. On a phone two fingers do it, and this is only there to go back out. */
+/** Phones, where two fingers are a lot to ask: out, how close it is (a tap goes back to all of the song), and in. */
+export function ZoomSteps({ view }: { view: WaveView }) {
+  const { on, can, closest, part, step, whole } = view;
+  const side = (Icon: typeof Plus, label: string, off: boolean, press: () => void) => (
+    <Touchable disabled={off} onPress={press} haptics accessibilityLabel={label} hitSlop={{ top: 8, bottom: 8, left: 8 }} style={{ width: 38, height: 32, alignItems: 'center', justifyContent: 'center' }}>
+      <Icon size={16} color={colors.text} strokeWidth={2.1} />
+    </Touchable>
+  );
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', borderRadius: 16, backgroundColor: 'rgba(242,239,230,0.08)' }}>
+      {side(Minus, 'Zoom out', !on, () => step(false))}
+      <Touchable onPress={whole} haptics={on} accessibilityLabel={on ? `Zoomed in ${amount(part.to - part.from)} times. Show the whole song` : 'Not zoomed in'} hitSlop={{ top: 8, bottom: 8 }} style={{ width: 40, height: 32, alignItems: 'center', justifyContent: 'center' }}>
+        <Text style={{ fontFamily: fonts.medium, fontSize: 13, color: on ? colors.text : colors.textDim, fontVariant: ['tabular-nums'] }}>{amount(part.to - part.from)}×</Text>
+      </Touchable>
+      {side(Plus, 'Zoom in', !can || closest, () => step(true))}
+      {/* Beside it, so nothing moves when it's there. */}
+      <View style={{ position: 'absolute', left: '100%', marginLeft: 14, height: 32, justifyContent: 'center' }}>
+        <FollowButton view={view} size={18} />
+      </View>
+    </View>
+  );
+}
+
+/** Computer: in and out again. */
 export function ZoomButton({ view, size = 15 }: { view: WaveView; size?: number }) {
   const { on, can, part, toggle } = view;
   const ink = useToolInk();
-  if (!can || (!on && (!web || isPhoneBrowser))) return null;
+  if (!can) return null;
   const Icon = on ? ZoomOut : ZoomIn;
   return (
     <Touchable

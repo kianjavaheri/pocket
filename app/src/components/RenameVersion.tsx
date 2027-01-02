@@ -1,11 +1,13 @@
 // What a version is called: its short name (on its button, instead of "v6") and its name (instead of its file's).
-import { MAX_VERSION_LABEL, MAX_VERSION_NAME, type TrackVersion } from '@shared/types';
+import { flaresOf, MAX_VERSION_LABEL, MAX_VERSION_NAME, type TrackVersion } from '@shared/types';
 import { useState } from 'react';
 import { Platform, View } from 'react-native';
 
 import { persistVersionPatch } from '@/stores/player';
 import { ui } from '@/stores/ui';
+import { trackById } from '@/stores/library';
 import { colors } from '@/theme';
+import { FlarePicker, OLD_SERVER } from './flares';
 import { Button, Field, Text } from './primitives';
 
 const web = Platform.OS === 'web';
@@ -23,6 +25,7 @@ function RenameVersion({ trackId, v, onChanged, field }: { trackId: string; v: T
   const number = `v${v.versionNumber}`;
   const [label, setLabel] = useState(v.label ?? number);
   const [name, setName] = useState(v.name ?? v.filename);
+  const [flares, setFlares] = useState(() => flaresOf(v));
   /** Emptied, or as it was: nothing of its own. */
   const own = (text: string, plain: string) => {
     const t = text.replace(/\s+/g, ' ').trim();
@@ -31,10 +34,12 @@ function RenameVersion({ trackId, v, onChanged, field }: { trackId: string; v: T
   const save = async () => {
     ui.dismiss();
     const patch = { label: own(label, number), name: own(name, v.filename) };
-    if (patch.label === (v.label ?? null) && patch.name === (v.name ?? null)) return;
-    const next = await persistVersionPatch(trackId, v.id, patch);
-    if (next) onChanged(next);
-    else ui.toast('Could not save the name.');
+    const others = flares.join() !== flaresOf(v).join();
+    if (!others && patch.label === (v.label ?? null) && patch.name === (v.name ?? null)) return;
+    const next = await persistVersionPatch(trackId, v.id, { ...patch, ...(others ? { flares } : {}) });
+    if (!next) return ui.toast('Could not save the name.');
+    onChanged(next);
+    if (others && next.flares === undefined) ui.toast(OLD_SERVER);
   };
   return (
     <View style={{ gap: 14, paddingTop: 2 }}>
@@ -49,6 +54,7 @@ function RenameVersion({ trackId, v, onChanged, field }: { trackId: string; v: T
         </View>
         <Field accessibilityLabel="Short name" value={label} onChangeText={setLabel} maxLength={MAX_VERSION_LABEL} placeholder={number} autoFocus={field === 'label'} selectTextOnFocus onSubmitEditing={() => void save()} returnKeyType="done" />
       </View>
+      {trackById(trackId)?.parentId ? null : <FlarePicker on={flares} onChange={setFlares} />}
       <View style={{ gap: 6 }}>
         <Text variant="caption">Name</Text>
         <Field accessibilityLabel="Name" value={name} onChangeText={setName} maxLength={MAX_VERSION_NAME} placeholder={v.filename} autoFocus={field === 'name'} selectTextOnFocus onSubmitEditing={() => void save()} returnKeyType="done" />

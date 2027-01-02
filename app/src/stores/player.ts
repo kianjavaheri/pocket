@@ -37,6 +37,10 @@ interface PlayerState {
   loop: Loop | null;
   /** This song's versions are played equally loud, each turned down by some dB. Ends with the song: never on by itself. */
   matched: { trackId: string; gains: Record<string, number> } | null;
+  /** This song plays faster or slower, its versions and stems too. Ends with the song, like `matched`. Null: as it is. */
+  sped: Sped | null;
+  /** What a change of speed does to the pitch: kept as it is, or along with it like on a tape. */
+  keepPitch: boolean;
   /** The list plays in a random order (a toggle, like Spotify's). */
   shuffle: boolean;
   /** Desktop: when true, an open track page switches its tab to follow the currently playing song. */
@@ -83,6 +87,8 @@ interface PlayerState {
   setVolume(v: number): void;
   toggleMute(): void;
   matchLoudness(matched: PlayerState['matched']): void;
+  /** For the song that's on. 1: as it is. */
+  setSpeed(speed: number, keepPitch: boolean): void;
   /** `keepPlayhead` while dragging a handle, so the playhead doesn't jump on every move. */
   setLoop(loop: Loop | null, keepPlayhead?: boolean): void;
   /** Keep playback and the queue intact when `oldTrackId` is merged as a version of `merged`. */
@@ -101,10 +107,16 @@ export interface Loop {
   end: number;
 }
 
-export type Taken = Pick<PlayerState, 'queue' | 'index' | 'from' | 'position' | 'shuffle' | 'repeat' | 'stayOnTrack' | 'loop'>;
+export interface Sped {
+  trackId: string;
+  speed: number;
+  keepPitch: boolean;
+}
+
+export type Taken = Pick<PlayerState, 'queue' | 'index' | 'from' | 'position' | 'shuffle' | 'repeat' | 'stayOnTrack' | 'loop' | 'sped'>;
 
 /** What another device can be asked to do. (`cycleRepeat` ends up in `setRepeat`.) */
-export const SENDABLE = ['playTracks', 'playVersion', 'toggle', 'next', 'previous', 'seek', 'setLoop', 'setRepeat', 'toggleShuffle', 'toggleStayOnTrack', 'reshuffle', 'addToQueue', 'playQueued', 'moveQueued', 'removeQueued'] as const;
+export const SENDABLE = ['playTracks', 'playVersion', 'toggle', 'next', 'previous', 'seek', 'setLoop', 'setSpeed', 'setRepeat', 'toggleShuffle', 'toggleStayOnTrack', 'reshuffle', 'addToQueue', 'playQueued', 'moveQueued', 'removeQueued'] as const;
 export type Sendable = (typeof SENDABLE)[number];
 let send: ((what: Sendable, args: unknown[]) => void) | null = null;
 
@@ -113,6 +125,7 @@ const SHUFFLE_KEY = 'pocket.shuffle';
 const FOLLOW_KEY = 'pocket.followPlayback';
 const STAY_KEY = 'pocket.stayOnTrack';
 const REPEAT_KEY = 'pocket.repeat';
+const PITCH_KEY = 'pocket.keepPitch';
 const POLL_MS = 200;
 
 /** Bumped by every load/stop; a load that finishes after a newer one gives up. */
@@ -152,6 +165,12 @@ function metadataFor(item: QueueItem | undefined) {
 function applyVolume() {
   const { volume, muted, matched, queue, index } = usePlayer.getState();
   engine.setVolume(muted ? 0 : volume * gainOf(matched?.gains[queue[index]?.version.id ?? ''] ?? 0));
+}
+
+/** To the engine: how fast the song that's on plays. */
+function applySpeed() {
+  const { sped } = usePlayer.getState();
+  engine.setSpeed(sped?.speed ?? 1, !!sped?.keepPitch);
 }
 
 /** Load ahead (next in queue, the A/B partner) so pressing it is instant. Best-effort. */
@@ -241,6 +260,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     stopPolling();
     // A loop belongs to one track; starting something else drops it.
     if (get().loop && !queue.some((q) => q.trackId === get().loop?.trackId)) set({ loop: null });
+    if (get().sped && songOf(queue[index].trackId) !== get().sped!.trackId) set({ sped: null });
     set({ queue, index, position: atSeconds, duration: (queue[index].version.durationMs ?? 0) / 1000, playing: false, buffering: true });
     // Next works from here right away, even if this one is slow to load or fails.
     lineUp();
@@ -268,6 +288,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       }
       setInUse(item.version.id);
       const loopAsked = loopFor(item);
+      applySpeed();
       const duration = await engine.load(sourceOf(item.version), atSeconds, loopAsked);
       if (my !== token) return;
       loaded = true;
@@ -354,6 +375,8 @@ export const usePlayer = create<PlayerState>((set, get) => {
     muted: false,
     loop: null,
     matched: null,
+    sped: null,
+    keepPitch: false,
     shuffle: false,
     followPlayback: false,
     stayOnTrack: false,
@@ -413,7 +436,8 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
     async take({ queue, index, position, ...how }, play) {
       if (!queue[index]) return;
-      set(how);
+      // (An older Pocket doesn't say how fast.)
+      set({ ...how, sped: how.sped ?? null });
       const duration = (queue[index].version.durationMs ?? 0) / 1000;
       const line = complete({ queue, index }, how.shuffle);
       if (play) return load(line.queue, line.index, position);
@@ -547,7 +571,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       stopPolling();
       engine.stop();
       setInUse(null);
-      set({ matched: null });
+      set({ matched: null, sped: null });
       set({ queue: [], index: 0, from: null, upNext: null, before: null, playing: false, buffering: false, position: 0, duration: 0 });
     },
     setVolume(v) {
@@ -591,6 +615,13 @@ export const usePlayer = create<PlayerState>((set, get) => {
     matchLoudness(matched) {
       set({ matched });
       applyVolume();
+    },
+    setSpeed(speed, keepPitch) {
+      const item = current();
+      if (!item) return;
+      set({ sped: speed === 1 ? null : { trackId: songOf(item.trackId), speed, keepPitch }, keepPitch });
+      if (loaded) applySpeed();
+      void kv.set(PITCH_KEY, keepPitch);
     },
     dropMissing() {
       const { queue, index } = get();
@@ -730,6 +761,9 @@ void kv.get<boolean>(FOLLOW_KEY).then((on) => {
 });
 void kv.get<boolean>(STAY_KEY).then((on) => {
   if (on) usePlayer.setState({ stayOnTrack: true });
+});
+void kv.get<boolean>(PITCH_KEY).then((on) => {
+  if (on) usePlayer.setState({ keepPitch: true });
 });
 void kv.get<RepeatMode>(REPEAT_KEY).then((mode) => {
   if (mode === 'off' || mode === 'one' || mode === 'all') usePlayer.setState({ repeat: mode });

@@ -1,12 +1,13 @@
 import { TRACK_STATUSES, type Collection, type Track } from '@shared/types';
 import { router } from 'expo-router';
-import { AudioLines, Folder, FolderSync, History, Layers, Library, ListTodo, MessageSquare, PanelLeft, Plus, Search, Settings, Volume2 } from 'lucide-react-native';
+import { AudioLines, ChevronDown, Folder, FolderSync, History, Layers, Library, ListTodo, MessageSquare, Plus, Search, Settings, Volume2 } from 'lucide-react-native';
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 
 import { openTagActions } from '@/components/actions';
 import { CollectionCover, createCollection, openCollectionActions, playCollection } from '@/components/collections';
 import { Avatar } from '@/components/Cover';
+import { useFavorites } from '@/components/favorites';
 import { addSongs } from '@/components/localSongs';
 import { IconButton, Text } from '@/components/primitives';
 import { personPath, songsWith } from '@/components/producers';
@@ -31,10 +32,10 @@ import { openPointCount } from '@/lib/points';
 import { ui, useUi } from '@/stores/ui';
 import { colors, fonts, playingBg } from '@/theme';
 import { dom, dragRegion } from './dom';
-import { TAB_BAR_HEIGHT } from './TabBar';
+import { TAB_BAR_HEIGHT, TOGGLE_END } from './TabBar';
 import { HINTS, STATUS_HINTS } from './hints';
 import { openPalette } from './paletteStore';
-import { toggleSidebar, useTabs } from './tabs';
+import { foldGroup, type SidebarGroup, useTabs } from './tabs';
 import { focusListSearch } from './TrackTable';
 
 export async function importFiles() {
@@ -83,6 +84,7 @@ export function useDestinations(onNavigate?: () => void) {
   const songs = useLibrary((s) => s.tracks);
   const tags = useLibrary((s) => s.tags);
   const collections = useLibrary((s) => s.collections);
+  const favorites = useFavorites();
   const todoCount = useTodos((s) => openTodoCount(s.items)) + useLibrary(openPointCount);
   const review = useStemSuggestions().length;
   const anyFolders = useFolders((s) => s.maps.length > 0);
@@ -118,7 +120,7 @@ export function useDestinations(onNavigate?: () => void) {
     useTabs.setState({ listening: false });
     searchLibrary();
   };
-  return { songs, tags, collections: sortedCollections, todoCount, review, anyFolders, anyComments, commentCount, statusCounts, tagCounts, nav, search };
+  return { songs, tags, collections: sortedCollections, favorites, todoCount, review, anyFolders, anyComments, commentCount, statusCounts, tagCounts, nav, search };
 }
 
 /**
@@ -127,22 +129,23 @@ export function useDestinations(onNavigate?: () => void) {
  * collection, and collections follow.
  */
 export function Sidebar({ style, onNavigate, hideToggle }: { style?: object; onNavigate?: () => void; hideToggle?: boolean }) {
-  const { songs, tags, collections, todoCount, review, anyFolders, anyComments, commentCount, statusCounts, tagCounts, nav, search } = useDestinations(onNavigate);
+  const { songs, tags, collections, favorites, todoCount, review, anyFolders, anyComments, commentCount, statusCounts, tagCounts, nav, search } = useDestinations(onNavigate);
+  const folded = useTabs((s) => s.folded);
   const ic = (Icon: typeof Library) => <Icon size={15} color={colors.textDim} strokeWidth={1.8} />;
+  /** What's made is seen. */
+  const make = (id: SidebarGroup, fn: () => void) => () => {
+    foldGroup(id, false);
+    fn();
+  };
 
   return (
     <View style={[styles.sidebar, style]}>
       <View style={[styles.header, { height: TAB_BAR_HEIGHT, paddingTop: isDesktop && !isMacDesktop ? 4 : 0 }]} {...dragRegion}>
-        {/* Mac: traffic lights, the name, then the sidebar button, all on one line (tauri.conf.json places the lights). */}
-        {isMacDesktop ? <View style={{ width: 66 }} {...dragRegion} /> : null}
+        {/* On one line: on a Mac the window's own buttons, then the sidebar's (SidebarButton in TabBar.tsx), then the name. */}
+        {hideToggle && !isMacDesktop ? null : <View style={{ width: (hideToggle ? 78 : TOGGLE_END) - 10 }} {...dragRegion} />}
         <Text numberOfLines={1} style={styles.brand} {...dragRegion}>
           Pocket
         </Text>
-        {hideToggle ? null : (
-          <IconButton label={`Fold up the sidebar (${modKey}B)`} onPress={() => toggleSidebar()}>
-            <PanelLeft size={15} color={colors.textDim} strokeWidth={1.8} />
-          </IconButton>
-        )}
         <View style={{ flex: 1, alignSelf: 'stretch' }} {...dragRegion} />
         <IconButton
           label={`Search (${modKey}K)`}
@@ -170,8 +173,8 @@ export function Sidebar({ style, onNavigate, hideToggle }: { style?: object; onN
         />
         {review ? <NavRow path="/review" icon={ic(Layers)} label="Unsorted" hint={HINTS.review} count={review} countColor="#F2B880" onPress={nav('/review')} /> : null}
 
-        <SectionHead title="Status" />
-        {TRACK_STATUSES.map((s) => (
+        <SectionHead id="status" title="Status" />
+        {folded.includes('status') ? null : TRACK_STATUSES.map((s) => (
           <NavRow
             key={s.id}
             path={`/status/${s.id}`}
@@ -184,8 +187,8 @@ export function Sidebar({ style, onNavigate, hideToggle }: { style?: object; onN
           />
         ))}
 
-        <SectionHead title="Tags" add={{ label: 'New tag', onPress: createTag }} />
-        {tags.map((t) => (
+        <SectionHead id="tags" title="Tags" add={{ label: 'New tag', onPress: make('tags', createTag) }} />
+        {folded.includes('tags') ? null : tags.map((t) => (
           <NavRow
             key={t.id}
             path={`/tag/${t.id}`}
@@ -197,13 +200,18 @@ export function Sidebar({ style, onNavigate, hideToggle }: { style?: object; onN
             onMenu={() => openTagActions(t.id)}
           />
         ))}
-        {!tags.length ? <Hint label="New tag" onPress={createTag} /> : null}
+        {!tags.length && !folded.includes('tags') ? <Hint label="New tag" onPress={createTag} /> : null}
 
-        <SectionHead title="Collections" add={{ label: 'New collection', onPress: () => void createCollection() }} />
-        {collections.map((c) => (
-          <CollectionRow key={c.id} collection={c} onPress={nav(`/collections/${c.id}`)} />
-        ))}
-        {!collections.length ? <Hint label="New collection" sub="A pack for an artist, or a playlist" onPress={() => void createCollection()} /> : null}
+        <SectionHead id="collections" title="Collections" add={{ label: 'New collection', onPress: make('collections', () => void createCollection()) }} />
+        {folded.includes('collections') ? null : (
+          <>
+            <CollectionRow collection={favorites} onPress={nav(`/collections/${favorites.id}`)} />
+            {collections.map((c) => (
+              <CollectionRow key={c.id} collection={c} onPress={nav(`/collections/${c.id}`)} />
+            ))}
+            {!collections.length ? <Hint label="New collection" sub="A pack for an artist, or a playlist" onPress={() => void createCollection()} /> : null}
+          </>
+        )}
       </ScrollView>
 
       <View style={{ paddingHorizontal: 8 }}>
@@ -323,11 +331,32 @@ function CollectionRow({ collection: c, onPress }: { collection: Collection; onP
   );
 }
 
-function SectionHead({ title, add }: { title: string; add?: { label: string; onPress: () => void } }) {
+/** Its name folds the group up. The caret stays while it is, or it'd look empty. */
+function SectionHead({ id, title, add }: { id: SidebarGroup; title: string; add?: { label: string; onPress: () => void } }) {
+  const folded = useTabs((s) => s.folded.includes(id));
+  const [hover, hoverProps] = useHover();
   return (
-    <View style={styles.sectionHead}>
-      <Text style={styles.sectionTitle}>{title}</Text>
-      <View style={{ flex: 1 }} />
+    <View {...dom(hoverProps)} style={styles.sectionHead}>
+      <View
+        {...dom({
+          onClick: () => foldGroup(id),
+          onKeyDown: (e: KeyboardEvent) => {
+            if (e.key !== 'Enter' && e.key !== ' ') return;
+            e.preventDefault();
+            e.stopPropagation();
+            foldGroup(id);
+          },
+          role: 'button',
+          tabIndex: 0,
+          'aria-expanded': !folded,
+          'aria-label': title,
+        })}
+        style={styles.sectionName}>
+        <Text style={styles.sectionTitle}>{title}</Text>
+        <View style={[styles.caret, { opacity: folded || hover || isPhoneBrowser ? 1 : 0, transform: [{ rotate: folded ? '-90deg' : '0deg' }] }] as object[]}>
+          <ChevronDown size={12} color={colors.textDim} strokeWidth={2.2} />
+        </View>
+      </View>
       {add ? (
         <IconButton label={add.label} size={22} onPress={add.onPress}>
           <Plus size={12} color={colors.textDim} strokeWidth={2.2} />
@@ -407,8 +436,8 @@ function FooterRow({ icon, label, hint, right, dim, active, onPress }: { icon: R
 
 const styles = StyleSheet.create({
   sidebar: { backgroundColor: colors.panel, borderRightWidth: StyleSheet.hairlineWidth, borderRightColor: colors.border },
-  header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, gap: 2 },
-  brand: { fontFamily: fonts.medium, fontSize: 11.5, letterSpacing: 0, color: colors.text, paddingLeft: 6, paddingRight: 4, flexShrink: 1, cursor: 'default' as 'auto' },
+  header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10 },
+  brand: { fontFamily: fonts.medium, fontSize: 11.5, letterSpacing: 0, color: colors.text, paddingLeft: 7, flexShrink: 1, cursor: 'default' as 'auto' },
   library: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -429,6 +458,8 @@ const styles = StyleSheet.create({
   navIcon: { width: 20, alignItems: 'center', justifyContent: 'center' },
   count: { fontSize: 11.5, color: colors.textFaint, fontVariant: ['tabular-nums'] },
   sectionHead: { flexDirection: 'row', alignItems: 'center', paddingLeft: 8, paddingRight: 2, height: 28, marginTop: 14 },
+  sectionName: { flex: 1, height: '100%', flexDirection: 'row', alignItems: 'center', gap: 5, cursor: 'default' as 'auto' },
+  caret: { transitionProperty: 'transform', transitionDuration: '120ms' } as object,
   sectionTitle: { fontFamily: fonts.regular, fontSize: 12.5, color: colors.text },
   footer: { padding: 8, gap: 1, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
   footerRow: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 32, paddingHorizontal: 8, borderRadius: 7, cursor: 'default' as 'auto' },

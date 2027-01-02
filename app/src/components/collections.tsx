@@ -1,7 +1,7 @@
 // Collections: a producer's beat pack, an artist's playlist. Create, add to, rename, share, delete.
 import { type Collection, type Track, TRACK_STATUSES, type TrackStatus } from '@shared/types';
 import { router } from 'expo-router';
-import { ArrowDownToLine, ArrowUpToLine, Check, Circle, FileArchive, GripVertical, Hash, Link2, Minus, Pencil, Plus, Search, Trash2 } from 'lucide-react-native';
+import { ArrowDownToLine, ArrowUpToLine, Check, Circle, FileArchive, GripVertical, Hash, ImageIcon, Link2, Minus, Pencil, Plus, Search, Trash2 } from 'lucide-react-native';
 import { type ReactNode, useMemo, useState } from 'react';
 import { Platform, ScrollView, View } from 'react-native';
 
@@ -13,6 +13,10 @@ import { usePlayer } from '@/stores/player';
 import { type MenuDialog, type SheetAction, ui, useUi } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
 import { Cover } from './Cover';
+import { coverMenu, EditableCover, pickCover } from './coverEdit';
+import { useCoverColor } from './desktop/coverColor';
+import { canFavorite, FAVORITES, FavoritesCover, favoritesOf, setFavorite, useFavorites } from './favorites';
+import { tracksOf } from './patchAll';
 import { Field, Text, Touchable } from './primitives';
 import { SheetScroll } from './SheetScroll';
 import { openShareSheet } from './ShareSheet';
@@ -24,7 +28,7 @@ const ic = { size: 20, color: colors.text, strokeWidth: 1.6 };
 const report = (e: unknown) => ui.toast(e instanceof ApiError ? e.message : 'Something went wrong.');
 
 export const collectionById = (id: string) => useLibrary.getState().collections.find((c) => c.id === id);
-export const useCollection = (id: string | undefined) => useLibrary((s) => s.collections.find((c) => c.id === id));
+export const useCollection = (id: string | undefined) => useLibrary((s) => (id === FAVORITES ? favoritesOf(s.tracks) : s.collections.find((c) => c.id === id)));
 
 /** The collection's tracks in its order (stems included; deleted ones dropped). The ones only on another device have `onlyOn`. */
 export function useCollectionTracks(c: Collection | undefined): Track[] {
@@ -70,11 +74,13 @@ async function save(c: Collection, patch: { name?: string; trackIds?: string[] }
 export async function addToCollection(c: Collection, trackIds: string[]) {
   const fresh = trackIds.filter((id) => !c.trackIds.includes(id));
   if (!fresh.length) return ui.toast(`Already in ${c.name}`);
+  if (c.id === FAVORITES) return void setFavorite(fresh, true);
   if (await save(c, { trackIds: [...c.trackIds, ...fresh] })) ui.toast(`Added to ${c.name}`);
 }
 
-export const removeFromCollection = (c: Collection, trackId: string) => save(c, { trackIds: c.trackIds.filter((id) => id !== trackId) });
-export const removeTracksFromCollection = (c: Collection, trackIds: string[]) => save(c, { trackIds: c.trackIds.filter((id) => !trackIds.includes(id)) });
+export const removeFromCollection = (c: Collection, trackId: string) => removeTracksFromCollection(c, [trackId]);
+export const removeTracksFromCollection = (c: Collection, trackIds: string[]): Promise<unknown> =>
+  c.id === FAVORITES ? setFavorite(trackIds, false) : save(c, { trackIds: c.trackIds.filter((id) => !trackIds.includes(id)) });
 
 let sending: Promise<unknown> = Promise.resolve();
 const latest = new Map<string, number>();
@@ -147,12 +153,15 @@ function CollectionPicker({ trackIds }: { trackIds: string[] }) {
   // The last one changed goes first in the library. Not in here, or a row would jump away from under the pointer.
   const [order] = useState(() => new Map(all.map((c, i) => [c.id, i])));
   const collections = useMemo(() => [...all].sort((a, b) => (order.get(a.id) ?? -1) - (order.get(b.id) ?? -1)), [all, order]);
+  const favorites = useFavorites();
+  const songs = useMemo(() => tracksOf(trackIds).filter(canFavorite).length === trackIds.length, [trackIds]);
   const toggle = (c: Collection, inIt: boolean) =>
+    c.id === FAVORITES ? void setFavorite(trackIds, !inIt) :
     setSongs(c.id, inIt ? c.trackIds.filter((id) => !trackIds.includes(id)) : [...c.trackIds, ...trackIds.filter((id) => !c.trackIds.includes(id))]);
   return (
     <SheetScroll max={web ? 380 : 460}>
       <PickerRow title="New collection" art={<View style={{ width: ART, height: ART, borderRadius: Math.round(ART * 0.16), alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceHigh }}><Plus size={web ? 16 : 22} color={colors.text} strokeWidth={1.8} /></View>} onPress={() => void createCollection(trackIds, false)} />
-      {collections.map((c) => {
+      {[...(songs ? [favorites] : []), ...collections].map((c) => {
         const n = trackIds.filter((id) => c.trackIds.includes(id)).length;
         const all = n === trackIds.length;
         return (
@@ -209,6 +218,10 @@ export async function renameCollection(c: Collection) {
   if (name?.trim() && name.trim() !== c.name) await save(c, { name: name.trim() });
 }
 
+/** A picture of its own, instead of its songs' covers. */
+const changeCollectionCover = (c: Collection, remove = false) =>
+  pickCover(c.id, async (img) => useLibrary.getState().upsertCollection(await (img ? api.uploadCollectionCover(c.id, img.body, img.type) : api.removeCollectionCover(c.id))), remove);
+
 export async function deleteCollection(c: Collection) {
   const ok = await ui.confirm({
     title: `Delete “${c.name}”?`,
@@ -235,18 +248,33 @@ export function openCollectionActions(c: Collection, extra: SheetAction[] = []) 
     subtitle: songCount(c.trackIds.length),
     actions: [
       ...extra,
+      ...(c.id === FAVORITES ? [] : [
       { label: 'Share…', icon: <Link2 {...ic} />, onPress: () => openShareSheet(c.id, c.name, 'pack') },
       { label: 'Rename', icon: <Pencil {...ic} />, onPress: () => void renameCollection(c) },
+      { label: c.coverUrl ? 'Cover' : 'Add a cover…', opens: !!c.coverUrl, icon: <ImageIcon {...ic} />, onPress: () => coverMenu(!!c.coverUrl, (remove) => void changeCollectionCover(c, remove)) },
+      ]),
       ...(c.trackIds.length ? [{ label: 'Download as a zip', icon: <FileArchive {...ic} />, onPress: () => void zipSongs(c.name, c.trackIds, true) }] : []),
-      { label: 'Delete', icon: <Trash2 {...ic} color={colors.danger} />, destructive: true, separatorBefore: true, onPress: () => void deleteCollection(c) },
+      ...(c.id === FAVORITES ? [] : [{ label: 'Delete', icon: <Trash2 {...ic} color={colors.danger} />, destructive: true, separatorBefore: true, onPress: () => void deleteCollection(c) }]),
     ],
   });
 }
 
-/** A 2×2 of the first covers (or one cover / a monogram tile when there are fewer). */
+/** A big one is a picture, not a button. */
+const coverRadius = (size: number) => (size < 90 ? Math.round(size * 0.16) : 10);
+
+/** The color at the top of its page: that of its picture, or of its first song's. */
+export const useCollectionColor = (c: Collection | undefined, tracks: Track[]) => {
+  const first = tracks[0];
+  const color = useCoverColor(c?.coverUrl || !first ? { title: c?.name ?? '', coverUrl: c?.coverUrl ?? null } : first);
+  return c?.id === FAVORITES ? colors.on : color;
+};
+
+/** Its own picture, or a 2×2 of the first covers (one cover / a monogram tile when there are fewer). */
 export function CollectionCover({ collection, size }: { collection: Collection; size: number }) {
   const tracks = useCollectionTracks(collection);
-  const radius = Math.round(size * 0.16);
+  const radius = coverRadius(size);
+  if (collection.id === FAVORITES) return <FavoritesCover size={size} radius={radius} />;
+  if (collection.coverUrl) return <Cover title={collection.name} url={collection.coverUrl} size={size} radius={radius} />;
   if (tracks.length >= 4) {
     const half = size / 2;
     return (
@@ -259,6 +287,17 @@ export function CollectionCover({ collection, size }: { collection: Collection; 
   }
   const lead = tracks[0]?.coverUrl ? tracks[0] : null;
   return <Cover title={lead?.title ?? collection.name} url={lead?.coverUrl} size={size} radius={radius} />;
+}
+
+/** On the collection's own page: click it to change the picture. (The favorites keep their star.) */
+export function CollectionPageCover({ collection: c, size }: { collection: Collection; size: number }) {
+  const cover = <CollectionCover collection={c} size={size} />;
+  if (c.id === FAVORITES) return cover;
+  return (
+    <EditableCover id={c.id} has={!!c.coverUrl} change={(remove) => void changeCollectionCover(c, remove)} size={size} radius={coverRadius(size)}>
+      {cover}
+    </EditableCover>
+  );
 }
 
 /** Play a collection from the top (or anywhere, with shuffle on). */

@@ -1,12 +1,12 @@
 import AppKit
 import ImageIO
 // Windows icons: the glyph (pocket-glyph.svg) on a circle just big enough to hold the ball. No tile.
-// Writes ../icon.ico (dark) plus win-light.ico, win-dark.png and win-light.png here (and copies for the in-app picker).
+// Writes ../icon.ico (dark) plus win-*.ico and win-*.png here (and copies for the in-app picker). Mono: the ball in the color of the ring.
 // usage: swift render-disc.swift   (from this folder)
 let space = CGColorSpace(name: CGColorSpace.sRGB)!
 let rgb = { (r: Double, g: Double, b: Double) in CGColor(srgbRed: r / 255, green: g / 255, blue: b / 255, alpha: 1) }
 
-func draw(_ px: Int, dark: Bool) -> Data {
+func draw(_ px: Int, dark: Bool, mono: Bool) -> Data {
   let ctx = CGContext(data: nil, width: px, height: px, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
   let c = CGPoint(x: 500, y: 524), r = 224.0, stroke = 68.0
   // The ball reaches 286 from the centre (224 + its radius of 62): the circle goes a little past it.
@@ -30,8 +30,9 @@ func draw(_ px: Int, dark: Bool) -> Data {
 
   let a0 = atan2(477.4 - c.y, 719.1 - c.x), a1 = atan2(300.1 - c.y, 507.8 - c.x) + 2 * .pi
   ctx.addArc(center: c, radius: r, startAngle: a0, endAngle: a1, clockwise: false)
-  ctx.setStrokeColor(dark ? rgb(255, 255, 255) : rgb(0x0D, 0x0E, 0x10)); ctx.setLineWidth(stroke); ctx.setLineCap(.round); ctx.strokePath()
-  ctx.setFillColor(rgb(0xF5, 0xB9, 0x46))
+  let ink = dark ? rgb(255, 255, 255) : rgb(0x0D, 0x0E, 0x10)
+  ctx.setStrokeColor(ink); ctx.setLineWidth(stroke); ctx.setLineCap(.round); ctx.strokePath()
+  ctx.setFillColor(mono ? ink : rgb(0xF5, 0xB9, 0x46))
   ctx.fillEllipse(in: CGRect(x: 644 - 62, y: 352.4 - 62, width: 124, height: 124))
 
   let out = NSMutableData()
@@ -41,8 +42,8 @@ func draw(_ px: Int, dark: Bool) -> Data {
 }
 
 /// Each size drawn on its own (sharper than shrinking), including those of 125% and 150% displays.
-func ico(_ sizes: [Int], dark: Bool) -> Data {
-  let images = sizes.map { draw($0, dark: dark) }
+func ico(_ sizes: [Int], dark: Bool, mono: Bool) -> Data {
+  let images = sizes.map { draw($0, dark: dark, mono: mono) }
   var d = Data()
   func u16(_ v: Int) { withUnsafeBytes(of: UInt16(v).littleEndian) { d.append(contentsOf: $0) } }
   func u32(_ v: Int) { withUnsafeBytes(of: UInt32(v).littleEndian) { d.append(contentsOf: $0) } }
@@ -58,9 +59,11 @@ func ico(_ sizes: [Int], dark: Bool) -> Data {
 
 func write(_ data: Data, _ path: String) { try! data.write(to: URL(fileURLWithPath: path)) }
 let sizes = [16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 96, 128, 256]
-write(ico(sizes, dark: true), "../icon.ico")
-write(ico(sizes, dark: false), "win-light.ico")
-write(draw(512, dark: true), "win-dark.png")
-write(draw(512, dark: false), "win-light.png")
-write(draw(192, dark: true), "../../../../app/assets/images/icon-windows-dark.png")
-write(draw(192, dark: false), "../../../../app/assets/images/icon-windows-light.png")
+for dark in [true, false] {
+  for mono in [false, true] {
+    let name = (dark ? "dark" : "light") + (mono ? "-mono" : "")
+    write(ico(sizes, dark: dark, mono: mono), dark && !mono ? "../icon.ico" : "win-\(name).ico")
+    write(draw(512, dark: dark, mono: mono), "win-\(name).png")
+    write(draw(192, dark: dark, mono: mono), "../../../../app/assets/images/icon-windows-\(name).png")
+  }
+}

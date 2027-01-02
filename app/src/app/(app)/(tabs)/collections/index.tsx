@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useBottomChrome } from '@/components/bottomChrome';
 import { CollectionCover, createCollection, openCollectionActions, songCount } from '@/components/collections';
+import { FAVORITES, useFavorites } from '@/components/favorites';
 import { PageTitle } from '@/components/PageTitle';
 import { IconButton, Text, Touchable } from '@/components/primitives';
 import { usePullToRefresh } from '@/components/pullToRefresh';
@@ -23,6 +24,7 @@ export default function CollectionsScreen() {
   const loaded = useLibrary((s) => s.loaded);
   const pull = usePullToRefresh(() => useLibrary.getState().refresh());
   const collections = useLibrary((s) => s.collections);
+  const favorites = useFavorites();
   const maps = useFolders((s) => s.maps);
   useFocusEffect(
     useCallback(() => {
@@ -49,6 +51,8 @@ export default function CollectionsScreen() {
               </View>
             }
           />
+          {/* Always there, before the ones you make. */}
+          <CollectionRow collection={favorites} />
           {maps.length ? (
             <Touchable onPress={() => router.push('/collections/folders')} style={styles.row} accessibilityLabel="Open folders">
               <View style={[styles.tile, { width: web ? 44 : 58, height: web ? 44 : 58 }]}>
@@ -75,18 +79,21 @@ export default function CollectionsScreen() {
 
 function CollectionRow({ collection: c }: { collection: Collection }) {
   const open = () => router.push(`/collections/${c.id}`);
+  const fixed = c.id === FAVORITES;
   return (
-    <Touchable onPress={open} onLongPress={() => openCollectionActions(c)} style={styles.row} accessibilityLabel={`Open ${c.name}`}>
+    <Touchable onPress={open} onLongPress={fixed ? undefined : () => openCollectionActions(c)} style={styles.row} accessibilityLabel={`Open ${c.name}`}>
       <CollectionCover collection={c} size={web ? 44 : 58} />
       <View style={{ flex: 1, gap: 3, minWidth: 0 }}>
         <Text numberOfLines={1} style={styles.name}>
           {c.name}
         </Text>
-        <Text variant="caption">{songCount(c.trackIds.length)}</Text>
+        <Text variant="caption">{fixed && !c.trackIds.length ? 'Tap the star on a song' : songCount(c.trackIds.length)}</Text>
       </View>
-      <IconButton label={`More options for ${c.name}`} onPress={() => openCollectionActions(c)} size={34}>
-        <MoreHorizontal size={18} color={colors.textDim} strokeWidth={1.8} />
-      </IconButton>
+      {fixed ? null : (
+        <IconButton label={`More options for ${c.name}`} onPress={() => openCollectionActions(c)} size={34}>
+          <MoreHorizontal size={18} color={colors.textDim} strokeWidth={1.8} />
+        </IconButton>
+      )}
     </Touchable>
   );
 }

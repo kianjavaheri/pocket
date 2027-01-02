@@ -1,4 +1,4 @@
-import type { BarInfo, DeviceSong, Library, Pack, Tag, Track, TrackStatus, TrackVersion } from "../../../shared/types.ts";
+import type { BarInfo, DeviceSong, Library, Pack, Tag, Track, TrackStatus, TrackVersion, VersionFlare } from "../../../shared/types.ts";
 import { signMediaUrl } from "./media.ts";
 
 export interface Ctx {
@@ -37,6 +37,8 @@ export interface VersionRow {
 	name: string | null;
 	/** On a stem: the song's version it was made for, if that's been said. */
 	made_for: string | null;
+	/** JSON (VersionFlare[]). */
+	flares?: string | null;
 	created_at: number;
 }
 
@@ -57,6 +59,7 @@ export interface TrackRow {
 	producer?: string | null;
 	vocalist?: string | null;
 	samples?: string | null;
+	favorite_at?: number | null;
 	status: TrackStatus;
 	status_auto: number;
 	no_status?: number;
@@ -91,6 +94,7 @@ export async function toVersion(ctx: Ctx, v: VersionRow): Promise<TrackVersion> 
 		keyManual: !!v.key_manual,
 		bars: v.bars ? (JSON.parse(v.bars) as BarInfo) : null,
 		madeFor: v.made_for ?? null,
+		flares: v.flares ? (JSON.parse(v.flares) as VersionFlare[]) : [],
 		createdAt: v.created_at,
 	};
 }
@@ -160,6 +164,7 @@ export async function loadTracks(ctx: Ctx, userId: string, trackId?: string): Pr
 				producer: t.producer ?? null,
 				vocalist: t.vocalist ?? null,
 				samples: t.samples ?? null,
+				favoriteAt: t.favorite_at ?? null,
 				parentId: t.parent_id ?? null,
 				// A suggestion pointing at a song that's gone (or now a stem) is stale.
 				suggestedParentId: t.suggestion_ok ? t.suggested_parent_id : null,

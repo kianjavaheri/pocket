@@ -10,7 +10,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const { build } = createRequire(join(root, 'api/package.json'))('esbuild');
 const dir = mkdtempSync(join(tmpdir(), 'pocket-clips-'));
 process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
-await build({ stdin: { contents: `export * from './shared/edit'; export { readWav, wavHeader, encode, samplesOf } from './shared/wav';`, resolveDir: root }, bundle: true, format: 'esm', platform: 'node', outfile: join(dir, 'out.mjs'), logLevel: 'error' });
+await build({ stdin: { contents: `export * from './shared/edit'; export { readWav, wavHeader, encode, samplesOf } from './shared/wav'; export { resample } from './shared/speed';`, resolveDir: root }, bundle: true, format: 'esm', platform: 'node', outfile: join(dir, 'out.mjs'), logLevel: 'error' });
 const m = await import(pathToFileURL(join(dir, 'out.mjs')));
 
 let pass = 0, fail = 0;
@@ -168,6 +168,40 @@ is('no bars known', bars(['b']), null);
 is('names', m.clipNames([...m.sliceClip(m.addSources(m.EMPTY, [all.p], of), 'nope', 1, of).edit.clips, m.wholeClip(all.b), { ...m.wholeClip(all.b), name: 'X' }, { ...m.wholeClip(all.b), name: 'x' }], 'T', of), ['T Intro', 'T 2', 'X', 'x (2)']);
 
 { const e = m.addSources(m.EMPTY, [all.p, all.b], of); is('something on top doesn’t lose the bars', m.barsOf(m.moveClips(e, [e.clips[1].id], -20, of, 1), of).bpm, 120); }
+
+// ---- Faster and slower
+const fast = m.setSpeed(abc, [id(abc, 0)], 2, false, of);
+is('twice as fast: half as long, the rest closes up', [show(fast), m.totalOf(fast, of)], ['a0-10000@0 b0-4000@5 c0-2000@9', 11]);
+is('slower makes room', show(m.setSpeed(abc, [id(abc, 1)], 0.5, true, of)), 'a0-10000@0 b0-4000@10 c0-2000@18');
+is('gaps allowed: slower pushes what would be in the way', show(m.setSpeed(free, [id(free, 0)], 0.5, false, of)), 'a0-10000@0 b0-4000@20 c0-2000@24');
+is('back to 1 leaves no trace', m.setSpeed(fast, [id(fast, 0)], 1, true, of), abc);
+is('trim: 2 s of the file are 1 s of the track', show(m.trimClip(fast, id(fast, 0), 'in', 2000, of)), 'a2000-10000@0 b0-4000@4 c0-2000@8');
+is('cut: both halves keep the speed', m.sliceClip(fast, id(fast, 0), 4000, of).edit.clips.map((c) => [c.in, c.out, c.at, c.speed ?? 1]), [[0, 4000, 0, 2], [4000, 10000, 2, 2], [0, 4000, 5, 1], [0, 2000, 9, 1]]);
+is('which clip is at a moment', m.clipAt(fast, 5.5, of).src, 'b');
+is('fades fit in what’s left', m.setSpeed(m.patchClips(abc, [id(abc, 2)], { fadeIn: 1, fadeOut: 1 }), [id(abc, 2)], 2, false, of).clips[2], { ...abc.clips[2], fadeIn: 0.5, fadeOut: 0.5, speed: 2 });
+{
+  const e = m.addSources(m.EMPTY, [all.x], of);
+  const double = m.setSpeed(e, [id(e, 0)], 2, false, of);
+  const asked = [];
+  const at = async (k, rate, speed, keep) => { asked.push([k, rate, speed, keep]); const s = await m.samplesOf(files[k]); return speed === 1 ? s : m.resample(s, speed); };
+  const parts = [];
+  for await (const b of m.render(double, of, (k) => files[k], at)) parts.push(Buffer.from(b));
+  const bytes = Buffer.concat(parts);
+  const wav = await m.readWav(bytes.length, async (a, b) => new Uint8Array(bytes.subarray(a, b)));
+  const [l] = await m.samplesOf({ wav, read: async (a, b) => new Uint8Array(bytes.subarray(a, b)) });
+  is('the file is half as long', [wav.frames, wav.rate, wav.bits], [22050, 44100, 16]);
+  is('asked for at that speed', asked[0], ['x', 44100, 2, false]);
+  const want = tone(440, 44100, 22050);
+  ok('and an octave higher', l.slice(500, -500).every((v, i) => Math.abs(v - want[500 + i]) < 1e-3));
+  is('iPhone: says the speed, counts in samples of the faster file', m.piecesOf(m.sliceClip(double, id(double, 0), 22050, of).edit, of, 44100).map((x) => [x.from, x.frames, x.at, x.speed, x.keepPitch]), [[0, 22050, 0, 2, false]]);
+}
+{
+  const e = m.addSources(m.EMPTY, [all.p], of);
+  const b = m.barsOf(m.setSpeed(e, [id(e, 0)], 0.5, true, of), of);
+  is('bars go along', [b.bpm, b.startMs, b.markers.map((x) => x.atMs)], [60, 0, [0, 32000]]);
+  const cut = m.sliceClip(e, id(e, 0), 16000, of).edit;
+  is('half of it at another speed: no count', m.barsOf(m.setSpeed(cut, [id(cut, 1)], 2, true, of), of).bpm, null);
+}
 
 console.log(`edit: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

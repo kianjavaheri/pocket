@@ -57,6 +57,9 @@ let r = await api("POST", "/api/notes", { trackId: song.id, atMs: 0, body: "than
 assert(r.status === 201 && r.json.parentId === zack && r.json.atMs === 400 && r.json.kind === "comment", `the owner answers: ${JSON.stringify(r.json)}`);
 const thanks = r.json.id;
 assert((await seen([zack])) === "love the drop,thanks!", "and the one who wrote it sees that");
+list = (await api("GET", "/api/notes/comments", undefined, me)).json;
+assert(list.items.length === 1 && list.threads.map((x) => x.body).join() === "love the drop,thanks!", `the owner gets the whole conversation, and only those: ${list.threads.map((x) => x.body)}`);
+assert((await api("GET", "/api/notes/comments", undefined, other)).json.threads.length === 0, "nobody else does");
 const [own] = (await api("GET", `/api/notes?trackId=${song.id}`, undefined, me)).json.filter((x) => x.body === "my own");
 assert((await pub(link.token, "comments", { trackId: song.id, atMs: 0, name: "Zack", body: "sneaky", parentId: own.id })).status === 404, "no answering what isn't shown");
 r = await pub(link.token, "comments", { trackId: song.id, atMs: 0, name: "Zack", body: "any time", parentId: thanks });

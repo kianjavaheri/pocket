@@ -30,13 +30,14 @@ class Ctx {
   static stuck = false;
   constructor(o = {}) { this.sampleRate = o.sampleRate ?? 48000; this.state = 'running'; this.currentTime = 0; this.stuck = Ctx.stuck; this.started = []; contexts.push(this); }
   createGain() { return node(); }
-  createBufferSource() { const s = { ...node(), start: (_, at) => { this.started.push(at); this.source = s; }, stop() {}, onended: null }; return s; }
+  createBufferSource() { const s = { ...node(), playbackRate: param(), start: (_, at) => { this.started.push(at); this.source = s; }, stop() {}, onended: null }; return s; }
   async resume() { this.state = 'running'; }
   async close() { this.state = 'closed'; }
 }
 globalThis.AudioContext = Ctx;
 let decodes = 0;
-globalThis.OfflineAudioContext = class { constructor(_, __, rate) { this.rate = rate; } async decodeAudioData() { decodes++; return { duration: 200, length: 200 * this.rate, numberOfChannels: 2, sampleRate: this.rate }; } };
+globalThis.OfflineAudioContext = class { constructor(_, __, rate) { this.rate = rate; } async decodeAudioData() { decodes++; return { duration: 200, length: 200 * this.rate, numberOfChannels: 2, sampleRate: this.rate, getChannelData: () => new Float32Array(200 * this.rate) }; } };
+globalThis.AudioBuffer = class { constructor(o) { Object.assign(this, o); this.duration = o.length / o.sampleRate; } copyToChannel() {} };
 globalThis.fetch = async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) });
 
 const settle = () => new Promise((r) => setImmediate(r));
@@ -166,5 +167,36 @@ is('loading ahead leaves the speakers closed', [open(), decodes - before], [0, 1
   is('no song: leaves the keys alone', [el.paused, session.metadata], [true, null]);
 }
 
+// Faster and slower. Positions stay in the song's own seconds.
+{
+  engine.stop();
+  engine.setSpeed(0.5, false);
+  await press('a');
+  const c = contexts.at(-1);
+  await awake(10, true);
+  is('half as fast: half as far', await at(), 5);
+  is('and the computer is told', session.at.playbackRate, 0.5);
+  const starts = c.started.length;
+  engine.setSpeed(2, false);
+  await settle();
+  is('another speed: no restart', c.started.length, starts);
+  await awake(10, true);
+  is('on from where it was', await at(), 25);
+  engine.setLoop({ start: 20, end: 30 });
+  await awake(5, true);
+  is('round a loop', await at(), 25);
+  engine.setLoop(null);
+  engine.setSpeed(1.25, true);
+  await new Promise((r) => setImmediate(() => setImmediate(r)));
+  for (let i = 0; i < 400 && c.started.length === starts; i++) await settle();
+  is('with its pitch: another sound, from the same spot in it', [c.started.length, Math.round(c.started.at(-1) * 10) / 10], [starts + 1, 20]);
+  await awake(8, true);
+  is('and it goes on at that speed', await at(), 35);
+  engine.setSpeed(1, true);
+  await settle();
+  is('back to as it is', Math.round(c.started.at(-1)), 35);
+  await awake(5, true);
+  is('at its own speed', await at(), 40);
+}
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

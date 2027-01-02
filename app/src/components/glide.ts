@@ -1,10 +1,11 @@
 // A seek line that moves like the song does, drawn every frame without React. On a computer it goes by the clock of the
 // sound itself. On a phone the player says where it is a few times a second, and in between the line goes on by itself.
 import { useLayoutEffect, useRef } from 'react';
-import { Easing, ReduceMotion, type SharedValue, useSharedValue, withTiming } from 'react-native-reanimated';
+import { cancelAnimation, Easing, ReduceMotion, type SharedValue, useSharedValue, withTiming } from 'react-native-reanimated';
 
 import { engine } from '@/lib/engine';
 import { Clock } from '@/lib/playClock';
+import { usePlayer } from '@/stores/player';
 
 /** Closer than this (seconds) to where the player says it is, it just goes on. */
 const CLOSE = 0.12;
@@ -30,6 +31,7 @@ interface Run {
   length: number;
   end: number;
   duration: number;
+  speed: number;
 }
 const placeOf = (r: Run) => {
   const done = r.length > 0 ? Math.min(1, (Date.now() - r.time) / 1000 / r.length) : 1;
@@ -45,6 +47,7 @@ export function useGlide({ position, duration, running, until, held = null }: So
   /** Where the line stood when the sound stopped, and what the player says about that: a few ms apart, which isn't worth a jump. */
   const stood = useRef<{ line: number; position: number | null } | null>(null);
   const still = held !== null;
+  const speed = usePlayer((s) => s.sped?.speed ?? 1);
   // (Layout effects: the line goes to its place together with what's drawn, not a frame later.)
   useLayoutEffect(() => {
     if (!engine.now || !running || !duration || still) return;
@@ -52,7 +55,7 @@ export function useGlide({ position, duration, running, until, held = null }: So
     let frame = requestAnimationFrame(function next(ms) {
       const now = engine.now!();
       // (Null: another device plays, and the other effect does it.)
-      if (now !== null) at.set(clamp01(clock.at(now, ms) / duration));
+      if (now !== null) at.set(clamp01(clock.at(now, ms, engine.pace?.()) / duration));
       frame = requestAnimationFrame(next);
     });
     return () => {
@@ -92,14 +95,17 @@ export function useGlide({ position, duration, running, until, held = null }: So
     // Not started yet: the line is standing where it was left.
     const line = was?.duration === duration ? placeOf(was) : at.get() * duration;
     const off = Math.abs(line - position);
-    if (was && was.duration === duration && was.end === end && off < CLOSE) return;
+    if (was && was.duration === duration && was.end === end && was.speed === speed && off < CLOSE) return;
     // At the end of a loop there's nothing left to make it up in.
     const jump = off > NEAR || line >= end || end - position < NEAR;
-    const length = Math.max(0, end - position);
-    run.current = { line: jump ? position : line, time: Date.now(), length, end, duration };
+    const length = Math.max(0, end - position) / speed;
+    run.current = { line: jump ? position : line, time: Date.now(), length, end, duration, speed };
     if (jump) at.set(clamp01(position / duration));
+    // To the same end again, Reanimated goes on with the animation that's there: from when that one set off, in the shorter time
+    // that's left now. The line would run ahead a bit more each time, up to the end of the song. So that one stops first.
+    else cancelAnimation(at);
     // (With "Reduce Motion" on it would jump to the end at once.)
     at.set(withTiming(clamp01(end / duration), { duration: length * 1000, easing: Easing.linear, reduceMotion: ReduceMotion.Never }));
-  }, [position, duration, running, until, held, at]);
+  }, [position, duration, running, until, held, speed, at]);
   return at;
 }

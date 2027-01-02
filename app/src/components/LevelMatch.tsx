@@ -1,6 +1,7 @@
 // Comparing A and B equally loud, so the louder one doesn't win just for being louder. It changes what's heard, so it's
 // never on by itself, belongs to one song only, and says which version it turned down for as long as it's on.
 import { dbText, matchGains } from '@shared/loudness';
+import { speedText } from '@shared/speed';
 import type { Track } from '@shared/types';
 import { Volume1 } from 'lucide-react-native';
 import { useContext, useEffect } from 'react';
@@ -15,11 +16,12 @@ import { OnColor, SHADE, Text, Touchable, useToolInk } from './primitives';
 
 const web = Platform.OS === 'web';
 
-/** What it does to the version that's on, in dB. Null: it's off, or that one isn't measured. */
-export const useMatchedDb = () => usePlayer((s) => (s.elsewhere ? null : (s.matched?.gains[s.queue[s.index]?.version.id ?? ''] ?? null)));
-
-/** For the bar with the song that's on, instead of the artist. */
-export const matchedText = (db: number) => (db < 0 ? `Volume matched: ${dbText(db)}` : 'Volume matched');
+/** When the song that's on isn't played as it is: how, for the bar it's in, instead of the artist. */
+export function usePlayedAs(): string | null {
+  const db = usePlayer((s) => (s.elsewhere ? null : (s.matched?.gains[s.queue[s.index]?.version.id ?? ''] ?? null)));
+  const speed = usePlayer((s) => s.sped?.speed);
+  return [speed ? `${speedText(speed)} speed` : null, db == null ? null : db < 0 ? `Volume matched: ${dbText(db)}` : 'Volume matched'].filter(Boolean).join(' · ') || null;
+}
 
 const nameOf = (x: Heard) => (x.name === 'Song' ? 'The song' : x.name);
 const measured = (x: Heard) => x.file.lufs != null && Number.isFinite(x.file.lufs) && x.file.lufs > -70;
@@ -68,7 +70,8 @@ export function MatchPill({ track, ab }: { track: Track; ab: AB }) {
       <View style={[styles.pill, { backgroundColor: on ? 'rgba(245,185,70,0.17)' : tinted ? SHADE : colors.surface }]}>
         <Volume1 size={web ? 13 : 14} color={on ? colors.on : ink} strokeWidth={2} />
         <Text numberOfLines={1} style={[styles.text, { color: on ? colors.on : ink }]}>
-          {on ? (quieter ? `Volume matched · ${what}` : what) : 'Match volume'}
+          {/* (On a phone as wide as it was: nothing around it moves.) */}
+          {on ? (quieter && web && !isPhoneBrowser ? `Volume matched · ${what}` : what) : 'Match volume'}
         </Text>
       </View>
     </Touchable>

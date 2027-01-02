@@ -12,6 +12,8 @@ const round = isDesktop && !isMacDesktop;
 const OPTIONS: { name: Variant; label: string; image: number }[] = [
   { name: 'dark', label: 'Dark', image: round ? require('../../assets/images/icon-windows-dark.png') : require('../../assets/images/icon-dark.png') },
   { name: 'light', label: 'Light', image: round ? require('../../assets/images/icon-windows-light.png') : require('../../assets/images/icon.png') },
+  { name: 'dark-mono', label: 'Dark mono', image: round ? require('../../assets/images/icon-windows-dark-mono.png') : require('../../assets/images/icon-dark-mono.png') },
+  { name: 'light-mono', label: 'Light mono', image: round ? require('../../assets/images/icon-windows-light-mono.png') : require('../../assets/images/icon-mono.png') },
 ];
 
 /** The one that's in use, as a picture. */
@@ -25,8 +27,8 @@ const SIZE = web ? 48 : 58;
 
 /**
  * App icon choice: iOS Home Screen (iOS confirms with its own alert) or the desktop app's
- * Dock/taskbar icon. Dark, the default, matches the launch screen, so opening the app from the
- * Home Screen is one seamless black zoom. `bare`: only the icons, for a row that has its own label.
+ * Dock/taskbar icon. The launch screen is
+ * black too, and the ball on it takes the color it has here (LaunchReveal). `bare`: only the icons, for a row that has its own label.
  */
 export function AppIconPicker({ bare }: { bare?: boolean }) {
   const [current, setCurrent] = useState<Variant>(currentAppIcon);
@@ -80,8 +82,8 @@ export function AppIconPicker({ bare }: { bare?: boolean }) {
 const RING = 3;
 const styles = StyleSheet.create({
   wrap: { paddingTop: 13, paddingBottom: 14, gap: 12 },
-  options: { flexDirection: 'row', gap: 18 },
-  option: { alignItems: 'center', gap: 7 },
+  options: { flexDirection: 'row', gap: 10 },
+  option: { alignItems: 'center', gap: 7, minWidth: 68 },
   ring: {
     padding: RING,
     borderRadius: SIZE * 0.225 + RING + 2,

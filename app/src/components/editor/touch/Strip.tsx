@@ -110,7 +110,7 @@ export function Strip({ edit, current, playhead, onTrimming }: { edit: E.Edit; c
       if (end < t - reach || c.at > t + reach) continue;
       const s = sourceOf(c.src);
       for (const line of linesOf(s)) {
-        const x = c.at + line - c.in / s.rate;
+        const x = c.at + (line - c.in / s.rate) / E.speedOf(c);
         if (x > c.at && x < end) spot(x);
       }
       spot(c.at);
@@ -194,7 +194,7 @@ export function Strip({ edit, current, playhead, onTrimming }: { edit: E.Edit; c
       letGo(head.get());
     };
     if (!c) return leave();
-    const next = E.trimClip(now, id, edge, to * sourceOf(c.src).rate, sourceOf);
+    const next = E.trimClip(now, id, edge, to * E.rateOf(c, sourceOf), sourceOf);
     const same = next.clips.find((x) => x.id === id)!;
     if (same.in === c.in && same.out === c.out) return leave();
     const t = playhead.now();
@@ -255,7 +255,9 @@ interface BlockProps {
 function Block({ clip, number, count, lanes, on, shown, width, head, zoom, trim, onTrimming, onTrimmed, grab, goTo }: BlockProps) {
   const { id, gain, fadeIn, fadeOut } = clip;
   const s = sourceOf(clip.src);
-  const from = clip.in / s.rate;
+  // Seconds of the track, also for what's in the file: a clip that plays twice as fast has half as many.
+  const rate = E.rateOf(clip, sourceOf);
+  const from = clip.in / rate;
   const length = E.lengthOf(clip, sourceOf);
   const at = useSharedValue(clip.at);
   // After a trim at its start: from where the finger left it.
@@ -275,7 +277,7 @@ function Block({ clip, number, count, lanes, on, shown, width, head, zoom, trim,
   const { top, high } = rowOf(E.laneOf(clip), lanes);
   const step = 2 ** shown.level;
   // Of the one being trimmed also what was cut away: it comes back when you drag.
-  const [lo, hi] = on ? [0, s.frames / s.rate] : [from, from + length];
+  const [lo, hi] = on ? [0, s.frames / rate] : [from, from + length];
   const first = Math.max(Math.floor(lo / step), Math.floor((from + shown.first * step - clip.at) / step));
   const end = Math.min(Math.ceil(hi / step), Math.ceil((from + (shown.last + 1) * step - clip.at) / step));
   const tiles = Array.from({ length: Math.max(0, end - first) }, (_, i) => first + i);
@@ -286,7 +288,7 @@ function Block({ clip, number, count, lanes, on, shown, width, head, zoom, trim,
         <Animated.View style={[styles.inside, { top: (high - STRIP_H) / 2 }, inside]}>
           <View style={[styles.inside, { top: 0, transform: [{ scaleY: (Math.min(1.6, gain) * high) / (STRIP_H - 6) }] }]}>
             {tiles.map((k) => (
-              <Tile key={`${shown.level}:${k}`} source={s} k={k} step={step} zoom={zoom} />
+              <Tile key={`${shown.level}:${k}`} source={s} k={k} step={step} speed={E.speedOf(clip)} zoom={zoom} />
             ))}
           </View>
         </Animated.View>
@@ -309,9 +311,9 @@ function Block({ clip, number, count, lanes, on, shown, width, head, zoom, trim,
   );
 }
 
-/** `step` seconds of a file's waveform. Drawn once; zooming only squeezes it. */
-const Tile = memo(function Tile({ source, k, step, zoom }: { source: Source; k: number; step: number; zoom: SharedValue<number> }) {
-  const { wave, bars } = useMemo(() => drawTile(source, k, step), [source, k, step]);
+/** `step` seconds of a clip's waveform. Drawn once; zooming only squeezes it. */
+const Tile = memo(function Tile({ source, k, step, speed, zoom }: { source: Source; k: number; step: number; speed: number; zoom: SharedValue<number> }) {
+  const { wave, bars } = useMemo(() => drawTile(source, k, step * speed), [source, k, step, speed]);
   const place = useAnimatedStyle(() => ({ transform: [{ translateX: k * step * zoom.get() }, { scaleX: (step * zoom.get()) / TILE }] }));
   return (
     <Animated.View style={[styles.tile, place]}>
@@ -381,10 +383,12 @@ function Grip({
 }: Pick<BlockProps, 'clip' | 'width' | 'head' | 'zoom' | 'trim' | 'onTrimming' | 'onTrimmed' | 'grab' | 'goTo'> & { edge: 'in' | 'out'; source: Source; at: SharedValue<number> }) {
   const { id } = clip;
   const isIn = edge === 'in';
-  const from = clip.in / source.rate;
-  const length = (clip.out - clip.in) / source.rate;
-  const fileEnd = source.frames / source.rate;
-  const lines = useMemo(() => linesOf(source), [source]);
+  const speed = E.speedOf(clip);
+  const rate = source.rate * speed;
+  const from = clip.in / rate;
+  const length = (clip.out - clip.in) / rate;
+  const fileEnd = source.frames / rate;
+  const lines = useMemo(() => linesOf(source).map((t) => t / speed), [source, speed]);
   /** The bar it's stuck to, or -1. */
   const stuck = useSharedValue(-1);
   const [off, setOff] = useState(false);

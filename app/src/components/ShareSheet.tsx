@@ -1,6 +1,6 @@
 // Sharing a song, two versions of it, or a collection: what they'll see on top, a tile for each thing the link can have,
 // and the link itself.
-import { type Note, type Share, type ShareSettings, type TrackVersion, versionTag } from '@shared/types';
+import { type Note, type Share, type ShareSettings, type TrackVersion, versionTag, versionTagSaid } from '@shared/types';
 import * as Clipboard from 'expo-clipboard';
 import { ChevronDown, ChevronUp, Clock, Download, Layers, Lock, type LucideIcon, MessageCircle, Pencil, Share as ShareIcon } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
@@ -372,7 +372,7 @@ function useSong(songId: string | null) {
         if (!alive) return;
         const many = new Set(stems.filter((s) => stems.some((o) => o.trackId === s.trackId && o.id !== s.id)).map((s) => s.trackId));
         setFiles([
-          ...[...versions].sort(byNumber).map((v) => ({ id: v.id, name: versions.length > 1 ? versionTag(v) : 'Song', version: v })),
+          ...[...versions].sort(byNumber).map((v) => ({ id: v.id, name: versions.length > 1 ? versionTagSaid(v) : 'Song', version: v })),
           ...[...stems].sort((x, y) => x.trackId.localeCompare(y.trackId) || byNumber(x, y)).map((s) => ({ id: s.id, name: `${trackById(s.trackId)?.title ?? 'Stem'}${many.has(s.trackId) ? ` ${versionTag(s)}` : ''}`, version: s })),
         ]);
       },
@@ -406,17 +406,17 @@ function usePreview({ trackId, title, kind, share, compare, files, notes, pair }
     ? [`A: ${a?.name ?? ''}`, `B: ${b?.name ?? ''}`]
     : pack
       ? [songs.length === 1 ? '1 song' : `${songs.length} songs`]
-      : [share?.showVersion && version ? versionTag(version) : null, formatDuration(ms)];
+      : [share?.showVersion && version ? versionTagSaid(version) : null, formatDuration(ms)];
   // As the page has them: what's said about a moment in this version, without what's been done.
   const seen = share?.showNotes && ms ? notes.filter((n) => !n.parentId && !n.general && !(n.kind === 'todo' && n.doneAt) && (n.versionId ?? track?.currentVersion?.id) === version?.id).sort((x, y) => x.atMs - y.atMs) : [];
   return {
     title,
-    cover: { title: track?.title ?? title, coverUrl: track?.coverUrl ?? null },
+    cover: pack?.coverUrl ? { title, coverUrl: pack.coverUrl } : { title: track?.title ?? title, coverUrl: track?.coverUrl ?? null },
     line: [...facts, left ? `${left} left` : null].filter(Boolean).join(' · '),
     peaks: version?.peaks ?? null,
     durationMs: ms,
     notes: { at: seen.map((n) => Math.min(1, n.atMs / ms!)), first: seen[0] ? { time: formatDuration(seen[0].atMs), body: seen[0].body } : null },
-    songs: pack ? songs.slice(0, share?.allowComments ? 1 : 3).map((t) => ({ title: t.title, version: share?.showVersion && t.currentVersion ? versionTag(t.currentVersion) : null })) : [],
+    songs: pack ? songs.slice(0, share?.allowComments ? 1 : 3).map((t) => ({ title: t.title, version: share?.showVersion && t.currentVersion ? versionTagSaid(t.currentVersion) : null })) : [],
     download: share?.allowDownload ?? false,
     comments: share?.allowComments ?? false,
   };

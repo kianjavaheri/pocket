@@ -1,7 +1,7 @@
 import { inkOn } from '@shared/design';
 import { STATUS_COLORS, type Track, TRACK_STATUSES, type TrackStatus } from '@shared/types';
 import { router } from 'expo-router';
-import { ArrowUpDown, CheckCheck, CircleArrowDown, CircleCheck, Cloud, ListTodo, MessageSquare, Search, Tag as TagIcon, UserRound } from 'lucide-react-native';
+import { CheckCheck, CircleArrowDown, CircleCheck, Cloud, ListTodo, MessageSquare, Search, Tag as TagIcon, UserRound } from 'lucide-react-native';
 import { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { FlatList, RefreshControl, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import Animated, { FadeIn } from 'react-native-reanimated';
@@ -14,12 +14,12 @@ import { SELECT_BAR_H, SelectActions, SelectHeader, SelectionContext, useSelecti
 import { usePullToRefresh } from '@/components/pullToRefresh';
 import { StatusIcon } from '@/components/StatusIcon';
 import { ShuffleButton } from '@/components/ShuffleButton';
-import { TrackRow } from '@/components/TrackRow';
+import { ListBar, SongLine, useSongLines } from '@/components/songLines';
 import { openTrackSheet } from '@/components/TrackSheet';
 import { StemReviewBanner } from '@/components/StemReview';
 import { UploadTray } from '@/components/UploadTray';
 import { API_URL } from '@/lib/api';
-import { type BpmRange, type Filter, FILTER_LABEL, inMenu, type KeyFilter, SORT_LABEL, sortChoices, useSort, useVisibleTracks } from '@/lib/libraryView';
+import { type BpmRange, type Filter, FILTER_LABEL, type KeyFilter, useListLook, useSort, useVisibleTracks } from '@/lib/libraryView';
 import { bpmLabel, keyLabel, openBpmFilter, openKeyFilter } from '@/components/tempoKeyFilter';
 import { openPersonFilter, personFilterLabel } from '@/components/producers';
 import { openTagManager } from '@/components/TagManager';
@@ -58,6 +58,8 @@ export default function Library() {
   const visible = useVisibleTracks({ query: deferredQuery, tagFilter, filter, sort, bpm, musicalKey, person, status });
   const visibleIds = useMemo(() => visible.map((t) => t.id), [visible]);
   const sel = useSelection(visibleIds);
+  const [look, setLook] = useListLook('/');
+  const { lines, size } = useSongLines(visible, look);
 
   const { start, toggle } = sel;
   const onPress = useCallback((_: Track, index: number) => onTrackPress(visible, index), [visible]);
@@ -104,17 +106,6 @@ export default function Library() {
               {visible.length > 1 ? (
                 <ShuffleButton size={44} iconSize={20} offColor={colors.text} />
               ) : null}
-              <IconButton
-                label="Sort"
-                size={44}
-                onPress={() =>
-                  ui.actions({
-                    title: 'Sort by',
-                    actions: sortChoices(sort).map((s) => ({ label: SORT_LABEL[s], selected: s === inMenu(sort), onPress: () => setSort(s) })),
-                  })
-                }>
-                <ArrowUpDown size={20} color={colors.text} strokeWidth={1.8} />
-              </IconButton>
               {visible.length ? (
                 <IconButton label="Select songs" size={44} instant onPress={() => start()}>
                   <CircleCheck size={20} color={colors.text} strokeWidth={1.8} />
@@ -192,18 +183,19 @@ export default function Library() {
 
       <SelectionContext value={sel.context}>
         <FlatList
-          data={visible}
-          keyExtractor={(t) => t.id}
-          renderItem={({ item, index }) => <TrackRow track={item} index={index} onPress={onPress} onPick={toggle} onMenu={onMenu} />}
+          data={lines}
+          keyExtractor={(l) => l.key}
+          renderItem={({ item }) => <SongLine line={item} size={size} onPress={onPress} onPick={toggle} onMenu={onMenu} />}
           ListHeaderComponent={
             <>
               <UploadTray />
               <StemReviewBanner />
+              {visible.length ? <ListBar sort={sort} onSort={setSort} look={look} onLook={setLook} /> : null}
             </>
           }
           ListEmptyComponent={loaded ? <EmptyState filtered={!!query || filtering} error={error} /> : undefined}
           contentInsetAdjustmentBehavior="never"
-          contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: bottom + (sel.selecting ? SELECT_BAR_H + 10 : 0) }}
+          contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: bottom + (sel.selecting ? SELECT_BAR_H + 10 : 0) }}
           refreshControl={<RefreshControl {...pull} tintColor={colors.textDim} />}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"

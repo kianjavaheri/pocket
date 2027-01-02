@@ -1,6 +1,7 @@
 import { gridOf, mapTime, stretch } from "../../shared/bars.ts";
 import { colors, coverBg, formatDuration, monogram, tints } from "../../shared/design.ts";
 import { artistOf, producersOf, type PublicShare, shortKey } from "../../shared/types.ts";
+import speed from "../../shared/speed.ts?page";
 import css from "./share/page.css?raw";
 import script from "./share/page.js?raw";
 
@@ -31,7 +32,7 @@ const page = (title: string, body: string, sub = "", tint = "#8A8A90") => `<!doc
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>${esc(title)} · Pocket</title>
 <meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(sub)}"><meta property="og:site_name" content="Pocket">
-<meta name="robots" content="noindex">
+<meta name="robots" content="noindex"><link rel="icon" href="/landing/favicon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <meta name="theme-color" content="${colors.bg}">
 <style>:root{${vars};--c:${tint}}${css}</style></head><body>${body}</body></html>`;
 
@@ -43,9 +44,12 @@ const DOWN = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-
 const line = (d: string) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
 /** The ones in the app: its ruler, and lucide's zoom and volume. */
 const BARS = line("M2.5 6h19M4 6v13M12 6v13M20 6v13M8 6v6M16 6v6");
+const MINUS = line("M5 12h14");
+const PLUS = line("M5 12h14M12 5v14");
 const ZOOM_IN = line("M19 11a8 8 0 1 1-16 0a8 8 0 0 1 16 0M21 21l-4.35-4.35M11 8v6M8 11h6");
 const ZOOM_OUT = line("M19 11a8 8 0 1 1-16 0a8 8 0 0 1 16 0M21 21l-4.35-4.35M8 11h6");
 const LOOP = line("M9.5 6.5h6a5.5 5.5 0 0 1 0 11h-7a5.5 5.5 0 0 1-4.2-9M12 4 9.5 6.5 12 9");
+const SPEED = line("m12 14 4-4M3.34 19a10 10 0 1 1 17.32 0");
 const REPEAT = line("m17 2 4 4-4 4M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v1a4 4 0 0 1-4 4H3");
 const FOLLOW = line("M2 12h3M19 12h3M12 2v3M12 19v3M19 12a7 7 0 1 1-14 0a7 7 0 0 1 14 0M15 12a3 3 0 1 1-6 0a3 3 0 0 1 6 0");
 const SPEAKER = "M11 5 6 9H2v6h4l5 4z";
@@ -81,6 +85,7 @@ ${p.wrong ? `<div class="err" role="alert">That password isn’t right.</div>` :
 		const m = monogram(t.title);
 		return `<div class="art mono"${id} style="color:${m.tint};background:${coverBg(m.tint)}">${esc(m.letter)}</div>`;
 	};
+	const own = share.coverUrl ? `<img class="art" id="art" src="${esc(share.coverUrl)}" crossorigin="anonymous" alt="">` : "";
 	/** Who made it. Whoever sent the link is only named as that. */
 	const madeBy = (t: Song) => {
 		const producers = producersOf(t).join(", ");
@@ -104,9 +109,10 @@ ${p.wrong ? `<div class="err" role="alert">That password isn’t right.</div>` :
 			: "",
 		share.ab && lufs.every((x) => x != null) ? `<button class="match" id="match" type="button" aria-pressed="false" data-tip="Turns the louder one down, so you compare the mix and not the volume">Match volume</button>` : "",
 	].join("");
-	const comments = `<section class="moments"><h2>Timestamped comments<span id="count"></span></h2>
-${share.allowComments ? `<div id="write"></div><p class="as" id="as" hidden></p>` : ""}
-<p class="none" id="none">${share.allowComments ? "Play it and write down what you hear. Each comment remembers its moment." : "No comments."}</p><div id="notes"></div></section>`;
+	// Written right under the waveform, at the moment that's playing. What's been said is below that.
+	const write = share.allowComments ? `<div class="here" id="write"></div><p class="as" id="as" hidden></p>` : "";
+	const comments = `<section class="moments">
+<p class="none" id="none">${share.allowComments ? "Nothing yet. Play it and write down what you hear: each comment remembers its moment." : "No comments."}</p><div id="notes"></div></section>`;
 	const general = `<section class="general" id="general"${share.allowComments ? "" : " hidden"}><h2>General notes<span id="gcount"></span></h2>
 ${share.allowComments ? `<div id="gwrite"></div>` : ""}<div id="gnotes"></div></section>`;
 	const songs = list
@@ -124,6 +130,9 @@ ${share.allowComments ? `<div id="gwrite"></div>` : ""}<div id="gnotes"></div></
 		comments: share.allowComments,
 		tints,
 		pack: list,
+		/** The collection has a picture of its own, which stays from song to song. */
+		ownArt: !!own,
+		cover: share.coverUrl,
 		createdAt: share.createdAt,
 		expiresAt: share.expiresAt,
 		icons: { play: PLAY, pause: PAUSE, zoomIn: ZOOM_IN, zoomOut: ZOOM_OUT, loud: LOUD, soft: SOFT, mute: MUTE },
@@ -140,6 +149,7 @@ ${share.allowComments ? `<div id="gwrite"></div>` : ""}<div id="gnotes"></div></
 			streamUrl: t.streamUrl,
 			downloadUrl: t.downloadUrl,
 			lufs: t.lufs,
+			bpm: t.bpm,
 			tint: monogram(t.title).tint,
 			grid: gridOf(t),
 			markers: t.bars?.markers ?? [],
@@ -150,20 +160,25 @@ ${share.allowComments ? `<div id="gwrite"></div>` : ""}<div id="gnotes"></div></
 		share.title,
 		`<main>
 <header class="top"><div class="in"><span class="brand">Pocket</span><p class="sent">Shared by <b>${esc(share.ownerName || "someone")}</b><span id="sent"></span></p></div>
-<div class="in hero">${art(first, ' id="art"')}<div class="about"><h1>${esc(share.title)}${list ? "" : tag(first)}</h1><p class="by">${facts.join("<i>·</i>")}</p>${list ? `<p class="now"><span id="ti"></span></p>` : ""}
+<div class="in hero">${own || art(first, ' id="art"')}<div class="about"><h1>${esc(share.title)}${list ? "" : tag(first)}</h1><p class="by">${facts.join("<i>·</i>")}</p>${list ? `<p class="now"><span id="ti"></span></p>` : ""}
 <div class="do"><button class="play" id="pp" type="button" aria-label="Play" data-tip="Play  Space">${PLAY}</button>${first.downloadUrl ? `<a class="btn" id="dl" data-tip="Download the file" href="${esc(first.downloadUrl)}">${DOWN}Download</a>` : ""}</div></div></div></header>
 <div class="band"><div class="in"><div class="tools">${tools}
 <button class="tool" id="bars" type="button" data-tip="Show or hide the bar lines and numbers" hidden>${BARS}Bars</button>
 <button class="tool" id="part" type="button" aria-pressed="false" data-tip="Loop a part of the song">${LOOP}<span>Loop</span></button>
+<button class="tool" id="speed" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="Speed" data-tip="Play it slower or faster">${SPEED}<span>Speed</span></button>
 <button class="tool" id="zoom" type="button">${ZOOM_IN}<span>Zoom</span></button>
+<div class="step" id="step" role="group" aria-label="Zoom"><button type="button" aria-label="Zoom out">${MINUS}</button><button type="button" aria-label="Show the whole song">1×</button><button type="button" aria-label="Zoom in">${PLUS}</button></div>
 <button class="tool away" id="follow" type="button">${FOLLOW}Follow</button>
-<span class="end"><button class="tool" id="repeat" type="button" aria-pressed="false" data-tip="Play the song again when it ends">${REPEAT}Repeat</button><span class="vol" id="vol"><button class="tool" id="mute" type="button" aria-label="Mute">${LOUD}</button><input id="level" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume" data-tip="Volume"></span>
-<span class="time" id="tm">0:00 / ${formatDuration(first.durationMs)}</span></span></div>
-<div class="wave"><div class="cv"><canvas id="wf" role="img" aria-label="Waveform"></canvas><div class="loop" id="loop" hidden><i></i>${["Start", "End"].map((x) => `<b role="slider" tabindex="0" aria-label="${x} of the loop" aria-valuenow="0" data-tip="Drag it. It goes from bar to bar; hold Alt to put it anywhere"></b>`).join("")}</div></div><div class="marks" id="parts"></div><div class="marks" id="nums"></div><div class="map away" id="map"><i></i><b></b></div></div></div></div>
+<span class="end"><button class="tool" id="repeat" type="button" aria-pressed="false" aria-label="Repeat" data-tip="Play the song again when it ends">${REPEAT}<span>Repeat</span></button><span class="vol" id="vol"><button class="tool" id="mute" type="button" aria-label="Mute">${LOUD}</button><input id="level" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume" data-tip="Volume"></span>
+<span class="time" id="tm">0:00 / ${formatDuration(first.durationMs)}</span></span>
+<div class="pop" id="pace" role="dialog" aria-label="Speed" hidden><div class="big"><button class="whole" type="button"><b></b></button><label><input type="text" inputmode="decimal" maxlength="6" autocomplete="off" aria-label="BPM">BPM</label><span><button type="button" aria-label="A little slower">${MINUS}</button><button type="button" aria-label="A little faster">${PLUS}</button></span></div><p></p>
+<input type="range" min="0" max="1" step="0.001" value="0.5" aria-label="Speed"><div class="ticks"><button type="button">0.5×</button><button type="button" data-tip="Back to how it is">1×</button><button type="button">2×</button></div>
+<div class="keep"><span>Keep the pitch<small></small></span><button type="button" role="switch" aria-checked="false" aria-label="Keep the pitch"></button></div></div></div>
+<div class="wave"><div class="cv"><canvas id="wf" role="img" aria-label="Waveform"></canvas><div class="loop" id="loop" hidden><i></i>${["Start", "End"].map((x) => `<b role="slider" tabindex="0" aria-label="${x} of the loop" aria-valuenow="0" data-tip="Drag it. It goes from bar to bar; hold Alt to put it anywhere"></b>`).join("")}</div></div><div class="marks" id="parts"></div><div class="marks" id="nums"></div><div class="map away" id="map"><i></i><b></b></div></div>${write}</div></div>
 <div class="in"><div class="grid ${showComments ? "two" : "one"}">${showComments ? `${comments}<div class="side">${songs}${general}</div>` : songs}</div></div>
 </main>
 <div id="tip" role="tooltip"></div>
-<script>const D=${JSON.stringify(data).replace(/</g, "\\u003c")};
+<script>const D=${JSON.stringify(data).replace(/</g, "\\u003c")};${speed}
 ${script.replace(/<\/script/gi, "<\\/script")}</script>`,
 		[share.ab ? "A/B test" : list ? `${share.tracks.length} songs` : madeBy(first), `Shared by ${share.ownerName}`].filter(Boolean).join(" · "),
 		monogram(first.title).tint,

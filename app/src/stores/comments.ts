@@ -4,31 +4,38 @@ import type { Note } from '@shared/types';
 import { router } from 'expo-router';
 import { create } from 'zustand';
 
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { useLive } from '@/lib/live';
 import { notify } from '@/lib/notify';
 import { useAuth } from './auth';
+import { useTodos } from './todos';
 import { ui, useUi } from './ui';
 
 interface CommentsState {
   items: Note[];
+  /** The conversations they're in, with what you said back. */
+  threads: Note[];
   seenAt: number;
   loaded: boolean;
   refresh(): Promise<void>;
   /** All of them were on the screen. */
   markSeen(): void;
+  /** You said something back. */
+  answered(note: Note): void;
+  setTodo(note: Note, todo: boolean): Promise<void>;
 }
 
 export const useComments = create<CommentsState>((set, get) => ({
   items: [],
+  threads: [],
   seenAt: 0,
   loaded: false,
   async refresh() {
     const user = useAuth.getState().user?.id;
     if (!user) return;
     try {
-      const { items, seenAt } = await api.comments();
-      if (useAuth.getState().user?.id === user) set({ items, seenAt: Math.max(seenAt, get().seenAt), loaded: true });
+      const { items, threads = items, seenAt } = await api.comments();
+      if (useAuth.getState().user?.id === user) set({ items, threads, seenAt: Math.max(seenAt, get().seenAt), loaded: true });
     } catch {
       // Offline: what's here stays.
     }
@@ -38,6 +45,21 @@ export const useComments = create<CommentsState>((set, get) => ({
     if (at <= get().seenAt) return;
     set({ seenAt: at });
     api.commentsSeen(at).catch(() => {});
+  },
+  answered(note) {
+    set({ threads: [...get().threads.filter((n) => n.id !== note.id), note] });
+  },
+  async setTodo(note, todo) {
+    const show = (n: Note) => set({ threads: get().threads.map((x) => (x.id === n.id ? n : x)) });
+    const kind = todo ? 'todo' : 'comment';
+    show({ ...note, kind });
+    try {
+      await api.updateNote(note.id, { kind });
+      void useTodos.getState().refresh();
+    } catch (e) {
+      show(note);
+      ui.toast(e instanceof ApiError ? e.message : 'Could not update.');
+    }
   },
 }));
 
@@ -54,7 +76,7 @@ export function commentCame(m: Extract<FromHub, { type: 'comment' }>) {
 
 useAuth.subscribe((s, prev) => {
   if (s.user?.id === prev.user?.id) return;
-  useComments.setState({ items: [], seenAt: 0, loaded: false });
+  useComments.setState({ items: [], threads: [], seenAt: 0, loaded: false });
   if (s.user) void useComments.getState().refresh();
 });
 // Another device changed something: maybe it looked at them.

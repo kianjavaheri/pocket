@@ -18,6 +18,7 @@ export function Slider({
   rest,
   onChange,
   onDone,
+  bare,
 }: {
   label: string;
   value: number;
@@ -27,7 +28,9 @@ export function Slider({
   max: number;
   rest: number;
   onChange: (v: number) => void;
-  onDone: () => void;
+  onDone?: () => void;
+  /** Only the bar: what it's for and where it is stand elsewhere. */
+  bare?: boolean;
 }) {
   const [width, setWidth] = useState(0);
   const room = Math.max(1, width - THUMB);
@@ -53,13 +56,13 @@ export function Slider({
     },
     onFinalize: () => {
       'worklet';
-      scheduleOnRN(onDone);
+      if (onDone) scheduleOnRN(onDone);
     },
   });
   const [a, b] = [spot(rest), spot(value)].sort((x, y) => x - y) as [number, number];
   return (
     <View style={styles.row}>
-      <Text style={styles.label}>{label}</Text>
+      {bare ? null : <Text style={styles.label}>{label}</Text>}
       <GestureDetector gesture={pan}>
         <View
           accessibilityRole="adjustable"
@@ -72,7 +75,7 @@ export function Slider({
           <View style={[styles.thumb, { left: spot(value) }]} />
         </View>
       </GestureDetector>
-      <Text style={styles.value}>{text}</Text>
+      {bare ? null : <Text style={styles.value}>{text}</Text>}
     </View>
   );
 }

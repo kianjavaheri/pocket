@@ -16,7 +16,7 @@ const stubs = {
   '@/lib/storage': 'export const kv = { get: async () => null, set: async () => {} };',
   '@/lib/api': 'export const api = { versions: async () => [] };',
   '@/lib/engine': `export const engine = { load: async (s, at) => { await new Promise((r) => setTimeout(r, 15)); T.on = s.id; T.loads = (T.loads ?? 0) + 1; return 100; }, play() {}, pause() {}, seek() {}, status: async () => ({ position: 0, playing: true }), localFile: () => null,
-    prepare: async (s) => { T.ahead = s.id; }, unlock() {}, stop() { T.on = null; }, setLoop() {}, setVolume() {}, setNowPlaying() {}, onEnded(f) { T.end = f; }, onState() {}, onRemote() {} };`,
+    prepare: async (s) => { T.ahead = s.id; }, unlock() {}, stop() { T.on = null; }, setLoop() {}, setVolume() {}, setSpeed() {}, setNowPlaying() {}, onEnded(f) { T.end = f; }, onState() {}, onRemote() {} };`,
   '@/lib/backfill': 'export const backfillAnalysis = async () => null;',
   '@/lib/fileBars': 'export const fillBars = async () => null;',
   '@/lib/history': 'export const markPlayed = () => {};',

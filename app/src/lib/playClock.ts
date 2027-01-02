@@ -20,8 +20,8 @@ export class Clock {
     this.line = line;
   }
 
-  /** `sound`: where that is now. `ms`: when this frame is. */
-  at(sound: number, ms: number): number {
+  /** `sound`: where that is now. `ms`: when this frame is. `pace`: how many seconds of the song go by in one. */
+  at(sound: number, ms: number, pace = 1): number {
     const passed = Math.min(0.1, Math.max(0, (ms - this.frameAt) / 1000));
     if (this.sound === null) this.soundAt = ms;
     else if (this.sound !== sound) {
@@ -33,7 +33,7 @@ export class Clock {
     this.frameAt = ms;
     const stuck = ms - this.soundAt > STUCK;
     if (stuck) this.going = false;
-    if (this.going) this.line += passed;
+    if (this.going) this.line += passed * pace;
     const off = sound - this.line;
     if (Math.abs(off) > JUMPED) this.line = sound;
     else if (this.going || stuck) this.line += off * (1 - Math.exp(-passed / EASE));

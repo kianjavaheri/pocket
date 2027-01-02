@@ -1,6 +1,7 @@
-// The sidebar folded up: the same places as icons, and what they're called when you point at them.
+// The sidebar folded up: icons, and what they're called when you point at them. Only what's needed all the time: the rest is a
+// search (⌘K) or a shortcut away. Groups that are folded up in the sidebar aren't here.
 import { TRACK_STATUSES, type Collection, type Tag } from '@shared/types';
-import { AudioLines, Folder, FolderSync, History, Layers, Library, ListTodo, MessageSquare, PanelLeft, Plus, Search } from 'lucide-react-native';
+import { AudioLines, FolderSync, Library, ListTodo, MessageSquare, Search } from 'lucide-react-native';
 import type { ReactNode } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, View } from 'react-native';
 
@@ -18,16 +19,16 @@ import { useUi } from '@/stores/ui';
 import { colors, fonts, playingBg } from '@/theme';
 import { dom, dragRegion, noSelect } from './dom';
 import { HINTS, STATUS_HINTS } from './hints';
-import { clickProps, importFiles, playAllSongs, playRecent, playStatus, playTag, useDestinations, useHover, usePlayingFrom } from './Sidebar';
+import { clickProps, playAllSongs, playStatus, playTag, useDestinations, useHover, usePlayingFrom } from './Sidebar';
 import { RAIL_W, TAB_BAR_HEIGHT } from './TabBar';
-import { toggleSidebar } from './tabs';
+import { toggleSidebar, useTabs } from './tabs';
 
 export { RAIL_W };
 
 const ICON = 18;
 
 export function SidebarRail() {
-  const { tags, collections, todoCount, review, anyFolders, anyComments, commentCount, statusCounts, tagCounts, nav, search } = useDestinations();
+  const { tags, collections, favorites, todoCount, commentCount, statusCounts, tagCounts, nav, search } = useDestinations();
   const user = useAuth((s) => s.user);
   const roots = useWatcher((s) => s.roots);
   const active = roots.some((r) => r.active) && !roots.some((r) => r.error);
@@ -35,24 +36,22 @@ export function SidebarRail() {
   const uploads = useUploads((s) => s.items.filter((i) => i.status !== 'done').length);
   const failed = useUploads((s) => s.items.some((i) => i.status === 'error'));
   const settings = useUi((s) => s.settings);
+  const path = useUi((s) => s.path);
+  const folded = useTabs((s) => s.folded);
+  /** The page reaches up to the top of the window. (Not a line through a Mac's window buttons.) */
+  const alone = useTabs((s) => s.listening || s.tabsHidden) && !isMacDesktop;
   const ic = (Icon: typeof Library, color: string = colors.textDim) => <Icon size={ICON} color={color} strokeWidth={1.7} />;
   const n = (label: string, count: number | undefined, about?: string) => `${label}${count ? ` · ${count}` : ''}${about ? ` — ${about[0]!.toLowerCase()}${about.slice(1)}` : ''}`;
   const open = () => toggleSidebar(false);
 
   return (
     <View style={[styles.rail, noSelect]} role="navigation">
-      {/* On a Mac the window's own buttons are here, and reach into the tab bar: no line beside or under them. */}
-      {isMacDesktop ? <View style={styles.corner} {...dragRegion} /> : null}
+      {/* One with the tab bar: the window's own buttons and the sidebar's reach over both. */}
+      <View style={[styles.corner, alone && styles.edge]} {...dragRegion} />
       <View style={styles.side}>
-        <View style={[styles.top, !isMacDesktop && { paddingTop: (TAB_BAR_HEIGHT - ITEM_H) / 2 }]}>
-          <Item label={`Open the sidebar (${modKey}B)`} onPress={open}>
-            {ic(PanelLeft)}
-          </Item>
+        <View style={styles.top}>
           <Item label={`Search (${modKey}K)`} onPress={search}>
             {ic(Search)}
-          </Item>
-          <Item label={`Import audio (${modKey}O)`} onPress={() => void importFiles()}>
-            {ic(Plus)}
           </Item>
         </View>
         <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false} contentContainerStyle={styles.list}>
@@ -61,53 +60,50 @@ export function SidebarRail() {
               <Library size={16} color={colors.accentText} strokeWidth={2} />
             </View>
           </Item>
-          {isDesktop ? (
-            <Item path="/files" label={n('Files', undefined, HINTS.files)} onPress={nav('/files')}>
-              {ic(Folder)}
-            </Item>
-          ) : anyFolders ? (
-            <Item path="/collections/folders" label={n('Folders', undefined, HINTS.folders)} onPress={nav('/collections/folders')}>
-              {ic(Folder)}
-            </Item>
-          ) : null}
           <Item path="/todo" label={n('To-do', todoCount, HINTS.todo)} onPress={nav('/todo')}>
             {ic(ListTodo)}
           </Item>
-          {anyComments ? (
+          {/* Only while there's something new in it (and while it's being read). */}
+          {commentCount || path === '/comments' ? (
             <Item path="/comments" label={n('Comments', commentCount || undefined, HINTS.comments)} onPress={nav('/comments')}>
               {ic(MessageSquare, commentCount ? colors.on : undefined)}
             </Item>
           ) : null}
-          <Item path="/recent" label={n('Recently played', undefined, HINTS.recent)} onPress={nav('/recent')} onPlay={playRecent}>
-            {ic(History)}
-          </Item>
           <Item path="/editor" label={n('Editor', undefined, HINTS.editor)} onPress={nav('/editor')}>
             {ic(AudioLines)}
           </Item>
-          {review ? (
-            <Item path="/review" label={n('Unsorted', review, HINTS.review)} onPress={nav('/review')}>
-              {ic(Layers, '#F2B880')}
-            </Item>
-          ) : null}
 
-          <View style={styles.line} />
-          {TRACK_STATUSES.map((s) => (
-            <Item key={s.id} low path={`/status/${s.id}`} label={n(s.label, statusCounts.get(s.id), STATUS_HINTS[s.id])} onPress={nav(`/status/${s.id}`)} onPlay={() => playStatus(s.id)}>
-              <StatusIcon status={s.id} size={16} strokeWidth={1.9} />
-            </Item>
-          ))}
+          {folded.includes('status') ? null : (
+            <>
+              <View style={styles.line} />
+              {TRACK_STATUSES.map((s) => (
+                <Item key={s.id} low path={`/status/${s.id}`} label={n(s.label, statusCounts.get(s.id), STATUS_HINTS[s.id])} onPress={nav(`/status/${s.id}`)} onPlay={() => playStatus(s.id)}>
+                  <StatusIcon status={s.id} size={16} strokeWidth={1.9} />
+                </Item>
+              ))}
+            </>
+          )}
 
-          {tags.length ? <View style={styles.line} /> : null}
-          {tags.map((t) => (
-            <Item key={t.id} low path={`/tag/${t.id}`} label={n(t.name, tagCounts.get(t.id))} onPress={nav(`/tag/${t.id}`)} onPlay={() => playTag(t.id)} onMenu={() => openTagActions(t.id)}>
-              <TagLetter tag={t} />
-            </Item>
-          ))}
+          {!tags.length || folded.includes('tags') ? null : (
+            <>
+              <View style={styles.line} />
+              {tags.map((t) => (
+                <Item key={t.id} low path={`/tag/${t.id}`} label={n(t.name, tagCounts.get(t.id))} onPress={nav(`/tag/${t.id}`)} onPlay={() => playTag(t.id)} onMenu={() => openTagActions(t.id)}>
+                  <TagLetter tag={t} />
+                </Item>
+              ))}
+            </>
+          )}
 
-          {collections.length ? <View style={styles.line} /> : null}
-          {collections.map((c) => (
-            <CollectionItem key={c.id} collection={c} label={n(c.name, c.trackIds.length)} onPress={nav(`/collections/${c.id}`)} />
-          ))}
+          {folded.includes('collections') ? null : (
+            <>
+              <View style={styles.line} />
+              <CollectionItem collection={favorites} label={n(favorites.name, favorites.trackIds.length)} onPress={nav(`/collections/${favorites.id}`)} />
+              {collections.map((c) => (
+                <CollectionItem key={c.id} collection={c} label={n(c.name, c.trackIds.length)} onPress={nav(`/collections/${c.id}`)} />
+              ))}
+            </>
+          )}
         </ScrollView>
         <View style={styles.foot}>
           {uploads ? (
@@ -164,8 +160,9 @@ const ITEM_H = 40;
 const styles = StyleSheet.create({
   rail: { flex: 1, width: RAIL_W },
   corner: { height: TAB_BAR_HEIGHT, backgroundColor: colors.panel },
+  edge: { borderRightWidth: StyleSheet.hairlineWidth, borderRightColor: colors.border },
   side: { flex: 1, minHeight: 0, backgroundColor: colors.panel, borderRightWidth: StyleSheet.hairlineWidth, borderRightColor: colors.border },
-  top: { alignItems: 'center', gap: 2, paddingTop: 8, paddingBottom: 6 },
+  top: { alignItems: 'center', gap: 2, paddingTop: 4, paddingBottom: 2 },
   list: { alignItems: 'center', gap: 2, paddingBottom: 12 },
   item: { width: ITEM_H, height: ITEM_H, borderRadius: 9, alignItems: 'center', justifyContent: 'center', cursor: 'default' as 'auto' },
   low: { width: 34, height: 34, borderRadius: 8 },

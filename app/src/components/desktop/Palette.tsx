@@ -13,6 +13,7 @@ import { usePlayer } from '@/stores/player';
 import { useUi } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
 import { CollectionCover, createCollection, playCollection } from '../collections';
+import { favoritesOf } from '../favorites';
 import { Cover } from '../Cover';
 import { ListenIcon } from '../ListenIcon';
 import { Text } from '../primitives';
@@ -177,7 +178,7 @@ function Bar({ tab, groupId }: { tab: boolean; groupId?: string }) {
       ...tracks.map((t) => songItem(t)),
       ...stems.map((t) => songItem(t)),
       // Only songs and people have tabs.
-      ...(tab ? [] : collections.map(collectionItem)),
+      ...(tab ? [] : [{ ...collectionItem(favoritesOf(tracks)), words: 'starred liked star' }, ...collections.map(collectionItem)]),
       ...(tab ? [] : places),
       ...(tab ? [] : TRACK_STATUSES).map((s): Item => ({ key: s.id, title: s.label, kind: 'Status', weight: 5, icon: () => <StatusIcon status={s.id} size={18} />, path: `/status/${s.id}`, play: () => playStatus(s.id) })),
       ...(tab ? [] : tags).map((t): Item => ({ key: t.id, title: t.name, kind: 'Tag', weight: 5, icon: () => <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: t.color }} />, path: `/tag/${t.id}`, play: () => playTag(t.id) })),

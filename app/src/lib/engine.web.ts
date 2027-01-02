@@ -1,6 +1,9 @@
 // Desktop + browser: Web Audio. Each version is fetched and decoded once into an AudioBuffer, so
 // seeks start from memory (a few ms, with a tiny crossfade so jumps don't click) and the loop is
 // AudioBufferSourceNode's own loopStart/loopEnd: sample-accurate, no timers, no seeking.
+import { stretch } from '@shared/speed';
+
+import { breather, bufferOf } from './breathe';
 import { isDesktop } from './desktop';
 import { isTouchBrowser } from './device';
 import type { Engine, EngineLoop, EngineSource, RemoteCommand } from './engine.types';
@@ -40,6 +43,19 @@ let playing = false;
 let offset = 0;
 let startedAt = 0;
 let loop: EngineLoop | null = null;
+/** The speed that was asked for. */
+let asked = { speed: 1, keepPitch: false };
+/**
+ * What plays: seconds of the song per second, and with the pitch kept the song worked out at that speed (`stretched`), which is
+ * played as it is. Without that, the song's own sound is played faster or slower, pitch and all.
+ */
+let pace = 1;
+let stretched: AudioBuffer | null = null;
+/** Kept: the same song slower, for A and B. They're big. */
+const STRETCHED = isTouchBrowser ? 1 : 2;
+const made = new Map<string, Promise<AudioBuffer>>();
+/** One at a time. A speed that isn't wanted any more when its turn comes is left out. */
+let working: Promise<unknown> = Promise.resolve();
 
 /** Bumped by every load and stop: a slow decode that finishes after a newer one must not take over. */
 let loads = 0;
@@ -190,7 +206,7 @@ function tell() {
   told = { at, wall: Date.now() };
   try {
     ms.playbackState = playing ? 'playing' : ms.metadata ? 'paused' : 'none';
-    ms.setPositionState?.(current ? { duration: current.buffer.duration, position: Math.min(at, current.buffer.duration), playbackRate: 1 } : undefined);
+    ms.setPositionState?.(current ? { duration: current.buffer.duration, position: Math.min(at, current.buffer.duration), playbackRate: pace } : undefined);
   } catch {}
 }
 
@@ -230,10 +246,49 @@ function decode(src: EngineSource): Promise<AudioBuffer> {
 /** The sound of a song, from memory if it's there. */
 export const decoded = (src: EngineSource) => decode(src);
 
+/** A song at another speed with the pitch it has. */
+function stretchOf({ id, buffer }: { id: string; buffer: AudioBuffer }, speed: number): Promise<AudioBuffer> {
+  const key = `${speed} ${id}`;
+  const hit = made.get(key);
+  // (The one used last is the last to go.)
+  made.delete(key);
+  const job = hit ?? bufferOf(buffer, (channels) => stretch(channels, buffer.sampleRate, speed, breather()));
+  made.set(key, job);
+  while (made.size > STRETCHED) made.delete(made.keys().next().value!);
+  if (!hit) job.catch(() => made.delete(key));
+  return job;
+}
+
+/** Goes on at the speed that was asked for, from the same spot. */
+async function respeed() {
+  const song = current;
+  const want = asked;
+  let sound: AudioBuffer | null = null;
+  if (song && want.keepPitch && want.speed !== 1) {
+    try {
+      const job = working.then(() => (song === current && want === asked ? stretchOf(song, want.speed) : null));
+      working = job.catch(() => {});
+      sound = await job;
+    } catch {} // Not enough memory: then the pitch goes along.
+    if (song !== current || want !== asked) return;
+  }
+  const at = position();
+  const live = playing && voice && !sound && !stretched;
+  stretched = sound;
+  pace = want.speed;
+  offset = at;
+  if (!playing || !ctx) return;
+  if (!live) return start(at);
+  // The same sound, only faster or slower: no restart.
+  startedAt = ctx.currentTime;
+  voice!.source.playbackRate.setValueAtTime(pace, startedAt);
+  tell();
+}
+
 /** Where playback is now, folding the loop back in once the source has wrapped. */
 function position(): number {
   if (!playing || !ctx) return offset;
-  const p = offset + (ctx.currentTime - startedAt);
+  const p = offset + (ctx.currentTime - startedAt) * pace;
   if (loop && offset < loop.end && p >= loop.end) return loop.start + ((p - loop.end) % (loop.end - loop.start));
   return Math.min(p, current?.buffer.duration ?? p);
 }
@@ -264,14 +319,15 @@ function start(at: number) {
   const c = context();
   silence();
   const source = c.createBufferSource();
-  source.buffer = current.buffer;
+  source.buffer = stretched ?? current.buffer;
+  if (!stretched) source.playbackRate.value = pace;
   applyLoop(source);
   const gain = c.createGain();
   source.connect(gain).connect(master!);
   const t = c.currentTime;
   gain.gain.setValueAtTime(0, t);
   gain.gain.linearRampToValueAtTime(1, t + FADE);
-  source.start(t, Math.min(at, Math.max(0, current.buffer.duration - 0.001)));
+  source.start(t, Math.min(at, Math.max(0, current.buffer.duration - 0.001)) / stretchedBy());
   source.onended = () => {
     if (voice?.source !== source) return;
     voice = null;
@@ -288,18 +344,24 @@ function start(at: number) {
   tell();
 }
 
+/** A second of the song is this much shorter in what's being played. */
+const stretchedBy = () => (stretched ? pace : 1);
+
 function applyLoop(source: AudioBufferSourceNode) {
   source.loop = !!loop;
   if (loop) {
-    source.loopStart = loop.start;
-    source.loopEnd = loop.end;
+    source.loopStart = loop.start / stretchedBy();
+    source.loopEnd = loop.end / stretchedBy();
   }
 }
+
+/** Without a cover: the icon with its background up to the edges. Left to itself iPhone takes the small rounded one, on white. */
+const cover = (url?: string): MediaImage[] => (url ? [{ src: url }] : isDesktop ? [] : [{ src: `${location.origin}/apple-touch-icon.png`, sizes: '512x512', type: 'image/png' }]);
 
 function setMediaSession(meta: { title: string; artist: string; album: string; artworkUrl?: string }, canNext: boolean, canPrevious: boolean) {
   const ms = (globalThis.navigator as Navigator | undefined)?.mediaSession;
   if (!ms || typeof MediaMetadata === 'undefined') return;
-  ms.metadata = new MediaMetadata({ title: meta.title, artist: meta.artist, album: meta.album, artwork: meta.artworkUrl ? [{ src: meta.artworkUrl }] : [] });
+  ms.metadata = new MediaMetadata({ title: meta.title, artist: meta.artist, album: meta.album, artwork: cover(meta.artworkUrl) });
   const send = (command: RemoteCommand['command'], position?: number) => remote.forEach((cb) => cb({ command, position }));
   const set = (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
     try {
@@ -344,6 +406,13 @@ export const engine: Engine = {
     silence();
     playing = false;
     current = { id: src.id, buffer };
+    stretched = null;
+    pace = asked.speed;
+    if (pace !== 1 && asked.keepPitch) {
+      // (Its speed can be changed again meanwhile. That starts this over by itself.)
+      await respeed();
+      if (my !== loads) throw new Error('Replaced by a newer load');
+    }
     loop = fitLoop(nextLoop, buffer.duration);
     offset = entry(Math.max(0, Math.min(at, buffer.duration)));
     return buffer.duration;
@@ -382,6 +451,11 @@ export const engine: Engine = {
     startedAt = ctx!.currentTime;
     applyLoop(voice.source);
   },
+  setSpeed(speed, keepPitch) {
+    if (speed === asked.speed && keepPitch === asked.keepPitch) return;
+    asked = { speed, keepPitch };
+    if (current) void respeed();
+  },
   setVolume(v) {
     volume = v;
     if (!master || !ctx) return;
@@ -395,6 +469,8 @@ export const engine: Engine = {
     silence();
     playing = false;
     current = null;
+    stretched = null;
+    made.clear();
     offset = 0;
     loop = null;
     used();
@@ -404,10 +480,11 @@ export const engine: Engine = {
   async status() {
     revive();
     // Jumped back in a loop.
-    if (playing && told && Math.abs(position() - told.at - (Date.now() - told.wall) / 1000) > 1.5) tell();
+    if (playing && told && Math.abs(position() - told.at - ((Date.now() - told.wall) / 1000) * pace) > 1.5) tell();
     return { position: position(), playing };
   },
   now: () => (current ? position() : null),
+  pace: () => pace,
   silenced: () => playing && ctx?.state !== 'running',
   setNowPlaying: setMediaSession,
   localFile: () => null,

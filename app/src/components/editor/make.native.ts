@@ -5,7 +5,7 @@ import { placeFor } from '@/lib/wavFiles';
 import { type EditPiece, nativePlayer } from '../../../modules/pocket-player';
 import { extOfKind, formatOf, MIME } from './kinds';
 import type { Make } from './make';
-import { fileAt, sourceOf } from './sources.native';
+import { fileAt, sourceOf, tidyFiles } from './sources.native';
 
 export const TOO_OLD = 'Update Pocket on this iPhone to use the editor.';
 
@@ -13,8 +13,10 @@ export const TOO_OLD = 'Update Pocket on this iPhone to use the editor.';
 export async function piecesFor(edit: E.Edit): Promise<{ pieces: EditPiece[]; format: ReturnType<typeof E.formatFor>['format'] }> {
   const used = [...new Set(E.segmentsOf(edit, sourceOf).map((s) => s.src))];
   const { format } = E.formatFor(used.map((id) => sourceOf(id).file.wav));
-  const uris = new Map(await Promise.all(used.map(async (id) => [id, await fileAt(sourceOf(id), format.rate)] as const)));
-  return { format, pieces: E.piecesOf(edit, sourceOf, format.rate).map(({ src, ...p }) => ({ ...p, uri: uris.get(src)! })) };
+  const making = E.piecesOf(edit, sourceOf, format.rate).map(async ({ src, speed, keepPitch, ...p }) => ({ ...p, uri: await fileAt(sourceOf(src), format.rate, speed, keepPitch) }));
+  const pieces = await Promise.all(making);
+  tidyFiles(used, new Set(pieces.map((p) => p.uri)));
+  return { format, pieces };
 }
 
 export function maker(): Make {

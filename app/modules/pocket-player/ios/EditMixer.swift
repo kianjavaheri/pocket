@@ -281,7 +281,7 @@ final class EditPlayer {
 
   /// How many samples have come out of the speakers since play was pressed; nil until the first one does.
   private var heard: Int64? {
-    guard let run, let t = node.lastRenderTime, let p = node.playerTime(forNodeTime: t), p.isSampleTimeValid else { return nil }
+    guard let run, let t = node.lastRenderTime, t.isSampleTimeValid || t.isHostTimeValid, let p = node.playerTime(forNodeTime: t), p.isSampleTimeValid else { return nil }
     let rate = run.mixer.format.sampleRate
     var n = Double(p.sampleTime)
     // The engine works in pieces of almost a tenth of a second, and what it hands over takes a moment to

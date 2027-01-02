@@ -1,7 +1,8 @@
 // A project in the touch editor. One clip is always the current one, the one under the line: that's what
 // the buttons at the bottom work on, so there's nothing to select first.
 import * as E from '@shared/edit';
-import { ChevronLeft, Copy, Pause, Play, Plus, Redo2, Repeat, Scissors, SkipBack, SkipForward, Trash2, Undo2, Volume2, X } from 'lucide-react-native';
+import { speedText } from '@shared/speed';
+import { ChevronLeft, Copy, Gauge, Pause, Play, Plus, Redo2, Repeat, Scissors, SkipBack, SkipForward, Trash2, Undo2, Volume2, X } from 'lucide-react-native';
 import { type ReactNode, useEffect, useState } from 'react';
 import { ActivityIndicator, StyleSheet, useWindowDimensions, View } from 'react-native';
 import Animated, { type SharedValue, useAnimatedReaction } from 'react-native-reanimated';
@@ -10,6 +11,7 @@ import Svg, { Path } from 'react-native-svg';
 import { scheduleOnRN } from 'react-native-worklets';
 
 import { haptic, IconButton, Text, Touchable } from '@/components/primitives';
+import { SpeedControls } from '@/components/Speed';
 import { ReorderRows } from '@/components/ReorderList';
 import { ui } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
@@ -27,7 +29,7 @@ import { Strip } from './Strip';
 
 const ROW_H = 54;
 const LONGEST_FADE = 10;
-type Panel = 'volume' | 'fade' | null;
+type Panel = 'volume' | 'fade' | 'speed' | null;
 
 export function Work() {
   const insets = useSafeAreaInsets();
@@ -179,6 +181,7 @@ export function Work() {
         <Tool label="Split" tight={wide} disabled={!current} onPress={split} icon={<Scissors {...ic} />} />
         <Tool label="Volume" tight={wide} disabled={!current} on={panel === 'volume'} onPress={() => open('volume')} icon={<Volume2 {...ic} />} />
         <Tool label="Fade" tight={wide} disabled={!current} on={panel === 'fade'} onPress={() => open('fade')} icon={<FadeIcon />} />
+        <Tool label="Speed" tight={wide} disabled={!current} on={panel === 'speed'} onPress={() => open('speed')} icon={<Gauge {...ic} />} />
         <Tool label="Duplicate" tight={wide} disabled={!current} onPress={duplicate} icon={<Copy {...ic} />} />
         <Tool label="Delete" tight={wide} disabled={!current} onPress={remove} icon={<Trash2 {...ic} />} />
       </View>
@@ -277,10 +280,11 @@ function ClipRow({ clip, number, on, onPress }: { clip: E.Clip; number: number; 
           {clip.name ?? s.name}
         </Text>
         <Text numberOfLines={1} style={styles.rowSub}>
+          {clip.speed ? `${speedText(clip.speed)} · ` : ''}
           {whole ? 'All of it' : `${section ? `${section} · ` : ''}${clock(from)} to ${clock(to)}`}
         </Text>
       </View>
-      <Text style={styles.length}>{clock(to - from, 1)}</Text>
+      <Text style={styles.length}>{clock(E.lengthOf(clip, sourceOf), 1)}</Text>
     </Touchable>
   );
 }
@@ -322,10 +326,12 @@ export function Problems() {
 }
 
 /** The current clip's volume or fades, above the buttons. */
-function Settings({ panel, clip, number, count, onClose }: { panel: 'volume' | 'fade'; clip: E.Clip; number: number; count: number; onClose: () => void }) {
+function Settings({ panel, clip, number, count, onClose }: { panel: 'volume' | 'fade' | 'speed'; clip: E.Clip; number: number; count: number; onClose: () => void }) {
   // Gone in the middle of a drag (the clip was deleted): that drag is over too.
   useEffect(() => () => endDrag(), []);
   const set = (p: Partial<E.Clip>) => during(E.patchClips(before(), [clip.id], p));
+  const s = sourceOf(clip.src);
+  const [keepPitch, setKeepPitch] = useState(false);
   const db = toDb(clip.gain);
   const length = E.lengthOf(clip, sourceOf);
   const fade = (v: number) => (v ? `${v.toFixed(1)} s` : 'Off');
@@ -335,7 +341,7 @@ function Settings({ panel, clip, number, count, onClose }: { panel: 'volume' | '
     <Animated.View style={[styles.panel, rise]}>
       <View style={{ flexDirection: 'row', alignItems: 'center' }}>
         <Text style={styles.panelTitle}>
-          {panel === 'volume' ? 'Volume' : 'Fade'}
+          {panel === 'volume' ? 'Volume' : panel === 'fade' ? 'Fade' : 'Speed'}
           {count > 1 ? <Text style={[styles.panelTitle, { color: colors.textDim }]}> of clip {number}</Text> : null}
         </Text>
         <IconButton label="Close" size={36} hideTitle onPress={onClose}>
@@ -351,6 +357,18 @@ function Settings({ panel, clip, number, count, onClose }: { panel: 'volume' | '
           max={DB_MAX}
           rest={0}
           onChange={(v) => set({ gain: toGain(v) })}
+          onDone={() => endDrag()}
+        />
+      ) : panel === 'speed' ? (
+        <SpeedControls
+          inPanel
+          speed={E.speedOf(clip)}
+          keepPitch={clip.speed ? !!clip.keepPitch : keepPitch}
+          bpm={s.timed?.bars?.bpm ?? s.timed?.bpm}
+          onChange={(to, keep) => {
+            setKeepPitch(keep);
+            during(E.setSpeed(before(), [clip.id], to, keep, sourceOf));
+          }}
           onDone={() => endDrag()}
         />
       ) : (

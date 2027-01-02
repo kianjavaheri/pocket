@@ -15,7 +15,26 @@ final class PlaybackEngine {
   private var url: URL?
   private var rate: Double = 44_100
   private var length: AVAudioFramePosition = 0
-  private var connected: AVAudioFormat?
+  private var format: AVAudioFormat?
+
+  /// What's between the song and the speakers: nothing, or what makes it faster or slower. Nothing at all at its own
+  /// speed, so that stays exactly the sound of the file.
+  private enum Through { case nothing, tape, pitchKept }
+  private var through = Through.nothing
+  private lazy var tape = AVAudioUnitVarispeed()
+  private lazy var stretch = AVAudioUnitTimePitch()
+  /// Seconds of the song per second, and whether its pitch stays the same then.
+  private(set) var speed = 1.0
+  private var keepsPitch = false
+  /// Seconds of the song that have gone in before any come out, when the pitch is kept (measured; the unit says 0).
+  private var ahead: Double { through == .pitchKept ? 0.043 + 0.048 * speed : 0 }
+  /// The node's clock when it was told to play: until it moves on, nothing new has been heard.
+  private var before: AVAudioFramePosition?
+  /// With something behind it that takes more or less sound than comes out, a node that's told to play while the engine
+  /// runs is wrong about when that was. By this much.
+  private var skew: AVAudioFramePosition = 0
+  /// Paused in the middle of what was scheduled.
+  private var halfway = false
 
   private typealias Range = (start: AVAudioFramePosition, end: AVAudioFramePosition)
   private var loop: Range?
@@ -61,11 +80,9 @@ final class PlaybackEngine {
     rate = f.processingFormat.sampleRate
     length = f.length
     loopBuffer = nil
-    let format = f.processingFormat
-    if connected?.sampleRate != format.sampleRate || connected?.channelCount != format.channelCount {
-      engine.disconnectNodeOutput(node)
-      engine.connect(node, to: engine.mainMixerNode, format: format)
-      connected = format
+    if format?.sampleRate != f.processingFormat.sampleRate || format?.channelCount != f.processingFormat.channelCount {
+      format = f.processingFormat
+      connect()
     }
     loop = frames(range)
     pausedAt = entry(frame(seconds))
@@ -78,21 +95,40 @@ final class PlaybackEngine {
       pausedAt = 0
       schedule(from: 0)
     }
-    if !engine.isRunning {
+    let running = engine.isRunning
+    if !running {
       onWake?()
       engine.prepare()
       try engine.start()
       // The node's clock doesn't survive the engine stopping, so line it up again.
       schedule(from: pausedAt)
     }
+    // (Only from a fresh start is it known how far off its clock is.)
+    if halfway && through != .nothing { schedule(from: pausedAt) }
+    let last = node.lastRenderTime.flatMap { $0.isSampleTimeValid ? $0 : nil }
     node.play()
+    before = last?.sampleTime
+    skew = 0
+    if running && through != .nothing, let last, let p = node.playerTime(forNodeTime: last) {
+      skew = p.sampleTime + AVAudioFramePosition(Self.block * speed * rate)
+    }
     isPlaying = true
+  }
+
+  /// Seconds the speakers take at a time.
+  private static var block: Double {
+    #if os(iOS)
+    return AVAudioSession.sharedInstance().ioBufferDuration
+    #else
+    return 0
+    #endif
   }
 
   func pause() {
     guard isPlaying else { return }
     pausedAt = currentFrame
     node.pause()
+    halfway = true
     isPlaying = false
   }
 
@@ -109,6 +145,30 @@ final class PlaybackEngine {
     pausedAt = entry(frame(seconds))
     // Dragged to the very end while playing: leave a sliver to play, or it would never report ending.
     if was && loop == nil { pausedAt = min(pausedAt, max(0, length - AVAudioFramePosition(rate * 0.02))) }
+    schedule(from: pausedAt)
+    if was { resume() }
+  }
+
+  /// 1 is as it is. Positions stay in the song's own seconds.
+  func setSpeed(_ to: Double, keepPitch: Bool) {
+    guard to != speed || keepPitch != keepsPitch else { return }
+    let at = currentFrame
+    speed = max(0.25, min(4, to))
+    keepsPitch = keepPitch
+    let next: Through = speed == 1 ? .nothing : keepPitch ? .pitchKept : .tape
+    tape.rate = Float(speed)
+    stretch.rate = Float(speed)
+    guard next != through else { return }
+    let was = isPlaying
+    generation += 1
+    isPlaying = false
+    // All of it stands still for a moment: with something else behind it, a running node loses track of where it is.
+    node.stop()
+    engine.stop()
+    through = next
+    if format != nil { connect() }
+    guard file != nil else { return }
+    pausedAt = entry(at)
     schedule(from: pausedAt)
     if was { resume() }
   }
@@ -157,6 +217,20 @@ final class PlaybackEngine {
 
   // MARK: - Internals
 
+  private func connect() {
+    let volume = node.volume
+    engine.disconnectNodeOutput(node)
+    if let unit = through == .tape ? tape : through == .pitchKept ? stretch : nil as AVAudioUnit? {
+      if unit.engine == nil { engine.attach(unit) }
+      engine.disconnectNodeOutput(unit)
+      engine.connect(node, to: unit, format: format)
+      engine.connect(unit, to: engine.mainMixerNode, format: format)
+    } else {
+      engine.connect(node, to: engine.mainMixerNode, format: format)
+    }
+    node.volume = volume
+  }
+
   private func frame(_ seconds: Double) -> AVAudioFramePosition {
     max(0, min(length, AVAudioFramePosition((seconds * rate).rounded())))
   }
@@ -176,8 +250,10 @@ final class PlaybackEngine {
 
   private var currentFrame: AVAudioFramePosition {
     guard isPlaying else { return pausedAt }
-    guard let t = node.lastRenderTime, let p = node.playerTime(forNodeTime: t) else { return lastKnown }
-    let s = max(0, p.sampleTime)
+    // (Asking with a time that isn't one, as a node gives before its first sound, would end the app.)
+    guard let t = node.lastRenderTime, t.isSampleTimeValid || t.isHostTimeValid, t.sampleTime != before,
+          let p = node.playerTime(forNodeTime: t) else { return lastKnown }
+    let s = max(0, p.sampleTime - skew - AVAudioFramePosition(rate * ahead))
     let f: AVAudioFramePosition
     if looping, let loop {
       f = s < leadIn ? anchor + s : loop.start + (s - leadIn) % (loop.end - loop.start)
@@ -209,6 +285,7 @@ final class PlaybackEngine {
     generation += 1
     let gen = generation
     node.stop()
+    halfway = false
     anchor = start
     lastKnown = start
     if let loop, let buf = loopBuffer {

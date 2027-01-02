@@ -1,27 +1,25 @@
-import { barText, gridOf } from '@shared/bars';
-import { type Note, type Track, type TrackVersion, versionTag } from '@shared/types';
+import { type Note, type Track, TRACK_STATUSES, type TrackVersion, versionTag } from '@shared/types';
 import { useFocusEffect } from 'expo-router';
-import { Check, ChevronRight } from 'lucide-react-native';
-import { useCallback, useEffect, useState } from 'react';
+import { Check, Play } from 'lucide-react-native';
+import { useCallback, useState } from 'react';
 import { Platform, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useBottomChrome } from '@/components/bottomChrome';
-import { Cover } from '@/components/Cover';
-import { openSong, playAt } from '@/components/noteJump';
+import { openSong } from '@/components/noteJump';
 import { PageTitle } from '@/components/PageTitle';
 import { Text, Touchable } from '@/components/primitives';
-import { api } from '@/lib/api';
+import { usePullToRefresh } from '@/components/pullToRefresh';
+import { hearNote, isOlder, NOTE_COLOR, pointer, SongStrip, stripStyles, useNoteVersions, whereText } from '@/components/SongStrip';
+import { isPhoneBrowser } from '@/lib/device';
 import { pointsOf, setPointDone, type TodoPoint } from '@/lib/points';
 import { useLibrary } from '@/stores/library';
-import { usePullToRefresh } from '@/components/pullToRefresh';
 import { useTodos } from '@/stores/todos';
-import { colors, fonts, formatDuration } from '@/theme';
+import { colors, fonts } from '@/theme';
 
 const web = Platform.OS === 'web';
-const TODO_COLOR = '#F2B880';
 
-/** To-dos grouped by track (most recently worked-on first). Finished ones stay in place, crossed out, for two weeks. */
+/** To-dos by song (most recently worked-on first), each at its place on the waveform. Finished ones stay in place, crossed out, for two weeks. */
 export default function TodoScreen() {
   const insets = useSafeAreaInsets();
   const bottom = useBottomChrome();
@@ -61,36 +59,17 @@ export default function TodoScreen() {
   const ordered = [...groups.entries()]
     .map(([id, g]) => ({
       track: byId.get(id)!,
-      notes: g.notes.sort((a, b) => a.atMs - b.atMs),
+      notes: g.notes.sort((a, b) => Number(!!a.general) - Number(!!b.general) || a.atMs - b.atMs),
       points: g.points,
       finished: !g.points.length && g.notes.every((n) => n.doneAt != null && n.doneAt < openedAt),
     }))
     .sort((a, b) => Number(a.finished) - Number(b.finished) || b.track.updatedAt - a.track.updatedAt);
-
-  // A to-do belongs to the version it was made on: older ones have to be looked up.
-  const [versions, setVersions] = useState<Record<string, TrackVersion[]>>({});
-  const need = ordered
-    .filter(({ track, notes }) => notes.some((n) => isOlder(n, track) && !versions[track.id]?.some((v) => v.id === n.versionId)))
-    .map(({ track }) => track.id)
-    .join(' ');
-  useEffect(() => {
-    let alive = true;
-    void (async () => {
-      for (const id of need ? need.split(' ') : []) {
-        const list = await api.versions(id).catch(() => null);
-        if (!alive) return;
-        if (list) setVersions((p) => ({ ...p, [id]: list }));
-      }
-    })();
-    return () => {
-      alive = false;
-    };
-  }, [need]);
+  const versionOf = useNoteVersions(here);
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <ScrollView
-        contentContainerStyle={web ? { padding: 36, paddingTop: 28, maxWidth: 760, width: '100%', alignSelf: 'center' } : { paddingTop: insets.top + 6, paddingHorizontal: 16, paddingBottom: bottom }}
+        contentContainerStyle={web ? (isPhoneBrowser ? stripStyles.phonePage : stripStyles.page) : { paddingTop: insets.top + 6, paddingHorizontal: 16, paddingBottom: bottom }}
         refreshControl={web ? undefined : <RefreshControl {...pull} tintColor={colors.textDim} />}>
         <PageTitle title="To-do" count={open || undefined} back />
 
@@ -101,67 +80,88 @@ export default function TodoScreen() {
           </View>
         ) : null}
 
-        {ordered.map(({ track, notes, points }) => (
-          <View key={track.id} style={{ marginBottom: web ? 18 : 16 }}>
-            <Touchable onPress={() => openSong(track)} style={styles.groupHead} accessibilityLabel={`Open ${track.title}`}>
-              <Cover title={track.title} url={track.coverUrl} size={web ? 24 : 28} radius={5} />
-              <Text numberOfLines={1} style={styles.groupTitle}>
-                {track.title}
-              </Text>
-              <ChevronRight size={web ? 13 : 16} color={colors.textFaint} strokeWidth={2} />
-            </Touchable>
-            {notes.map((n) => (
-              <TodoRow key={n.id} note={n} track={track} from={versions[track.id]?.find((v) => v.id === n.versionId)} />
-            ))}
-            {points.map((p) => (
-              <Touchable key={p.key} onPress={() => openSong(track)} hint="Open the song" style={styles.row}>
-                <Tick
-                  done={p.done}
-                  onPress={() => {
-                    setTicked((s) => new Set(s).add(p.key));
-                    void setPointDone(track, p, !p.done);
-                  }}
-                />
-                <Text style={[styles.body, { flex: 1, minWidth: 0 }, p.done && styles.done]}>{p.text}</Text>
-              </Touchable>
-            ))}
-          </View>
+        {ordered.map(({ track, notes, points }, i) => (
+          <Song
+            key={track.id}
+            first={!i}
+            track={track}
+            notes={notes}
+            points={points}
+            versionOf={versionOf}
+            onPoint={(p) => {
+              setTicked((s) => new Set(s).add(p.key));
+              void setPointDone(track, p, !p.done);
+            }}
+          />
         ))}
       </ScrollView>
     </View>
   );
 }
 
-const isOlder = (n: Note, track: Track) => !!n.versionId && n.versionId !== track.currentVersion?.id;
-
-/** `from`: the version it was made on, when that's an older one. */
-function TodoRow({ note, track, from }: { note: Note; track: Track; from?: TrackVersion }) {
-  const older = isOlder(note, track);
-  const version = older ? from : track.currentVersion;
-  const grid = gridOf(version);
-  const done = note.doneAt != null;
-  const time = note.general
-    ? ''
-    : grid
-    ? barText(grid, note.atMs / 1000, note.endMs != null ? note.endMs / 1000 : null)
-    : note.endMs != null ? `${formatDuration(note.atMs)}–${formatDuration(note.endMs)}` : formatDuration(note.atMs);
-  const extra = [older ? `On ${from ? versionTag(from) : 'an older version'}` : null, note.authorName].filter(Boolean).join(' · ');
+function Song({ track, notes, points, versionOf, first, onPoint }: { track: Track; notes: Note[]; points: TodoPoint[]; versionOf: (n: Note) => TrackVersion | undefined; first: boolean; onPoint: (p: TodoPoint) => void }) {
+  const [lit, setLit] = useState<string | null>(null);
+  const left = notes.filter((n) => n.doneAt == null).length + points.filter((p) => !p.done).length;
+  const status = track.parentId || track.status === 'none' ? null : TRACK_STATUSES.find((s) => s.id === track.status)?.label;
   return (
-    <Touchable onPress={() => (note.general ? openSong(track) : playAt(track, note, version ?? undefined))} onLongPress={() => openSong(track)} hint={note.general ? 'Open the song' : 'Play from here'} style={styles.row}>
-      <Tick done={done} onPress={() => void useTodos.getState().setDone(note, !done)} />
-      <View style={{ flex: 1, minWidth: 0 }}>
-        <Text style={[styles.body, done && styles.done]}>{note.body}</Text>
-        {extra ? <Text style={styles.meta}>{extra}</Text> : null}
-      </View>
-      <Text style={styles.time}>{time}</Text>
+    <SongStrip
+      track={track}
+      first={first}
+      lit={lit}
+      caption={[left ? `${left} left` : 'All done', status].filter(Boolean).join(' · ')}
+      marks={notes.filter((n) => !n.general).map((n) => ({ id: n.id, atMs: n.atMs, done: n.doneAt != null }))}>
+      {notes.map((n) => {
+        const version = versionOf(n);
+        const done = n.doneAt != null;
+        return (
+          <Row
+            key={n.id}
+            done={done}
+            where={whereText(n, version)}
+            text={n.body}
+            extra={[n.authorName, isOlder(n, track) ? `on ${version ? versionTag(version) : 'an older version'}` : null].filter(Boolean).join(' · ')}
+            onTick={() => void useTodos.getState().setDone(n, !done)}
+            onPress={() => hearNote(track, n, version)}
+            onLongPress={() => openSong(track)}
+            onPoint={(on) => setLit(on ? n.id : null)}
+          />
+        );
+      })}
+      {points.map((p) => (
+        <Row key={p.key} done={p.done} where="" text={p.text} onTick={() => onPoint(p)} onPress={() => openSong(track)} />
+      ))}
+    </SongStrip>
+  );
+}
+
+/** `where` empty: about the whole song, which then opens. */
+function Row({ done, where, text, extra, onTick, onPress, onLongPress, onPoint }: { done: boolean; where: string; text: string; extra?: string; onTick: () => void; onPress: () => void; onLongPress?: () => void; onPoint?: (on: boolean) => void }) {
+  const [hover, setHover] = useState(false);
+  const point = (on: boolean) => () => {
+    setHover(on);
+    onPoint?.(on);
+  };
+  return (
+    <Touchable onPress={onPress} onLongPress={onLongPress} onHoverIn={point(true)} onHoverOut={point(false)} hint={where ? 'Play from here' : 'Open the song'} style={[stripStyles.row, styles.row, hover && stripStyles.pointed]}>
+      <Tick done={done} onPress={onTick} />
+      <Text style={[stripStyles.where, styles.where, !where && { color: colors.textFaint }, done && { color: colors.textFaint }]}>{where || 'song'}</Text>
+      <Text style={[stripStyles.body, { flex: 1, minWidth: 0 }]}>
+        <Text style={done && styles.done}>{text}</Text>
+        {extra ? <Text style={{ color: colors.textFaint }}>{`  ·  ${extra}`}</Text> : null}
+      </Text>
+      {pointer && where ? (
+        <View style={{ height: 19, justifyContent: 'center', opacity: hover ? 1 : 0 }}>
+          <Play size={12} color={colors.textDim} fill={colors.textDim} />
+        </View>
+      ) : null}
     </Touchable>
   );
 }
 
 function Tick({ done, onPress }: { done: boolean; onPress: () => void }) {
-  const size = web ? 15 : 20;
+  const size = web ? 16 : 20;
   return (
-    <Touchable onPress={onPress} haptics hitSlop={{ top: 5, bottom: 5, left: 14, right: 10 }} accessibilityLabel={done ? 'Mark as not done' : 'Mark as done'} style={{ marginTop: web ? 1 : 0 }}>
+    <Touchable onPress={onPress} haptics hitSlop={{ top: 6, bottom: 6, left: 14, right: 8 }} accessibilityRole="checkbox" accessibilityState={{ checked: done }} accessibilityLabel={done ? 'Mark as not done' : 'Mark as done'} style={{ marginTop: web ? 1.5 : 0.5 }}>
       <View style={[styles.check, { width: size, height: size, borderRadius: size / 2 }, done && { backgroundColor: colors.textFaint, borderColor: colors.textFaint }]}>
         {done ? <Check size={size - 7} color={colors.bg} strokeWidth={3} /> : null}
       </View>
@@ -170,12 +170,8 @@ function Tick({ done, onPress }: { done: boolean; onPress: () => void }) {
 }
 
 const styles = StyleSheet.create({
-  groupHead: { flexDirection: 'row', alignItems: 'center', gap: web ? 9 : 10, paddingVertical: web ? 4 : 5 },
-  groupTitle: { flex: 1, fontFamily: fonts.semibold, fontSize: web ? 13 : 15, color: colors.text },
-  row: { flexDirection: 'row', gap: web ? 10 : 12, paddingVertical: web ? 4 : 5, paddingLeft: web ? 7 : 4 },
-  check: { borderWidth: 1.5, borderColor: TODO_COLOR, alignItems: 'center', justifyContent: 'center' },
-  body: { fontSize: web ? 13 : 15, lineHeight: web ? 18 : 20, color: colors.text },
-  done: { color: colors.textFaint, textDecorationLine: 'line-through' },
-  meta: { fontSize: web ? 11 : 12.5, color: colors.textFaint, marginTop: 1 },
-  time: { fontSize: web ? 11.5 : 13, lineHeight: web ? 18 : 20, color: colors.textFaint, fontVariant: ['tabular-nums'] },
+  row: { gap: 12, paddingVertical: web ? 6 : 8 },
+  where: { minWidth: web ? 58 : 64, lineHeight: web ? 19 : 21 },
+  check: { borderWidth: 1.5, borderColor: NOTE_COLOR, alignItems: 'center', justifyContent: 'center' },
+  done: { color: colors.textFaint, textDecorationLine: 'line-through', fontFamily: fonts.regular },
 });

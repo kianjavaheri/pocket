@@ -464,7 +464,7 @@ function PromptBody({
         placeholder={dialog.placeholder}
         onSubmitEditing={dialog.multiline ? undefined : submit}
         returnKeyType="done"
-        keyboardType={dialog.numeric ? "number-pad" : undefined}
+        keyboardType={dialog.numeric === "decimal" ? "decimal-pad" : dialog.numeric ? "number-pad" : undefined}
         multiline={dialog.multiline}
         style={
           dialog.multiline

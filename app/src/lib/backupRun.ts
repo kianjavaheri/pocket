@@ -133,8 +133,8 @@ export async function runBackup(disk: Disk, from: BackupSource, o: { today: stri
 }
 
 function describe({ song, versions, stems, notes }: BackupSong, index: Index, tagName: Map<string, string>) {
-  const version = (v: TrackVersion) => ({ version: v.versionNumber, label: v.label ?? undefined, name: v.name ?? undefined, file: index.files[v.id], bpm: v.bpm, key: v.key, lufs: v.lufs, addedOn: new Date(v.createdAt).toISOString() });
-  const { id, title, status, artist, album, genre, year, producer, vocalist, samples, notesText, notesBullets } = song;
+  const version = (v: TrackVersion) => ({ version: v.versionNumber, label: v.label ?? undefined, name: v.name ?? undefined, flares: v.flares?.length ? v.flares : undefined, file: index.files[v.id], bpm: v.bpm, key: v.key, lufs: v.lufs, addedOn: new Date(v.createdAt).toISOString() });
+  const { id, title, status, artist, album, genre, year, producer, vocalist, samples, favoriteAt, notesText, notesBullets } = song;
   const numbers = new Map(versions.map((v) => [v.id, v.versionNumber]));
   return {
     id,
@@ -142,6 +142,7 @@ function describe({ song, versions, stems, notes }: BackupSong, index: Index, ta
     status,
     tags: song.tagIds.map((x) => tagName.get(x)).filter(Boolean),
     ...{ artist, album, genre, year, producer, vocalist, samples, notesText, notesBullets },
+    favorite: !!favoriteAt,
     versions: versions.map(version),
     stems: stems.map((s) => ({ title: s.stem.title, files: s.files.map(version) })),
     notes: notes.map((n) => ({ atSeconds: n.general ? null : n.atMs / 1000, text: n.body, kind: n.kind, done: !!n.doneAt, version: n.versionId ? numbers.get(n.versionId) : undefined, by: n.authorName ?? undefined })),

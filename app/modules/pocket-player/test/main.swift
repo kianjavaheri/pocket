@@ -204,6 +204,82 @@ func restTest(_ url: URL, tol: Float) {
   allOk = compare("\(url.lastPathComponent) resumes after resting", h.out[0], Array(src[0][0..<fr(0.8)]), tol: tol) && slept && stayed && allOk
 }
 
+/// Slower and faster: how high it sounds, where it says it is, how loud, round a loop, and back at 1 the very samples of the file.
+func speedTest() {
+  let url = URL(fileURLWithPath: dir + "/tone.wav")
+  let fmt = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)!
+  do {
+    let f = try! AVAudioFile(forWriting: url, settings: [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 44100, AVNumberOfChannelsKey: 2, AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsNonInterleaved: false], commonFormat: .pcmFormatFloat32, interleaved: false)
+    let n = 44100 * 8
+    let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(n))!
+    buf.frameLength = AVAudioFrameCount(n)
+    for c in 0..<2 { for i in 0..<n { buf.floatChannelData![c][i] = Float(0.5 * sin(2 * Double.pi * 441 * Double(i) / 44100)) } }
+    try! f.write(from: buf)
+  }
+  func check(_ name: String, _ got: Double, _ want: Double, _ near: Double) {
+    let ok = abs(got - want) <= near
+    print("\(ok ? "PASS" : "FAIL") \(name): \(String(format: "%.3f", got)) (want \(String(format: "%.3f", want)))")
+    allOk = ok && allOk
+  }
+  func pitch(_ x: ArraySlice<Float>) -> Double {
+    var n = 0, first = 0, last = 0
+    for i in x.indices.dropFirst() where x[i - 1] < 0 && x[i] >= 0 { if n == 0 { first = i }; last = i; n += 1 }
+    return n < 2 ? 0 : Double(n - 1) / Double(last - first) * 44100
+  }
+  for (speed, keep) in [(0.5, false), (1.5, false), (0.8, true), (1.4, true)] {
+    let name = "\(speed)x\(keep ? ", pitch kept" : "")"
+    // What was on its way through the unit is still heard first.
+    let late = keep ? 0.043 + 0.048 * speed : 0
+    let h = Harness(rate: 44100)
+    h.player.setSpeed(speed, keepPitch: keep)
+    try! h.player.load(url, at: 1, loop: nil)
+    h.player.volume = 0.5
+    try! h.player.play()
+    h.render(2)
+    check("\(name) pitch", pitch(h.out[0][40_000...]), keep ? 441 : 441 * speed, 2)
+    check("\(name) loudness", Double(h.out[0][40_000...].max()!), 0.25, 0.01)
+    check("\(name) position", h.player.position, 1 + 2 * speed, 0.03)
+    h.player.seek(to: 2)
+    h.render(0.5)
+    check("\(name) position after a seek", h.player.position, 2 + 0.5 * speed - late, 0.02)
+    h.player.pause()
+    h.render(0.3)
+    let paused = h.player.position
+    try! h.player.play()
+    h.render(0.5)
+    check("\(name) paused and on", h.player.position, paused + 0.5 * speed - late, 0.02)
+    h.player.setLoop((3, 3.5))
+    h.player.seek(to: 3)
+    h.render(2)
+    check("\(name) round a loop", abs(h.player.position - 3 - (2 * speed - late).truncatingRemainder(dividingBy: 0.5)), 0, 0.02)
+    // While it plays: from one to the other, and back to as it is.
+    h.player.setLoop(nil)
+    h.player.seek(to: 1)
+    h.render(0.5)
+    h.player.setLoop(nil)
+    h.player.setSpeed(speed, keepPitch: !keep)
+    h.render(0.5)
+    h.player.setSpeed(1, keepPitch: !keep)
+    let at = h.player.position
+    check("\(name) changed while playing", at, 1 + speed - late, 0.02)
+    h.player.volume = 1
+    let before = h.out[0].count
+    h.render(0.5)
+    let from = Int((at * 44100).rounded())
+    allOk = compare("\(name) back at 1", Array(h.out[0][before...]), (from..<from + 22050).map { Float(0.5 * sin(2 * Double.pi * 441 * Double($0) / 44100)) }, tol: 2e-3) && allOk
+  }
+  // To the end.
+  let h = Harness(rate: 44100)
+  var ended = false
+  h.player.onEnded = { ended = true }
+  h.player.setSpeed(1.5, keepPitch: true)
+  try! h.player.load(url, at: 7, loop: nil)
+  try! h.player.play()
+  for _ in 0..<12 { h.render(0.1); RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
+  print("\(ended ? "PASS" : "FAIL") faster reports the end")
+  allOk = ended && allOk
+}
+
 extension AVAudioFile {
   var duration: Double { Double(length) / processingFormat.sampleRate }
 }
@@ -220,5 +296,6 @@ for (url, tol) in [(wav, Float(0)), (mp3, Float(1e-5)), (m4a, Float(1e-5))] {
   seekToEndTest(url)
 }
 restTest(wav, tol: 0)
+speedTest()
 print(allOk ? "ALL PASS" : "SOME FAILED")
 exit(allOk ? 0 : 1)

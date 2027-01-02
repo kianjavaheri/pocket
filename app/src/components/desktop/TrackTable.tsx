@@ -1,20 +1,21 @@
 // The desktop main-area song list: Library, a status, a tag, a collection, recently played.
 import { inkOn } from '@shared/design';
 import { producersOf, type Tag as TagType, type Track } from '@shared/types';
-import { router, usePathname } from 'expo-router';
-import { ArrowUpDown, Check, ChevronDown, ChevronUp, CircleCheck, Layers, ListPlus, MoreHorizontal, Play, Search, SquareArrowOutUpRight, SquarePlus, Tag, Trash2, UserRound, Volume2, X } from 'lucide-react-native';
+import { usePathname } from 'expo-router';
+import { ArrowUpDown, Check, ChevronDown, ChevronUp, CircleCheck, Layers, LayoutGrid, ListPlus, MoreHorizontal, Play, Search, Tag, Trash2, UserRound, Volume2, X } from 'lucide-react-native';
 import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
-import { FlatList, Pressable, StyleSheet, type TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, type TextInput, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { create } from 'zustand';
 
-import { openTrackActions } from '@/components/actions';
-import { awayLabel, explainAway } from '@/components/localSongs';
+import { awayLabel } from '@/components/localSongs';
 import { bulkDelete, bulkPlay, openBulkMenu, openBulkStatus, openBulkTags } from '@/components/bulk';
 import { openAddToCollection } from '@/components/collections';
 import { Cover } from '@/components/Cover';
 import { DownloadBadge } from '@/components/DownloadControl';
-import { Field, IconButton, Text } from '@/components/primitives';
+import { canFavorite, FavoriteButton, FavoriteMark } from '@/components/favorites';
+import { LookSwitch } from '@/components/LookSwitch';
+import { Field, IconButton, OnColor, Text } from '@/components/primitives';
 import { openPersonFilter, personFilterLabel, type RoleId, ROLES } from '@/components/producers';
 import { AddProducer, ProducerPill } from '@/components/ProducerPill';
 import { ShuffleButton } from '@/components/ShuffleButton';
@@ -24,18 +25,22 @@ import { bpmLabel, keyLabel, openBpmFilter, openKeyFilter } from '@/components/t
 import { statusInk, statusLabel, tempoKeyText } from '@/components/trackBits';
 import { modKey } from '@/lib/desktop';
 import { isPhoneBrowser } from '@/lib/device';
-import { type BpmRange, COLUMN_SORTS, fileType, filterTracks, inMenu, isDescending, type KeyFilter, moveTo, nextSort, type Sort, SORT_LABEL, sortChoices, type SortColumn, useSort } from '@/lib/libraryView';
+import { type BpmRange, COLUMN_SORTS, fileType, filterTracks, inCommon, inMenu, isDescending, type KeyFilter, longTime, moveTo, nextSort, type Sort, SORT_LABEL, sortChoices, type SortColumn, useListLook, useSort } from '@/lib/libraryView';
 import { useDownloads } from '@/stores/downloads';
 import { useLibrary } from '@/stores/library';
 import { usePlayer } from '@/stores/player';
 import { type SheetAction, ui, useUi } from '@/stores/ui';
 import { colors, fonts, formatDuration, playingBg } from '@/theme';
+import { over } from './coverColor';
 import { dom } from './dom';
-import { scrollAt, usePlace } from './place';
-import { arrowed, type Pointed, pointAt, pointAway, pointedRow, ROW_KEYS, rowKey } from './pointed';
-import { openTrackInNewTab, useTabs } from './tabs';
+import { Lines, type LinesRef } from './Lines';
+import { usePlace } from './place';
+import { arrowed, pointedRow, rowKey } from './pointed';
+import { rowOf, type SongItemProps, useSongItem } from './songItem';
+import { SongTile, TILE_PAD, tilesIn } from './SongTile';
+import { useTabs } from './tabs';
 import { usePalette } from './paletteStore';
-import { startTrackDrag, useTrackDrag, wasTrackDrag } from './trackDrag';
+import { useTrackDrag } from './trackDrag';
 
 const ROW_H = 48;
 
@@ -57,9 +62,14 @@ const SORT_ALL: Record<ListSort, string> = { manual: 'Custom order', ...SORT_LAB
 
 export interface TrackTableProps {
   title: string;
-  /** Shown left of the title (status dot, collection cover…). */
+  /** Shown left of the title (status dot…). */
   icon?: ReactNode;
+  /** A big cover instead, in the size there's room for, with its color behind the top of the page. */
+  cover?: (size: number) => ReactNode;
+  color?: string | null;
   subtitle?: string;
+  /** What all these songs have in common is said once, at the top, and a row only says what a page like this needs. */
+  brief?: boolean;
   tracks: Track[];
   /** They're someone's: with what that person did on them to filter and sort by. */
   personal?: string;
@@ -107,10 +117,10 @@ export function TrackTable(props: TrackTableProps) {
   // (On its way out the page is already another one.)
   const [path] = useState(now);
   const place = usePlace(path);
-  return <Table key={place} place={place} {...props} />;
+  return <Table key={place} place={place} path={path} {...props} />;
 }
 
-function Table({ place, title, icon, subtitle, tracks: given, personal, manual, onOrder, rowActions, actions, empty, footer, banner, bulkActions }: TrackTableProps & { place: string }) {
+function Table({ place, path, title, icon, cover, color, subtitle, brief, tracks: given, personal, manual, onOrder, rowActions, actions, empty, footer, banner, bulkActions }: TrackTableProps & { place: string; path: string }) {
   const globalSort = useSort((s) => s.sort);
   const [was] = useState(() => views.get(place) ?? PLAIN);
   const [manualSort, setManualSort] = useState<ListSort>(was.sort);
@@ -179,43 +189,45 @@ function Table({ place, title, icon, subtitle, tracks: given, personal, manual, 
     return m;
   }, [stems]);
   const hasTempoKey = given.some((t) => t.currentVersion?.bpm || t.currentVersion?.key);
-  const hasProducers = given.some((t) => t.producer);
-  const hasPeople = hasProducers || given.some((t) => t.vocalist || t.artist);
+  const same = useMemo(() => inCommon(given), [given]);
+  const said = brief ? same : null;
+  const hasProducers = !said?.producer && given.some((t) => t.producer);
+  const hasPeople = hasProducers || !!said?.producer || given.some((t) => t.vocalist || t.artist);
   const filtered = !!(query || bpm || musicalKey || person !== null || tagFilter || only);
   // Who produced them has a column as long as there's room (else it's beside the name). The others then
   // go a little sooner, so the name isn't what pays for it.
   const more = hasProducers ? 80 : 0;
   const cols = {
     producer: !hasProducers || width < 600 ? 0 : width < 860 ? 108 : width < 1060 ? 136 : 176,
-    type: width >= 900 + more,
-    added: width >= 820 + more,
+    type: brief ? sort.startsWith('type') && width >= 600 : width >= 900 + more,
+    added: brief ? (sort === 'added' || sort === 'oldest') && width >= 600 : width >= 820 + more,
     tempo: width >= 680 + more,
     status: width >= 500,
     /** Songs that don't say who produced them ask for it. */
     ask: hasProducers && !isPhoneBrowser,
+    saidProducer: !!said?.producer,
+    saidTags: said?.tagIds ?? NONE,
   };
   const small = width < 500;
-  const [start] = useState(() => {
-    const top = scrollAt(place);
-    const row = Math.floor(top / ROW_H);
-    return row > 0 && row < visible.length ? { row, top } : undefined;
-  });
-  const listRef = useRef<FlatList<Track>>(null);
-  const settled = useRef(!start);
-  /** The list itself starts at a whole row; the rest of the way before it's drawn. */
-  const settle = () => {
-    if (settled.current) return;
-    settled.current = true;
-    queueMicrotask(() => {
-      const el = listRef.current?.getScrollableNode() as HTMLElement | undefined;
-      if (el) el.scrollTop = start!.top;
-    });
-  };
+  const listRef = useRef<LinesRef>(null);
   const gutter = small ? 16 : 28;
   // What's left for the name decides how many tags show before "+2".
-  const nameWidth = width - gutter * 2 - 90 - cols.producer - (cols.status ? 92 : 0) - (cols.tempo ? 132 : 0) - (cols.type ? 56 : 0) - (cols.added ? 84 : 0);
+  const nameWidth = width - gutter * 2 - 90 - cols.producer - (cols.status ? 92 : 0) - (cols.tempo ? 132 : 0) - (cols.type ? 56 : 0) - (cols.added ? 84 : 0) - (isPhoneBrowser ? 0 : STAR_W);
   // What's left for the name and its tags, in steps so that resizing doesn't redraw every row for each pixel.
   const titleRoom = Math.floor((nameWidth - 96) / 16) * 16;
+
+  const [look, setLook] = useListLook(path);
+  const tiles = look.covers ? tilesIn(width - gutter * 2) : null;
+  const across = tiles?.count ?? 1;
+  /** The page from top to bottom: one or more songs on a line. */
+  const lines = useMemo(() => {
+    const all: { from: number; to: number }[] = [];
+    for (let i = 0; i < visible.length; i += across) all.push({ from: i, to: Math.min(visible.length, i + across) });
+    return all;
+  }, [visible, across]);
+  const lineH = tiles?.height ?? ROW_H;
+  const heights = useMemo(() => lines.map(() => lineH), [lines, lineH]);
+  const lineOf = (song: number) => Math.floor(song / across);
 
   // With shuffle on, this starts on a random song (and Next keeps picking at random).
   const playAll = () => {
@@ -272,21 +284,28 @@ function Table({ place, title, icon, subtitle, tracks: given, personal, manual, 
   const allPicked = !!visible.length && pickedIds.length === visible.length;
   const pickAll = () => setPicked(allPicked ? [] : visible.map((t) => t.id));
 
-  /** The arrow keys go to the song above or below the picked one. Without one: to the first or last you can see. */
-  const step = (by: 1 | -1) => {
-    const el = listRef.current?.getScrollableNode() as HTMLElement | undefined;
-    if (!el || !visible.length) return;
+  /** The arrow keys go to the song beside, above or below the picked one. Without one: to the first or last you can see. */
+  const step = (x: number, y: number) => {
+    const list = listRef.current;
+    if (!list || !visible.length) return;
     const at = visible.findIndex((t) => t.id === selected);
-    const inView = by > 0 ? Math.ceil(el.scrollTop / ROW_H) : Math.floor((el.scrollTop + el.clientHeight) / ROW_H) - 1;
-    const to = Math.max(0, Math.min(visible.length - 1, at < 0 ? inView : at + by));
+    let to = at + x;
+    if (at < 0) {
+      const [first, last] = list.inView();
+      const seen = lines.slice(first, last + 1);
+      const line = x + y > 0 ? seen[0] : seen[seen.length - 1];
+      to = line ? (x + y > 0 ? line.from : line.to - 1) : 0;
+    } else if (y) {
+      const now = lineOf(at);
+      const line = lines[now + y];
+      to = line ? Math.min(line.from + at - lines[now]!.from, line.to - 1) : at;
+    }
+    to = Math.max(0, Math.min(visible.length - 1, to));
     setSelected(visible[to]!.id);
     arrowed();
     // A button clicked before still has the focus, and would take Enter for itself.
     (document.activeElement as HTMLElement | null)?.blur();
-    // Just far enough to see all of it.
-    const top = to * ROW_H;
-    if (top < el.scrollTop) el.scrollTop = top;
-    else if (top + ROW_H > el.scrollTop + el.clientHeight) el.scrollTop = top + ROW_H - el.clientHeight;
+    list.show(lineOf(to));
   };
 
   // Enter (also with ⌘ or ⇧) is for the song you point at, else the picked one. S starts and ends select mode; in there ⌘A ticks everything and Escape leaves too.
@@ -318,11 +337,11 @@ function Table({ place, title, icon, subtitle, tracks: given, personal, manual, 
         e.preventDefault();
         e.stopPropagation(); // nor the button that was clicked last
         if (!e.repeat) rowKey(e, row);
-      } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !isPhoneBrowser && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+      } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp' || (tiles && (e.key === 'ArrowLeft' || e.key === 'ArrowRight'))) && !isPhoneBrowser && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
         // Something with arrow keys of its own.
         if (el?.closest('[role=slider],[role=listbox],[role=menu],select')) return;
         e.preventDefault();
-        step(e.key === 'ArrowDown' ? 1 : -1);
+        step(e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0, e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0);
       } else if (e.key === 'Escape') setSelected(null);
     };
     window.addEventListener('keydown', onKey, true);
@@ -331,22 +350,47 @@ function Table({ place, title, icon, subtitle, tracks: given, personal, manual, 
   const searching = searchOpen || !!query;
   /** Clicked once more it shows everything again. */
   const pickTag = (id: string) => setTag((t) => (t === id ? null : id));
+  /** Without the columns to click on. */
+  const otherSorts: Sort[] = [...(look.covers ? (['status', ...(hasTempoKey ? (['bpm', 'key'] as const) : []), ...(hasProducers ? (['producer'] as const) : [])] as const) : []), ...(look.covers || brief ? (['type'] as const) : [])];
   const head = (column: SortColumn) => ({ column, sort, onPress: () => setSort(nextSort(column, sort, manual)) });
 
-  return (
-    <View style={{ flex: 1 }} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
-      <View style={[styles.head, { paddingHorizontal: gutter }]}>
-        <Animated.View style={[styles.titleRow, enter]}>
-          {icon}
-          <View style={{ flex: 1, minWidth: 0 }}>
-            <Text numberOfLines={1} style={styles.title}>
-              {title}
+  const length = longTime(same.ms);
+  const about = subtitle ?? [`${given.length} ${given.length === 1 ? 'song' : 'songs'}`, length].filter(Boolean).join(' · ');
+  const coverSize = small ? 208 : 132;
+  /** On a phone a collection looks like an album, as in the app. */
+  const album = small && !!cover;
+  const lookSwitch = <LookSwitch covers={look.covers} onChange={(covers) => setLook({ covers })} />;
+
+  const heading = (
+    <>
+      <Animated.View style={[styles.titleRow, album ? styles.album : cover ? styles.coverRow : small ? styles.titleSmall : styles.titleBig, enter]}>
+        {cover?.(coverSize)}
+        {icon ? <View style={[styles.mark, small && { height: styles.nameSmall.lineHeight }]}>{icon}</View> : null}
+        <View style={album ? { alignItems: 'center', marginTop: 4 } : { flex: 1, minWidth: 0 }}>
+          <Text numberOfLines={cover ? 2 : 1} style={[styles.title, small && styles.nameSmall, album && { textAlign: 'center' }]}>
+            {title}
+          </Text>
+          <View style={[styles.about, album && { justifyContent: 'center' }]}>
+            <Text style={[styles.subtitle, !!color && { color: 'rgba(255,255,255,0.72)' }]}>
+              {about}
+              {said?.producer ? ` · Produced by ${said.producer}` : ''}
             </Text>
-            <Text style={styles.subtitle}>{subtitle ?? `${given.length} ${given.length === 1 ? 'song' : 'songs'}`}</Text>
+            {said?.tagIds.length ? <RowTags ids={said.tagIds} room={600} max={160} /> : null}
           </View>
-          {actions ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>{actions}</View> : null}
-        </Animated.View>
-        {banner}
+        </View>
+        {actions ? (
+          <OnColor value={!!color}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>{actions}</View>
+          </OnColor>
+        ) : null}
+        {small && !album ? lookSwitch : null}
+      </Animated.View>
+      {banner}
+    </>
+  );
+
+  const bar = (
+      <View style={{ paddingTop: 10 }}>
         {selecting ? (
           <BulkBar
             count={pickedIds.length}
@@ -450,15 +494,17 @@ function Table({ place, title, icon, subtitle, tracks: given, personal, manual, 
                 ui.actions({
                   title: 'Sort by',
                   actions: [
-                    ...[...(manual ? (['manual'] as const) : []), ...sortChoices(sort)].map((s) => ({ label: SORT_ALL[s], selected: !top && s === inMenu(sort), onPress: () => setSort(s) })),
+                    ...[...(manual ? (['manual'] as const) : []), ...sortChoices(sort), ...otherSorts.filter((s) => s !== sort)].map((s) => ({ label: SORT_ALL[s], selected: !top && s === inMenu(sort), onPress: () => setSort(s) })),
                     ...roles.map((r, i) => ({ label: r.first, separatorBefore: !i, selected: r === top, onPress: () => setFirst(r.id) })),
+                    ...(album ? [{ label: 'Show as covers', icon: <LayoutGrid {...ic} />, separatorBefore: true, selected: look.covers, onPress: () => setLook({ covers: !look.covers }) }] : []),
                   ],
                 })
               }
             />
+            {small ? null : lookSwitch}
           </View>
         )}
-        <View style={styles.colHead}>
+        {look.covers ? <View style={{ height: 6 }} /> : <View style={[styles.colHead, !!color && { borderBottomColor: 'rgba(255,255,255,0.1)' }]}>
           <Text style={[styles.colText, { width: NUM_W, textAlign: 'center' }]}>#</Text>
           <View style={[styles.colCell, { flex: 1, justifyContent: 'flex-start', paddingLeft: 52 }]}>
             <ColumnHead label="Title" {...head('title')} />
@@ -490,84 +536,98 @@ function Table({ place, title, icon, subtitle, tracks: given, personal, manual, 
               <ColumnHead label="Added" {...head('added')} />
             </View>
           ) : null}
+          {isPhoneBrowser ? null : <View style={{ width: STAR_W }} />}
           <View style={[styles.colCell, { width: 48 }]}>
             <ColumnHead caretFirst label="Time" {...head('time')} />
           </View>
           <View style={{ width: 30 }} />
-        </View>
+        </View>}
       </View>
-      <FlatList
-        data={visible}
-        keyExtractor={(t) => t.id}
-        // Every row's place is known, so a list can open where it was left (place.ts).
-        getItemLayout={(_, index) => ({ length: ROW_H, offset: ROW_H * index, index })}
-        initialScrollIndex={start?.row}
-        onContentSizeChange={settle}
-        ref={listRef}
-        renderItem={({ item, index }) => {
-          const row = (
-          <Row
-            track={item}
-            index={index}
-            list={visible}
-            cols={cols}
-            stemCount={stemCounts.get(item.id) ?? 0}
-            titleRoom={titleRoom}
-            tight={nameWidth < 300}
-            extra={rowActions?.(item, index)}
-            last={index === visible.length - 1}
-            onGap={onOrder && sort === 'manual' && !filtered && !selecting ? dropAt : undefined}
-            selected={selecting ? pickedIds.includes(item.id) : selected === item.id}
-            selecting={selecting}
-            onSelect={selecting ? toggle : setSelected}
-            onRange={selecting ? undefined : pickRange}
-            onTag={selecting || isPhoneBrowser ? undefined : pickTag}
-            onBulkMenu={selecting && pickedIds.length > 1 && pickedIds.includes(item.id) ? bulkMenu : undefined}
-          />
-          );
-          return isPhoneBrowser ? (
-            <SwipeToQueue id={item.id} off={selecting || !!item.onlyOn}>
-              {row}
-            </SwipeToQueue>
-          ) : (
-            row
-          );
-        }}
-        ListEmptyComponent={
-          loaded ? (
-            filtered ? (
-              <Text variant="caption" style={{ padding: 16 }}>
-                No songs match.
-              </Text>
-            ) : (
-              <View>{empty}</View>
-            )
-          ) : undefined
-        }
-        ListFooterComponent={<View>{footer}</View>}
-        contentContainerStyle={{ paddingHorizontal: gutter, paddingBottom: 28 }}
-        style={{ flex: 1 }}
+  );
+
+  const item = (i: number) => {
+    const track = visible[i]!;
+    return {
+      track,
+      index: i,
+      list: visible,
+      extra: rowActions?.(track, i),
+      selected: selecting ? pickedIds.includes(track.id) : selected === track.id,
+      selecting,
+      onSelect: selecting ? toggle : setSelected,
+      onRange: selecting ? undefined : pickRange,
+      onBulkMenu: selecting && pickedIds.length > 1 && pickedIds.includes(track.id) ? bulkMenu : undefined,
+    };
+  };
+
+  const drawLine = (n: number) => {
+    const l = lines[n]!;
+    if (tiles)
+      return (
+        <View style={[styles.tiles, { height: lineH }]}>
+          {visible.slice(l.from, l.to).map((t, i) => (
+            <SongTile key={t.id} width={tiles.width} {...item(l.from + i)} />
+          ))}
+        </View>
+      );
+    const at = item(l.from);
+    const row = (
+      <Row
+        {...at}
+        cols={cols}
+        stemCount={stemCounts.get(at.track.id) ?? 0}
+        titleRoom={titleRoom}
+        tight={nameWidth < 300}
+        last={l.from === visible.length - 1}
+        onGap={onOrder && sort === 'manual' && !filtered && !selecting ? dropAt : undefined}
+        onTag={selecting || isPhoneBrowser ? undefined : pickTag}
       />
-    </View>
+    );
+    return isPhoneBrowser ? (
+      <SwipeToQueue id={at.track.id} off={selecting || !!at.track.onlyOn}>
+        {row}
+      </SwipeToQueue>
+    ) : (
+      row
+    );
+  };
+
+  return (
+    <Lines
+      ref={listRef}
+      place={place}
+      heights={heights}
+      line={drawLine}
+      keyOf={(n) => visible[lines[n]!.from]!.id}
+      top={heading}
+      bar={bar}
+      behind={color ? <View pointerEvents="none" style={[styles.fade, album && { height: 350 }, { backgroundImage: topFade(color) } as object]} /> : null}
+      empty={
+        loaded ? (
+          filtered ? (
+            <Text variant="caption" style={{ padding: 16 }}>
+              No songs match.
+            </Text>
+          ) : (
+            empty
+          )
+        ) : null
+      }
+      footer={footer}
+      gutter={gutter}
+      onWidth={setWidth}
+    />
   );
 }
 
-/** What can be done with a row. Played, the rest of the list comes after it. */
-const rowOf = (list: Track[], index: number): Pointed => {
-  const { id, onlyOn } = list[index]!;
-  if (onlyOn) {
-    const why = () => explainAway(list[index]!);
-    return { open: why, behind: why, play: why };
-  }
-  return {
-    open: () => router.push(`/track/${id}`),
-    behind: () => openTrackInNewTab(id, false),
-    play: () => void usePlayer.getState().playTracks(list.map((t) => t.id), index, useUi.getState().path),
-  };
-};
+/** The color of a collection's cover, gone where its songs start. */
+const topFade = (color: string) => `linear-gradient(${[[0.62, 0], [0.5, 35], [0.3, 62], [0.1, 84], [0, 100]].map(([share, at]) => `${over(color, share!)} ${at}%`).join(', ')})`;
+const NONE: string[] = [];
 
 /** The song's number, or what takes its place. */
 const NUM_W = 28;
+/** The star, before the time. */
+const STAR_W = 30;
 const producerHead = (width: number) => (width < 130 ? 'Producer' : 'Produced by');
 
 const Row = memo(function Row({
@@ -587,100 +647,28 @@ const Row = memo(function Row({
   onRange,
   onTag,
   onBulkMenu,
-}: {
-  track: Track;
-  index: number;
-  list: Track[];
-  cols: { /** Its width; 0 without one. */ producer: number; type: boolean; added: boolean; tempo: boolean; status: boolean; ask: boolean };
+}: SongItemProps & {
+  cols: { /** Its width; 0 without one. */ producer: number; type: boolean; added: boolean; tempo: boolean; status: boolean; ask: boolean; /** What the top of the page says already, for all of them. */ saidProducer: boolean; saidTags: string[] };
   stemCount: number;
   /** How many tags to show before the rest become a number. */
   titleRoom: number;
   /** Little space for the name: smaller marks beside it. */
   tight: boolean;
-  extra?: SheetAction[];
   last: boolean;
-  /** Set when rows can be dragged into another order. */
-  onGap?: (id: string, gap: number) => void;
-  selected: boolean;
-  selecting: boolean;
-  onSelect: (id: string, range: boolean) => void;
-  onRange?: (id: string) => void;
   /** Clicking one of its tags shows only songs with that. */
   onTag?: (id: string) => void;
-  /** Set when this row is one of several picked songs: right-click acts on all of them. */
-  onBulkMenu?: () => void;
 }) {
-  const isCurrent = usePlayer((s) => s.queue[s.index]?.trackId === track.id);
-  const playing = usePlayer((s) => s.playing && s.queue[s.index]?.trackId === track.id);
+  const { events, hover, isCurrent, playing, away, play, menu } = useSongItem({ track, index, list, extra, onGap, selected, selecting, onSelect, onRange, onBulkMenu });
   const parent = useLibrary((s) => (track.parentId ? s.tracks.find((t) => t.id === track.parentId) : undefined));
-  const [hover, setHover] = useState(false);
   const v = track.currentVersion;
   const type = fileType(track);
-  const people = producersOf(track);
+  const people = cols.saidProducer ? [] : producersOf(track);
+  const tagIds = cols.saidTags.length ? track.tagIds.filter((id) => !cols.saidTags.includes(id)) : track.tagIds;
   // The name comes first: tags get what these leave.
   const prodMax = isPhoneBrowser || cols.producer || !people.length || titleRoom < 180 ? 0 : tight ? 84 : Math.min(190, Math.round(titleRoom * 0.4));
   const askHere = cols.ask && !cols.producer && !people.length && titleRoom >= 140;
   const prodWidth = askHere ? 40 : prodMax && Math.min(prodMax, 24 + (tight ? 0 : 30) + people.join(', ').length * 6) + 10;
 
-  const it = useMemo(() => rowOf(list, index), [list, index]);
-  const away = !!track.onlyOn;
-  const { open, behind, play } = it;
-  useEffect(() => {
-    if (!hover || selecting) return;
-    pointAt(it);
-    return () => pointAway(it);
-  }, [hover, selecting, it]);
-  const menu = () =>
-    away ? openTrackActions(track, { extra }) :
-    openTrackActions(track, {
-      withPlay: true,
-      play: { onPress: play, keys: ROW_KEYS.play },
-      extra: [
-        { label: 'Open', icon: <SquareArrowOutUpRight {...ic} />, onPress: open, keys: ROW_KEYS.open },
-        ...(isPhoneBrowser ? [] : [{ label: 'Open in background tab', icon: <SquarePlus {...ic} />, onPress: behind, keys: ROW_KEYS.behind }]),
-        ...(extra ?? []),
-      ],
-    });
-
-  const events = dom({
-    // Like Spotify: click picks, double-click plays, ⌘-click opens it in a tab behind this page (Enter or the menu's Open goes there).
-    // Dragging a row to the tab bar drops it into a group (or onto the strip as a tab).
-    // In select mode every click ticks the song (shift for a range).
-    onClick: (e: MouseEvent) => {
-      if (wasTrackDrag()) return;
-      if (selecting) {
-        if (e.shiftKey) window.getSelection()?.removeAllRanges();
-        onSelect(track.id, e.shiftKey);
-      } else if (isPhoneBrowser) {
-        // As in the app: a tap plays, and one on the song that's on opens it.
-        if (isCurrent) open();
-        else play();
-      } else if (e.detail === 2) play();
-      else if (e.detail === 1) {
-        if (e.shiftKey && onRange) {
-          window.getSelection()?.removeAllRanges();
-          onRange(track.id);
-        } else if (e.metaKey || e.ctrlKey) behind();
-        else onSelect(track.id, false);
-      }
-    },
-    onPointerDown: (e: PointerEvent) => {
-      if (!selecting && !isPhoneBrowser) startTrackDrag(e, track, onGap && ((gap) => onGap(track.id, gap)));
-    },
-    onAuxClick: (e: MouseEvent) => e.button === 1 && behind(),
-    onContextMenu: (e: MouseEvent) => {
-      e.preventDefault();
-      if (onBulkMenu) onBulkMenu();
-      else menu();
-    },
-    onMouseEnter: () => setHover(!isPhoneBrowser),
-    onMouseLeave: () => setHover(false),
-    // A row, not a button: it holds buttons of its own (play, options), and buttons can't nest.
-    role: 'row',
-    'aria-label': track.title,
-    'aria-selected': selecting ? selected : undefined,
-    dataSet: onGap ? { orderRow: index } : undefined,
-  });
   /** Where a dragged row would land: a line above this row, or below the last one. */
   const line = useTrackDrag((s) => (!onGap || s.gap == null ? null : s.gap === index ? 'above' : last && s.gap === index + 1 ? 'below' : null));
 
@@ -711,6 +699,7 @@ const Row = memo(function Row({
             <Text numberOfLines={1} style={{ flexShrink: 1, fontFamily: fonts.medium, fontSize: 13, color: isCurrent ? colors.on : colors.text }}>
               {track.title}
             </Text>
+            {isPhoneBrowser ? <FavoriteMark track={track} /> : null}
             <DownloadBadge track={track} size={12} />
             {stemCount ? (
               <View style={styles.chip}>
@@ -718,7 +707,7 @@ const Row = memo(function Row({
                 <Text style={styles.chipText}>{tight ? stemCount : stemCountLabel(stemCount)}</Text>
               </View>
             ) : null}
-            {track.tagIds.length ? <RowTags ids={track.tagIds} room={titleRoom - prodWidth - Math.min(track.title.length * 7.5, titleRoom * 0.55) - (stemCount ? (tight ? 40 : 70) : 0)} max={tight ? 72 : 120} onPick={onTag} /> : null}
+            {tagIds.length ? <RowTags ids={tagIds} room={titleRoom - prodWidth - Math.min(track.title.length * 7.5, titleRoom * 0.55) - (stemCount ? (tight ? 40 : 70) : 0)} max={tight ? 72 : 120} onPick={onTag} /> : null}
           </View>
           {parent || away ? (
             <Text numberOfLines={1} style={{ fontSize: 11, color: away ? colors.textDim : colors.textFaint, marginTop: 1 }}>
@@ -753,6 +742,11 @@ const Row = memo(function Row({
           {away ? '–' : fmtDate(track.createdAt)}
         </Text>
       ) : null}
+      {isPhoneBrowser ? null : (
+        <View style={{ width: STAR_W, alignItems: 'center' }}>
+          {canFavorite(track) && (track.favoriteAt || (hover && !selecting)) ? <FavoriteButton track={track} size={24} iconSize={14} color={colors.textDim} quiet /> : null}
+        </View>
+      )}
       <Text style={[styles.cell, { width: 48, fontVariant: ['tabular-nums'] }]}>{formatDuration(v?.durationMs)}</Text>
       <View style={{ width: 30, alignItems: 'flex-end' }}>
         {(hover || isPhoneBrowser) && !selecting ? (
@@ -976,10 +970,19 @@ const tagFade = { transitionProperty: 'background-color, color', transitionDurat
 const grow = { transitionProperty: 'flex-grow', transitionDuration: '240ms', transitionTimingFunction: 'cubic-bezier(.2,.8,.2,1)' } as object;
 
 const styles = StyleSheet.create({
-  head: { paddingHorizontal: 28, paddingTop: 22, userSelect: 'none', WebkitUserSelect: 'none' } as object,
-  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 14, marginBottom: 14 },
-  title: { fontFamily: fonts.bold, fontSize: 26, letterSpacing: -0.8, color: colors.text },
-  subtitle: { fontSize: 12.5, color: colors.textDim, marginTop: 2 },
+  titleRow: { flexDirection: 'row', gap: 14, userSelect: 'none', WebkitUserSelect: 'none' } as object,
+  titleBig: { alignItems: 'flex-end', paddingTop: 40, marginBottom: 10 },
+  titleSmall: { alignItems: 'flex-end', paddingTop: 34, marginBottom: 10 },
+  coverRow: { alignItems: 'flex-end', gap: 22, paddingTop: 22, marginBottom: 8 },
+  album: { flexDirection: 'column', alignItems: 'center', gap: 12, paddingTop: 22, marginBottom: 10 },
+  title: { fontFamily: fonts.bold, fontSize: 44, lineHeight: 50, letterSpacing: -1.5, color: colors.text },
+  /** Beside the name, in the middle of its small letters. */
+  mark: { alignSelf: 'flex-start', height: 50, paddingTop: 5, justifyContent: 'center' },
+  nameSmall: { fontSize: 30, lineHeight: 35, letterSpacing: -0.9 },
+  about: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 10, rowGap: 5, marginTop: 5 },
+  subtitle: { fontSize: 13, color: colors.textDim },
+  fade: { position: 'absolute', top: 0, left: 0, right: 0, height: 232 },
+  tiles: { flexDirection: 'row', marginHorizontal: -TILE_PAD },
   toolbar: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 10 },
   play: { width: 32, height: 32, borderRadius: 16, backgroundColor: colors.text, alignItems: 'center', justifyContent: 'center', marginRight: 2 },
   search: {

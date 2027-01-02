@@ -1,5 +1,5 @@
 import type { Context } from "hono";
-import { type PublicNote, type PublicShare, type Share, type Track, type TrackVersion, versionTag } from "../../../shared/types.ts";
+import { type PublicNote, type PublicShare, type Share, type Track, type TrackVersion, versionTagSaid } from "../../../shared/types.ts";
 import { type AppEnv, createRouter, fail, newId, now, originOf } from "../context.ts";
 import { hashPassword, hmac, randomToken, safeEqual, verifyPassword } from "../lib/crypto.ts";
 import { type Ctx, loadPacks, loadTracks, toVersion, type VersionRow } from "../lib/library.ts";
@@ -182,7 +182,7 @@ async function hasAccess(env: Env, s: ShareRow, key: string | undefined | null):
 }
 
 /** What's behind a link. Null when that was deleted. */
-async function filesOf(ctx: Ctx, s: ShareRow): Promise<{ title: string; files: { track: Track; version: TrackVersion; name: string }[] } | null> {
+async function filesOf(ctx: Ctx, s: ShareRow): Promise<{ title: string; /** The collection's own. */ coverUrl?: string | null; files: { track: Track; version: TrackVersion; name: string }[] } | null> {
 	if (s.ab_a && s.ab_b) {
 		const [song] = await loadTracks(ctx, s.user_id, s.target_id);
 		const { results } = await ctx.env.DB.prepare("SELECT * FROM track_versions WHERE id IN (?, ?) AND user_id = ? AND status = 'ready'").bind(s.ab_a, s.ab_b, s.user_id).all<VersionRow>();
@@ -192,7 +192,7 @@ async function filesOf(ctx: Ctx, s: ShareRow): Promise<{ title: string; files: {
 				const own = !v || v.track_id === song?.id ? song : (await loadTracks(ctx, s.user_id, v.track_id))[0];
 				if (!v || !own || !song) return null;
 				const version = await toVersion(ctx, v);
-				const tag = versionTag(version);
+				const tag = versionTagSaid(version);
 				return { track: { ...own, coverUrl: song.coverUrl }, version, name: own.id === song.id ? tag : own.versionCount > 1 ? `${own.title} ${tag}` : own.title };
 			}),
 		);
@@ -205,9 +205,9 @@ async function filesOf(ctx: Ctx, s: ShareRow): Promise<{ title: string; files: {
 	const byId = new Map(all.map((t) => [t.id, t]));
 	const files = (pack ? pack.trackIds : [s.target_id]).flatMap((id) => {
 		const track = byId.get(id);
-		return track?.currentVersion ? [{ track, version: track.currentVersion, name: versionTag(track.currentVersion) }] : [];
+		return track?.currentVersion ? [{ track, version: track.currentVersion, name: versionTagSaid(track.currentVersion) }] : [];
 	});
-	return files.length ? { title: pack ? pack.name : files[0]!.track.title, files } : null;
+	return files.length ? { title: pack ? pack.name : files[0]!.track.title, coverUrl: pack?.coverUrl, files } : null;
 }
 
 export type ResolvedShare = { state: "ok"; share: PublicShare; key: string } | { state: "locked" } | null;
@@ -222,7 +222,7 @@ export async function resolveShare(env: Env, origin: string, token: string, key?
 		filesOf({ env, origin }, s),
 	]);
 	if (!found) return null;
-	const { title, files } = found;
+	const { title, files, coverUrl = null } = found;
 	const keys = new Map<string, string>();
 	if (s.allow_download) {
 		const { results } = await env.DB.prepare(
@@ -238,6 +238,7 @@ export async function resolveShare(env: Env, origin: string, token: string, key?
 		share: {
 			kind: s.kind,
 			title,
+			coverUrl,
 			ownerName: owner?.display_name ?? "",
 			createdAt: s.created_at,
 			expiresAt: s.expires_at ?? null,
@@ -253,7 +254,7 @@ export async function resolveShare(env: Env, origin: string, token: string, key?
 						title: t.title,
 						artist: t.artist,
 						producer: t.producer ?? null,
-						version: s.show_version && !s.ab_a ? versionTag(v) : null,
+						version: s.show_version && !s.ab_a ? versionTagSaid(v) : null,
 						// Which version it is stays between us, unless it's to be shown.
 						name: s.ab_a ? name : t.title,
 						bpm: v.bpm,

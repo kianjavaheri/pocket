@@ -191,6 +191,11 @@ export function toggleMute(ids = get().sel) {
   const on = get().edit.clips.some((c) => ids.includes(c.id) && !c.muted);
   if (ids.length) setClips(ids, { muted: on || undefined });
 }
+/** The selected clips, or all of them. Dragging the slider is one step to undo. */
+export function setSpeed(ids: string[], speed: number, keepPitch: boolean) {
+  const e = get().edit;
+  change(E.setSpeed(e, ids, speed, keepPitch, sourceOf), undefined, `speed ${ids.join()}`);
+}
 /** To the layer below (or a new one), or back up. */
 export function shiftLayer(by: 1 | -1, ids = get().sel) {
   const { edit } = get();
@@ -231,16 +236,17 @@ export function paste(at: number) {
 /** A sample of the clip's file for a cut at `t` seconds of the track. `reach`: how far away a bar line pulls. */
 export function cutFrame(c: E.Clip, t: number, reach: number, playhead?: number): number {
   const s = sourceOf(c.src);
-  const time = c.in / s.rate + (t - c.at);
+  const speed = E.speedOf(c);
+  const time = c.in / s.rate + (t - c.at) * speed;
   const channels = channelsOf(s);
   // The iPhone leaves the sound on disk: it cuts right there, and the tiny fade at a cut keeps it from clicking.
   const quiet = (at: number) => (channels.length ? E.zeroNear(channels, at * s.rate, s.rate) : Math.round(at * s.rate));
   if (!reach) return Math.round(time * s.rate);
   if (get().snap) {
-    const line = E.linesNear(s, time, reach);
+    const line = E.linesNear(s, time, reach * speed);
     // Exactly on the bar: cuts there have to stay in time.
     if (line !== null) return Math.round(line * s.rate);
-    if (playhead !== undefined && Math.abs(playhead - t) < reach) return quiet(time + playhead - t);
+    if (playhead !== undefined && Math.abs(playhead - t) < reach) return quiet(time + (playhead - t) * speed);
   }
   return quiet(time);
 }
@@ -264,11 +270,11 @@ export function removeSilence(everywhere: boolean) {
     const near = (f: number) => Math.max(c.in, Math.min(c.out, E.zeroNear(channels, f, s.rate)));
     const found = E.soundIn(channels, c.in, c.out, s.rate, everywhere ? { db: -48, room: 0.08, gap: 0.5 } : { db: -60, room: 0.01 })
       .map(([a, b]) => [a === c.in ? a : near(a), b === c.out ? b : near(b)] as [number, number])
-      .filter(([a, b]) => b - a >= E.MIN_CLIP * s.rate);
+      .filter(([a, b]) => b - a >= E.MIN_CLIP * E.rateOf(c, sourceOf));
     const kept = found.reduce((n, [a, b]) => n + b - a, 0);
     // A hair less isn't worth a cut.
     if (c.out - c.in - kept < 0.02 * s.rate) continue;
-    cut += (c.out - c.in - kept) / s.rate;
+    cut += (c.out - c.in - kept) / E.rateOf(c, sourceOf);
     parts.set(c.id, found);
   }
   if (!parts.size) return ui.toast(everywhere ? 'No silence in there.' : 'No silence at the start or end.');

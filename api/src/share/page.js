@@ -96,6 +96,30 @@
 		if (ctx.state !== "running") ctx.resume().catch(() => {});
 		return ctx;
 	};
+	/** A decoded song faster or slower, with the pitch it has (shared/speed.ts). In between it lets the page draw. */
+	const atSpeed = async (song, speed) => {
+		let then = performance.now();
+		const channels = await Speed.stretch(
+			Array.from({ length: song.numberOfChannels }, (_, c) => song.getChannelData(c)),
+			song.sampleRate,
+			speed,
+			() => {
+				if (performance.now() - then < 12) return;
+				return new Promise((done) => {
+					const { port1, port2 } = new MessageChannel();
+					port1.onmessage = () => {
+						port1.close();
+						then = performance.now();
+						done();
+					};
+					port2.postMessage(0);
+				});
+			},
+		);
+		const audio = ctx.createBuffer(channels.length, channels[0].length, song.sampleRate);
+		channels.forEach((c, i) => audio.copyToChannel(c, i));
+		return audio;
+	};
 	/**
 	 * One player. It's an audio element, which starts right away; but that can't loop a part without a gap. So for a loop the
 	 * whole sound is decoded, and once that's done (`use`) it plays from memory, which can. To the rest of the page it's the same.
@@ -103,7 +127,14 @@
 	function deck(url, preload) {
 		const el = Object.assign(new Audio(), { preload });
 		if (url) el.src = url;
+		/** The whole song, decoded. */
+		let whole = null;
+		/** What it plays from in memory, and how much of the song a second of that is: with its pitch kept it's a longer or shorter one. */
 		let sound = null;
+		let scale = 1;
+		let stretched = null;
+		let later = 0;
+		let pace = { speed: 1, keep: false };
 		let node = null;
 		let vol = 1;
 		let going = false;
@@ -112,18 +143,18 @@
 		let since = 0;
 		let loop = null;
 		let again = false;
-		const round = () => loop ?? (again && sound ? { start: 0, end: sound.duration } : null);
+		const round = () => loop ?? (again && whole ? { start: 0, end: whole.duration } : null);
 		const now = () => {
 			if (!sound) return el.currentTime;
 			if (!going) return at;
-			const p = at + ctx.currentTime - since;
+			const p = at + (ctx.currentTime - since) * pace.speed;
 			const r = round();
-			return r && at < r.end && p >= r.end ? r.start + ((p - r.end) % (r.end - r.start)) : Math.min(p, sound.duration);
+			return r && at < r.end && p >= r.end ? r.start + ((p - r.end) % (r.end - r.start)) : Math.min(p, whole.duration);
 		};
 		const turn = () => {
 			const r = round();
 			node.source.loop = !!r;
-			if (r) [node.source.loopStart, node.source.loopEnd] = [r.start, r.end];
+			if (r) [node.source.loopStart, node.source.loopEnd] = [r.start / scale, Math.min(r.end / scale, sound.duration)];
 		};
 		const quiet = () => {
 			if (!node) return;
@@ -137,20 +168,56 @@
 		const start = (from) => {
 			quiet();
 			const source = Object.assign(ctx.createBufferSource(), { buffer: sound });
+			source.playbackRate.value = pace.speed / scale;
 			const gain = ctx.createGain();
 			source.connect(gain).connect(ctx.destination);
 			gain.gain.setValueAtTime(0, ctx.currentTime);
 			gain.gain.linearRampToValueAtTime(vol, ctx.currentTime + 0.006);
 			node = { source, gain };
 			turn();
-			source.start(0, from);
+			source.start(0, from / scale);
 			[at, since, going] = [from, ctx.currentTime, true];
 			source.onended = () => {
 				if (node?.source !== source) return;
-				[node, going, at] = [null, false, sound.duration];
+				[node, going, at] = [null, false, whole.duration];
 				d.onpause?.();
 				d.onended?.();
 			};
+		};
+		/** Goes on from memory, from where it is. */
+		const fromMemory = (audio, s, p) => {
+			if (sound === audio) return;
+			const playing = !d.paused;
+			[sound, scale, at] = [audio, s, p];
+			if (!playing) return;
+			start(p);
+			el.pause();
+		};
+		/** Back to the element. */
+		const fromFile = (p) => {
+			if (!sound) return;
+			const playing = going;
+			quiet();
+			[sound, scale, going] = [null, 1, false];
+			el.currentTime = p;
+			if (playing) el.play().catch(() => {});
+		};
+		/** With its pitch kept, the song at that speed has to be worked out first. Until then, and when nothing's looped, the element does it. */
+		const choose = (p = now()) => {
+			clearTimeout(later);
+			if (!whole) return;
+			const { speed } = pace;
+			if (!pace.keep || speed === 1) return fromMemory(whole, 1, p);
+			if (stretched?.speed === speed) return fromMemory(stretched.audio, speed, p);
+			fromFile(p);
+			if (!round()) return;
+			const song = whole;
+			later = setTimeout(async () => {
+				const audio = await atSpeed(song, speed);
+				if (whole !== song || !pace.keep || pace.speed !== speed) return;
+				stretched = { audio, speed };
+				choose();
+			}, 250);
 		};
 		const d = {
 			get currentTime() {
@@ -163,7 +230,7 @@
 				else at = to;
 			},
 			get duration() {
-				return sound?.duration ?? el.duration;
+				return sound ? whole.duration : el.duration;
 			},
 			get paused() {
 				return sound ? !going : el.paused;
@@ -173,7 +240,8 @@
 			},
 			set src(u) {
 				quiet();
-				[sound, going, at, loop] = [null, false, 0, null];
+				clearTimeout(later);
+				[whole, sound, stretched, scale, going, at, loop] = [null, null, null, 1, false, 0, null];
 				el.src = u;
 			},
 			set volume(v) {
@@ -183,7 +251,7 @@
 			async play() {
 				if (!sound) return el.play();
 				speakers();
-				if (!going) start(at >= sound.duration - 0.01 ? 0 : at);
+				if (!going) start(at >= whole.duration - 0.01 ? 0 : at);
 				d.onplay?.();
 			},
 			pause() {
@@ -201,26 +269,31 @@
 				if (node) {
 					[at, since] = [p, ctx.currentTime];
 					turn();
-				}
+				} else if (yes) choose();
 			},
 			/** Plays only this part (seconds), over and over. */
 			set loop(l) {
 				const p = now();
 				loop = l;
 				if (l && p >= l.end) return void (d.currentTime = l.start);
-				if (!node) return;
+				if (!node) return l && choose();
 				[at, since] = [p, ctx.currentTime];
 				turn();
 			},
-			/** Goes on from memory, from where it is. */
+			/** How fast, and whether the pitch stays. */
+			set pace(to) {
+				const p = now();
+				pace = to;
+				// (The first one is what it goes back to with every new song.)
+				el.defaultPlaybackRate = el.playbackRate = to.speed;
+				el.preservesPitch = el.webkitPreservesPitch = to.keep;
+				if (sound) [at, since] = [p, ctx.currentTime];
+				if (node && scale === 1) node.source.playbackRate.value = to.speed;
+				choose(p);
+			},
 			use(audio) {
-				if (sound) return;
-				const [p, playing] = [el.currentTime, !el.paused];
-				sound = audio;
-				at = p;
-				if (!playing) return;
-				start(el.currentTime);
-				el.pause();
+				whole ??= audio;
+				choose();
 			},
 			/** Until then: back to the start of the part, a little late. */
 			check: () => !sound && loop && !el.paused && el.currentTime >= loop.end - 0.01 && (el.currentTime = loop.start),
@@ -274,12 +347,15 @@
 			cur = i;
 			on().src = T[i].streamUrl;
 			line = 0;
+			setSpeed(1);
 			if (t != null) seek(t);
 			if (playing || t == null) play();
 			document.querySelectorAll(".row").forEach((r, j) => r.classList.toggle("on", j === i));
 			title();
-			$("art").replaceWith(Object.assign(document.querySelectorAll(".row .art")[i].cloneNode(true), { id: "art" }));
-			tint();
+			if (!D.ownArt) {
+				$("art").replaceWith(Object.assign(document.querySelectorAll(".row .art")[i].cloneNode(true), { id: "art" }));
+				tint();
+			}
 		}
 		const dl = $("dl");
 		if (dl) dl.href = T[i].downloadUrl;
@@ -309,10 +385,29 @@
 			// It sets off when the sound does.
 			[clock.going, clock.sound, clock.soundAt] = [false, on().currentTime, performance.now()];
 			if (!quiet) run();
+			card();
 		};
 		a.onloadedmetadata = () => a === on() && (ruler(), show());
 		a.ontimeupdate = () => (a.check(), a === on() && show());
 		a.onended = () => !D.ab && cur < T.length - 1 && (hear(cur + 1), play());
+	}
+	/** What the computer or phone shows about what's playing, and what its buttons do. */
+	const session = navigator.mediaSession;
+	const card = () => {
+		const t = T[cur];
+		if (session) session.metadata = new MediaMetadata({ title: t.title, artist: t.by, artwork: [{ src: new URL(t.coverUrl ?? D.cover ?? "/apple-touch-icon.png", location.href).href }] });
+	};
+	const buttons = { play, pause: () => on().pause(), seekto: (e) => seek(e.seekTime) };
+	if (D.pack) {
+		buttons.previoustrack = () => (cur && line < 3 ? hear(cur - 1) : seek(0));
+		buttons.nexttrack = () => cur < T.length - 1 && hear(cur + 1);
+	}
+	for (const [name, f] of Object.entries(buttons)) {
+		try {
+			session?.setActionHandler(name, f);
+		} catch {
+			// This browser doesn't have that one.
+		}
 	}
 	/**
 	 * Where the playhead is, in seconds. The sound's own clock goes in small steps, which shows close up: this goes evenly, and
@@ -335,7 +430,7 @@
 				if (sound !== clock.sound) [clock.sound, clock.soundAt, clock.going] = [sound, ms, true];
 				const stuck = ms - clock.soundAt > 200;
 				if (stuck) clock.going = false;
-				if (clock.going) line += passed;
+				if (clock.going) line += passed * speed;
 				const off = sound - line;
 				if (Math.abs(off) > 0.15) line = sound;
 				else if (clock.going || stuck) line += off * (1 - Math.exp(-passed / 0.25));
@@ -358,9 +453,75 @@
 		else if (e.key === "ArrowLeft") seek(on().currentTime - 5);
 		else if (e.key === "ArrowRight") seek(on().currentTime + 5);
 		else if (D.ab && /^[ab]$/i.test(e.key)) hear(e.key.toLowerCase() === "a" ? 0 : 1);
+		else if (D.ab && /^x$/i.test(e.key)) e.repeat || hear(cur ? 0 : 1);
 		else return;
 		e.preventDefault();
 	});
+
+	// ------------------------------------------------------------ faster and slower
+
+	let speed = 1;
+	let keep = store.get("pocket.keepPitch") === "1";
+	const panel = $("pace");
+	const [big, says, slider, ticks, keeping] = panel.children;
+	const [back, tempo] = big.children;
+	const typed = tempo.firstElementChild;
+	function setSpeed(to, kept = keep) {
+		[speed, keep] = [to, kept];
+		for (const a of players) a.pace = { speed, keep };
+		const text = Speed.speedText(speed);
+		const { bpm } = T[cur];
+		$("speed").setAttribute("aria-pressed", String(speed !== 1));
+		$("speed").setAttribute("aria-label", speed === 1 ? "Speed" : `Speed: ${text}`);
+		$("speed").lastElementChild.textContent = speed === 1 ? "Speed" : text;
+		back.firstElementChild.textContent = text;
+		back.setAttribute("aria-label", speed === 1 ? text : `${text}. Back to 1×`);
+		tip(back, speed === 1 ? "" : "Back to 1×");
+		tempo.hidden = !bpm;
+		if (bpm && document.activeElement !== typed) typed.value = Speed.bpmText(bpm * speed);
+		big.classList.toggle("on", speed !== 1);
+		says.textContent = Speed.speedSays(speed, keep, bpm);
+		slider.value = Speed.speedSpot(speed);
+		slider.setAttribute("aria-valuetext", text);
+		slider.style.setProperty("--at", `${Speed.speedSpot(speed) * 100}%`);
+		keeping.lastElementChild.setAttribute("aria-checked", String(keep));
+		keeping.querySelector("small").textContent = keep ? "Only the tempo changes" : "The pitch goes along, like on a tape";
+	}
+	// (Easy to get back to 1× with.)
+	slider.oninput = () => setSpeed(Math.abs(slider.value - 0.5) < 0.02 ? 1 : Speed.speedAt(Number(slider.value)));
+	[...big.querySelectorAll("span button")].forEach((b, i) => (b.onclick = () => setSpeed(Speed.tidySpeed(speed + (i ? 0.01 : -0.01)))));
+	back.onclick = () => setSpeed(1);
+	let was = 1;
+	typed.onfocus = () => {
+		was = speed;
+		typed.select();
+	};
+	typed.oninput = () => {
+		const to = Speed.speedFor(T[cur].bpm, Number(typed.value.replace(",", ".")));
+		setSpeed(to ?? was);
+		if (!to) says.textContent = `It can be ${Speed.bpmRange(T[cur].bpm)}`;
+	};
+	typed.onblur = () => setSpeed(speed);
+	typed.onkeydown = (e) => e.key === "Enter" && typed.blur();
+	[...ticks.children].forEach((b, i) => (b.onclick = () => setSpeed([0.5, 1, 2][i])));
+	keeping.lastElementChild.onclick = () => {
+		store.set("pocket.keepPitch", keep ? "0" : "1");
+		setSpeed(speed, !keep);
+	};
+	const open = (yes) => {
+		if (panel.hidden === !yes) return;
+		panel.hidden = !yes;
+		$("speed").setAttribute("aria-expanded", String(yes));
+		if (!yes) return;
+		const [b, row] = [$("speed"), panel.parentElement];
+		panel.style.left = `${Math.max(0, Math.min(b.offsetLeft - 8, row.clientWidth - panel.offsetWidth))}px`;
+		panel.style.top = `${b.offsetTop + b.offsetHeight + 6}px`;
+	};
+	$("speed").onclick = () => open(panel.hidden);
+	addEventListener("pointerdown", (e) => !panel.contains(e.target) && !$("speed").contains(e.target) && open(false));
+	addEventListener("keydown", (e) => e.key === "Escape" && open(false));
+	addEventListener("resize", () => open(false));
+	setSpeed(1);
 
 	// An iPhone doesn't let a page change the volume: its own buttons do that.
 	const test = new Audio();
@@ -466,7 +627,12 @@
 		from = Math.min(1 - span, Math.max(0, f));
 		const on = span < 1;
 		$("zoom").setAttribute("aria-pressed", String(on));
-		$("zoom").innerHTML = `${on ? D.icons.zoomOut : D.icons.zoomIn}<span>${on ? `${1 / span < 9.95 ? (1 / span).toFixed(1).replace(/\.0$/, "") : Math.round(1 / span)}×` : "Zoom"}</span>`;
+		const close = `${1 / span < 9.95 ? (1 / span).toFixed(1).replace(/\.0$/, "") : Math.round(1 / span)}×`;
+		$("zoom").innerHTML = `${on ? D.icons.zoomOut : D.icons.zoomIn}<span>${on ? close : "Zoom"}</span>`;
+		const [less, all, more] = $("step").children;
+		all.textContent = close;
+		less.disabled = all.disabled = !on;
+		more.disabled = span * dur() < CLOSEST * 1.001;
 		tip($("zoom"), on ? "Show the whole song" : `Zoom in. Or pinch, or hold ${KEY} and scroll`);
 		// Their room is always there, so nothing moves.
 		for (const e of [$("follow"), map]) e.classList.toggle("away", !on);
@@ -488,6 +654,16 @@
 		look(from + by * span, span);
 	};
 	$("zoom").onclick = () => (span < 1 ? look(0, 1) : look(line / (dur() || 1) - 0.125, Math.min(1, Math.max(0.25, CLOSEST / (dur() || 1)))));
+
+	/** Twice as close, or half. Where the song is stays where it is on the screen; when that's not shown, the middle does. */
+	const step = (by) => {
+		const f = (line / (dur() || 1) - from) / span;
+		zoom(by, f >= 0 && f <= 1 ? f : 0.5);
+	};
+	const [less, all, more] = $("step").children;
+	less.onclick = () => step(0.5);
+	all.onclick = () => look(0, 1);
+	more.onclick = () => step(2);
 
 	const decode = async (t, rate) => new OfflineAudioContext(1, 1, rate).decodeAudioData(await (await fetch(t.streamUrl)).arrayBuffer());
 
@@ -564,6 +740,7 @@
 		const at = drag ?? (long ? line / long : 0);
 		// Every line stands for a fixed bit of the song, so they stay the same while it moves along.
 		const all = Math.max(1, Math.floor(w / 4.5 / span));
+		const lines = new Path2D();
 		for (let i = Math.max(0, Math.floor(from * all) - 1); i < all; i++) {
 			const left = x(i / all);
 			if (left > w) break;
@@ -571,11 +748,24 @@
 			let v = 0;
 			for (let k = Math.floor((i / all) * p.length); k < Math.max(Math.floor((i / all) * p.length) + 1, Math.floor(((i + 1) / all) * p.length)); k++) v = Math.max(v, p[k] || 0);
 			const tall = Math.max(3, v * (h - 12));
-			c.fillStyle = i / all < at ? "#F2EFE6" : hover != null && i / all < out(hover) ? "rgba(255,255,255,.42)" : "rgba(255,255,255,.26)";
-			c.beginPath();
-			c.roundRect(left, mid - tall / 2, 2.6, tall, 1.3);
-			c.fill();
+			lines.roundRect(left, mid - tall / 2, 2.6, tall, 1.3);
 		}
+		/** The lines between two places. A line the song is in the middle of is filled that far. */
+		const fill = (color, a, b) => {
+			if (b <= a) return;
+			c.save();
+			c.beginPath();
+			c.rect(a, 0, b - a, h);
+			c.clip();
+			c.fillStyle = color;
+			c.fill(lines);
+			c.restore();
+		};
+		const played = Math.min(w, Math.max(0, x(at)));
+		const pointed = Math.max(played, hover == null ? 0 : hover * w);
+		fill("#F2EFE6", 0, played);
+		fill("rgba(255,255,255,.42)", played, pointed);
+		fill("rgba(255,255,255,.26)", pointed, w);
 		$("loop").hidden = !part || !long;
 		if (!long) return;
 		if (part) {
@@ -797,7 +987,7 @@
 		const t = T[i];
 		speakers();
 		if (dur() > (matchMedia("(pointer: coarse)").matches ? 420 : 900)) return;
-		const audio = await (t.decoding ??= decode(t, ctx.sampleRate)).catch(() => null);
+		const audio = t.sound ?? (await (t.decoding ??= decode(t, ctx.sampleRate)).catch(() => null));
 		delete t.decoding;
 		if (!audio || (!D.ab && i !== cur)) return;
 		t.sound = audio;
@@ -907,7 +1097,7 @@
 	async function tint() {
 		const t = T[cur];
 		let color = t.tint;
-		if (t.coverUrl) {
+		if (D.ownArt || t.coverUrl) {
 			try {
 				const img = $("art");
 				await img.decode();
@@ -1106,7 +1296,6 @@
 		if (!list) return;
 		const typed = replyBox()?.value;
 		const [here, general] = [notes.filter((n) => !n.general), notes.filter((n) => n.general)];
-		$("count").textContent = here.length || "";
 		$("gcount").textContent = general.length || "";
 		$("none").hidden = !!here.length;
 		$("general").hidden = !D.comments && !general.length;

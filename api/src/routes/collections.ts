@@ -176,6 +176,13 @@ packs.put("/:id/cover", async (c) => {
 	return c.json(await packJson(c, p.id));
 });
 
+packs.delete("/:id/cover", async (c) => {
+	const p = await ownedPack(c, c.req.param("id"));
+	await c.env.DB.prepare("UPDATE packs SET cover_key = NULL WHERE id = ?").bind(p.id).run();
+	c.executionCtx.waitUntil(deleteObjects(c.env.BUCKET, [p.cover_key]));
+	return c.json(await packJson(c, p.id));
+});
+
 // ---------------------------------------------------------------- songs that are only on one device
 
 export const deviceSongs = createRouter();
@@ -292,11 +299,15 @@ notes.get("/", async (c) => {
 /** What listeners wrote on shared links, newest first, and up to when the owner has seen them. */
 notes.get("/comments", async (c) => {
 	const userId = c.get("userId");
-	const [list, seen] = await c.env.DB.batch([
+	const [list, seen, threads] = await c.env.DB.batch([
 		c.env.DB.prepare("SELECT * FROM notes WHERE user_id = ? AND author_name IS NOT NULL ORDER BY created_at DESC LIMIT 100").bind(userId),
 		c.env.DB.prepare("SELECT comments_seen_at AS at FROM users WHERE id = ?").bind(userId),
+		c.env.DB.prepare(
+			`WITH roots AS (SELECT COALESCE(parent_id, id) AS id FROM (SELECT id, parent_id FROM notes WHERE user_id = ?1 AND author_name IS NOT NULL ORDER BY created_at DESC LIMIT 100))
+			 SELECT * FROM notes WHERE user_id = ?1 AND (id IN (SELECT id FROM roots) OR parent_id IN (SELECT id FROM roots)) ORDER BY created_at`,
+		).bind(userId),
 	]);
-	return c.json({ items: (list!.results as NoteRow[]).map(toNote), seenAt: (seen!.results as { at: number }[])[0]?.at ?? 0 } satisfies CommentNews);
+	return c.json({ items: (list!.results as NoteRow[]).map(toNote), threads: (threads!.results as NoteRow[]).map(toNote), seenAt: (seen!.results as { at: number }[])[0]?.at ?? 0 } satisfies CommentNews);
 });
 notes.post("/comments/seen", async (c) => {
 	const { at } = await body(c, z.object({ at: z.number().int().min(0) }));

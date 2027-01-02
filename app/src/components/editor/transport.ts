@@ -3,7 +3,9 @@ import * as E from '@shared/edit';
 
 import { isTouchBrowser } from '@/lib/device';
 import { usePlayer } from '@/stores/player';
+import { ui } from '@/stores/ui';
 import { sourceOf } from './sources';
+import { spedFor, spedNow } from './sped';
 import { clipAround, total, useEditor } from './store';
 
 /** A web view's connection to the speakers goes silent when it idles for long: a new one is made instead. */
@@ -68,13 +70,17 @@ function schedule(pos: number, until: number, at: number) {
     const to = Math.min(s.end, until);
     const { buffer, rate } = sourceOf(s.src);
     const node = c.createBufferSource();
-    node.buffer = buffer;
+    // With its pitch kept it comes from a file that was made for that, and plays as it is.
+    const kept = s.keepPitch ? spedNow(s.src, s.speed) : undefined;
+    node.buffer = kept ?? buffer;
+    const pace = kept ? 1 : s.speed;
+    node.playbackRate.value = pace;
     const gain = c.createGain();
     const when = (t: number) => at + t - pos;
     gain.gain.setValueAtTime(E.levelAt(s, from - s.at), when(from));
     for (const t of [s.at + s.fadeIn, s.end - s.fadeOut, s.end]) if (t > from) gain.gain.linearRampToValueAtTime(E.levelAt(s, t - s.at), when(t));
     node.connect(gain).connect(r.out);
-    node.start(when(from), s.in / rate + from - s.at, to - from);
+    node.start(when(from), s.in / (rate * (kept ? s.speed : 1)) + (from - s.at) * pace, (to - from) * pace);
     r.nodes.add(node);
     node.onended = () => {
       r.nodes.delete(node);
@@ -83,12 +89,30 @@ function schedule(pos: number, until: number, at: number) {
   }
 }
 
+/** Goes up with every play and pause: what was waiting for its sound gives up. */
+let turns = 0;
 export function play(from = position()) {
   const end = total();
   if (!end) return;
-  halt();
   const c = audio();
   void c.resume();
+  const mine = ++turns;
+  const wait = spedFor(useEditor.getState().edit);
+  if (wait) {
+    // Another speed: what's playing goes on until that can be heard.
+    if (!run) head = from;
+    if (!useEditor.getState().playing) useEditor.setState({ playing: true });
+    wait.then(
+      () => mine === turns && play(run ? position() : from),
+      (e: Error) => {
+        if (mine !== turns) return;
+        pause();
+        ui.toast(`That speed couldn’t be worked out. ${e.message}`);
+      },
+    );
+    return;
+  }
+  halt();
   const p = usePlayer.getState();
   if (p.playing && !p.elsewhere) p.toggle();
   const { loop } = useEditor.getState();
@@ -101,16 +125,16 @@ export function play(from = position()) {
   out.gain.setValueAtTime(0, at);
   out.gain.linearRampToValueAtTime(1, at + SOFT);
   out.connect(master!);
-  const mine: Run = (run = { out, nodes: new Set(), passes: [], heard: false });
+  const now: Run = (run = { out, nodes: new Set(), passes: [], heard: false });
   schedule(from, r.end, at);
   head = from;
   tick = setInterval(onTick, 60);
   if (!useEditor.getState().playing) useEditor.setState({ playing: true });
   // Waking the speakers takes a moment, and what moves along with it has to wait for that.
   const listen = () => {
-    if (run !== mine || !ctx) return;
+    if (run !== now || !ctx) return;
     if (ctx.currentTime - (ctx.outputLatency || 0) < at) return void requestAnimationFrame(listen);
-    mine.heard = true;
+    now.heard = true;
     if (isTouchBrowser) useEditor.setState((s) => ({ moved: s.moved + 1 }));
   };
   listen();
@@ -166,6 +190,7 @@ export function position(): number {
 
 export function pause() {
   if (!useEditor.getState().playing) return;
+  turns++;
   head = position();
   halt();
   rest();
@@ -190,6 +215,8 @@ export function setHead(t: number) {
 export const refresh = () => {
   if (!useEditor.getState().playing) {
     head = Math.min(head, total());
+    // Ready for when play is pressed.
+    spedFor(useEditor.getState().edit)?.catch(() => {});
     return;
   }
   const at = position();

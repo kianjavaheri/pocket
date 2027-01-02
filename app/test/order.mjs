@@ -30,7 +30,7 @@ await build({
     b.onLoad({ filter: /.*/, namespace: 'lib' }, (a) => ({ contents: a.path === 'react' ? 'export const useMemo = (f) => f();' : 'export const create = (f) => { const s = f(() => {}); return Object.assign(() => s, { setState() {}, getState: () => s }); };' }));
   } }],
 });
-const { filterTracks, moveTo, nextSort, sortChoices } = await import(pathToFileURL(out));
+const { filterTracks, moveTo, nextSort, sortChoices, inCommon, longTime } = await import(pathToFileURL(out));
 let pass = 0, fail = 0;
 const is = (what, got, want) => (JSON.stringify(got) === JSON.stringify(want) ? pass++ : (fail++, console.log(`FAIL ${what}\n  got  ${JSON.stringify(got)}\n  want ${JSON.stringify(want)}`)));
 
@@ -78,6 +78,11 @@ is('past the end', moveTo(list, 'a', 99), ['b', 'c', 'd', 'a']);
 is('same spot', moveTo(list, 'b', 1), list);
 is('not in it', moveTo(list, 'x', 0), list);
 is('untouched', list, ['a', 'b', 'c', 'd']);
+
+const tagged = (id, tagIds, producer) => ({ ...p(id, 'x.wav', producer), tagIds });
+const common = (list) => { const c = inCommon(list); return [c.producer, c.tagIds.join('')]; };
+is('in common', [common([tagged('a', ['1', '2'], 'Mia'), tagged('b', ['2'], 'Mia')]), common([tagged('a', ['1'], 'Mia'), tagged('b', ['2'], 'Jo')]), common([tagged('a', ['1'], 'Mia')])], [['Mia', '2'], [null, ''], [null, '']]);
+is('how long', [0, 20_000, 52 * 60_000, 64 * 60_000, 120 * 60_000].map(longTime), ['', 'Under a minute', '52 min', '1 h 4 min', '2 h']);
 
 console.log(`order: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

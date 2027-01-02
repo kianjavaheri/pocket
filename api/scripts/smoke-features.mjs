@@ -217,6 +217,18 @@ r = await api("PATCH", `/api/tracks/${trackId}`, { vocalist: " Nova, Remy ", sam
 assert(r.json.vocalist === "Nova, Remy" && r.json.samples === "Break from an old record\nRhodes loop", `vocals and samples ${r.text}`);
 r = await api("PATCH", `/api/tracks/${trackId}`, { vocalist: "" });
 assert(r.json.vocalist === null && r.json.samples, "vocalist cleared, samples stay");
+
+// Favorites: when it was starred, and the song stays where it is in the library.
+const beforeStar = (await api("GET", `/api/tracks/${trackId}`)).json;
+assert(beforeStar.favoriteAt === null, "no favorite to begin with");
+r = await api("PATCH", `/api/tracks/${trackId}`, { favoriteAt: 1767000000000 });
+assert(r.json.favoriteAt === 1767000000000 && r.json.updatedAt === beforeStar.updatedAt, `starred ${r.text}`);
+assert((await api("GET", "/api/library")).json.tracks.find((t) => t.id === trackId).favoriteAt === 1767000000000, "also in the library");
+r = await api("PATCH", `/api/tracks/${trackId}`, { title: beforeStar.title });
+assert(r.json.favoriteAt === 1767000000000, "another change leaves it");
+assert((await api("PATCH", `/api/tracks/${trackId}`, { favoriteAt: "yes" })).status === 400, "only a time");
+r = await api("PATCH", `/api/tracks/${trackId}`, { favoriteAt: null });
+assert(r.json.favoriteAt === null, "and off again");
 r = await api("PATCH", `/api/tracks/${trackId}`, { samples: "x".repeat(2001) });
 assert(r.status === 400, "samples have a limit");
 const [va, vb] = (await api("GET", `/api/tracks/${trackId}/versions`)).json.map((v) => v.id);
@@ -253,6 +265,22 @@ r = await api("GET", "/api/library");
 assert(by(trackId) === "Jared", `nobody listed twice: ${by(trackId)}`);
 await api("DELETE", `/api/tracks/${third.id}`);
 await api("DELETE", `/api/tracks/${binned.id}`);
+
+// --- flares on a version
+{
+	const [v] = (await api("GET", `/api/tracks/${trackId}/versions`)).json;
+	assert(Array.isArray(v.flares) && !v.flares.length, "no flares to begin with");
+	const at = `/api/tracks/${trackId}/versions/${v.id}`;
+	r = await api("PATCH", at, { flares: ["vocals", "vocals"], label: null });
+	assert(r.json.flares.join() === "vocals", `a flare, once: ${r.text.slice(0, 200)}`);
+	r = await api("PATCH", at, { name: "x" });
+	assert(r.json.flares.join() === "vocals", "another change leaves it");
+	assert((await api("PATCH", at, { flares: ["glitter"] })).status === 400, "only the known ones");
+	r = await api("GET", "/api/library");
+	assert(r.json.tracks.find((t) => t.id === trackId).currentVersion.flares.join() === "vocals", "also in the library");
+	r = await api("PATCH", at, { flares: [], name: null });
+	assert(!r.json.flares.length, "and off again");
+}
 
 // --- cleanup
 r = await api("DELETE", `/api/tracks/${trackId}`);

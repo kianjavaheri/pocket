@@ -31,10 +31,14 @@ export interface Engine {
   seek(seconds: number): void;
   setLoop(loop: EngineLoop | null): void;
   setVolume(volume: number): void;
+  /** How fast it plays from here on (1 = as it is), with the pitch kept or going along. Every position stays in the song's own seconds. */
+  setSpeed(speed: number, keepPitch: boolean): void;
   stop(): void;
   status(): Promise<{ position: number; playing: boolean }>;
   /** Where it is this instant, in seconds, for what can say so without waiting (not the phone). Null: nothing is loaded here. */
   now?(): number | null;
+  /** The seconds of the song that go by in a second. (Keeping the pitch takes a moment to work out: until then it's the speed from before.) */
+  pace?(): number;
   setNowPlaying(meta: NowPlaying, canNext: boolean, canPrevious: boolean): void;
   /** It should be making sound but the browser doesn't let it (nobody clicked in the page yet). */
   silenced?(): boolean;

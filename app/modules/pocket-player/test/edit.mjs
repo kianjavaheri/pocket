@@ -71,7 +71,7 @@ writeFileSync(f('cases.json'), JSON.stringify(cases));
 
 // swiftc only takes top-level code from a file called main.swift.
 cpSync(join(here, 'edit.swift'), f('main.swift'));
-execFileSync('xcrun', ['swiftc', '-O', '-suppress-warnings', '-o', f('test'), f('main.swift'), join(here, '../ios/EditMixer.swift')], { stdio: 'inherit', env: { ...process.env, DEVELOPER_DIR: process.env.DEVELOPER_DIR ?? '/Applications/Xcode.app/Contents/Developer' } });
+execFileSync('xcrun', ['swiftc', '-O', '-suppress-warnings', '-o', f('test'), f('main.swift'), join(here, '../ios/EditMixer.swift'), join(here, '../ios/EditSpeed.swift')], { stdio: 'inherit', env: { ...process.env, DEVELOPER_DIR: process.env.DEVELOPER_DIR ?? '/Applications/Xcode.app/Contents/Developer' } });
 try {
   execFileSync(f('test'), [dir], { stdio: 'inherit' });
 } catch {

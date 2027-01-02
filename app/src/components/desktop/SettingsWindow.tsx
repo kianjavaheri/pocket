@@ -34,6 +34,7 @@ import { type SettingsSection, ui, useUi } from '@/stores/ui';
 import { colors, fonts } from '@/theme';
 import { openMissing } from '../files/Missing';
 import { dom, noSelect } from './dom';
+import { Toggle } from './Toggle';
 import { type LastInGroup, setLastInGroup, useLastInGroup } from './lastInGroup';
 
 interface Item {
@@ -180,7 +181,7 @@ function useSections(): Section[] {
           ]
         : []),
       ...(isDesktop
-        ? [{ title: 'Appearance', items: [{ label: 'App icon', description: 'In the Dock or taskbar.', words: 'dark light logo', control: <AppIconPicker bare /> }] }]
+        ? [{ title: 'Appearance', items: [{ label: 'App icon', description: 'In the Dock or taskbar.', words: 'dark light mono white black logo', control: <AppIconPicker bare /> }] }]
         : []),
     ],
   };
@@ -611,17 +612,6 @@ function Select<T extends string>({ label, value, options, onChange }: { label: 
   );
 }
 
-function Toggle({ label, on, onChange }: { label: string; on: boolean; onChange: (on: boolean) => void }) {
-  return (
-    <Pressable
-      onPress={() => onChange(!on)}
-      {...dom({ role: 'switch', 'aria-checked': on, 'aria-label': label })}
-      style={[styles.toggle, { backgroundColor: on ? '#34C759' : '#3A3A40' }]}>
-      <View style={[styles.knob, { transform: [{ translateX: on ? 14 : 0 }] }]} />
-    </Pressable>
-  );
-}
-
 const popIn = {
   animationName: { from: { opacity: 0, transform: [{ scale: 0.98 }] }, to: { opacity: 1, transform: [{ scale: 1 }] } },
   animationDuration: '140ms',
@@ -676,6 +666,4 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surfaceHigh,
     cursor: 'default' as 'auto',
   },
-  toggle: { width: 34, height: 20, borderRadius: 10, padding: 2, cursor: 'default' as 'auto', transitionProperty: 'background-color', transitionDuration: '140ms' } as object,
-  knob: { width: 16, height: 16, borderRadius: 8, backgroundColor: '#FFFFFF', transitionProperty: 'transform', transitionDuration: '140ms' } as object,
 });

@@ -15,6 +15,8 @@ type Native = {
   seek(seconds: number): Promise<void>;
   setLoop(start: number | null, end: number | null): Promise<void>;
   setVolume(volume: number): Promise<void>;
+  /** 1: as it is. Not in older builds. */
+  setSpeed?(speed: number, keepPitch: boolean): Promise<void>;
   stop(): Promise<void>;
   status(): Promise<PlayerStatus>;
   setNowPlaying(meta: Record<string, string>, canNext: boolean, canPrevious: boolean): Promise<void>;
@@ -27,6 +29,8 @@ type Native = {
   editPause?(): Promise<number>;
   editStatus?(): Promise<{ position: number; playing: boolean }>;
   editWrite?(pieces: EditPiece[], rate: number, channels: number, bits: number, float: boolean, dest: string): Promise<void>;
+  /** A file faster or slower, as a WAV at `rate`. Not in older builds. */
+  editSpeed?(from: string, rate: number, speed: number, keepPitch: boolean, dest: string): Promise<void>;
   /** A WAV as a FLAC or an M4A, going by the name of `dest`. Not in older builds. */
   compress?(from: string, dest: string): Promise<void>;
   /** It stopped by itself: at the end, or for a call. */

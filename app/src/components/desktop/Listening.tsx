@@ -1,6 +1,6 @@
 // The listening screen on a computer: only a big cover and the controls, in place of the page and the live bar.
 // (On a phone: Listen.tsx.)
-import { matchedText, useMatchedDb } from '../LevelMatch';
+import { usePlayedAs } from '../LevelMatch';
 import { versionTitle } from '@shared/types';
 import { Pause, Play, SkipBack, SkipForward, X } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
@@ -14,6 +14,7 @@ import { useCurrentTrack, usePlayer } from '@/stores/player';
 import { colors, fonts } from '@/theme';
 import { Cover } from '../Cover';
 import { DevicesButton } from '../Devices';
+import { FavoriteButton } from '../favorites';
 import { useFromName } from '../fromName';
 import { RepeatButton, Seek } from '../Listen';
 import { IconButton, Text, Touchable } from '../primitives';
@@ -36,7 +37,7 @@ export function Listening() {
   // Nothing on: the song whose page this was opened from.
   const track = current ?? paged;
   const item = usePlayer((s) => (current ? s.queue[s.index] : undefined));
-  const matched = useMatchedDb();
+  const playedAs = usePlayedAs();
   const playing = usePlayer((s) => s.playing);
   const buffering = usePlayer((s) => s.buffering);
   const canNext = usePlayer((s) => s.upNext != null);
@@ -55,7 +56,7 @@ export function Listening() {
   const p = usePlayer.getState();
   const version = item?.version ?? track.currentVersion;
   /** It isn't played as it is: said in amber. */
-  const said = matched == null || !item ? null : matchedText(matched);
+  const said = item ? playedAs : null;
   const about = [track.artist, producerText(track), track.versionCount > 1 && version ? versionTitle(version) : null].filter(Boolean).join(' · ');
   const ink = (on: boolean) => (on ? colors.text : colors.textFaint);
 
@@ -76,9 +77,12 @@ export function Listening() {
             <Cover title={track.title} url={track.coverUrl} size={size} radius={12} />
           </Animated.View>
           <View style={{ width: wide, marginTop: 20 }}>
-            <Text numberOfLines={1} style={styles.title}>
-              {track.title}
-            </Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+              <Text numberOfLines={1} style={[styles.title, { flex: 1 }]}>
+                {track.title}
+              </Text>
+              <FavoriteButton track={track} size={34} iconSize={20} color={colors.textDim} />
+            </View>
             {/* Always there, so the controls stay where they are from song to song. */}
             <Text numberOfLines={1} style={[styles.about, said ? { color: colors.on } : null]}>
               {said || about || ' '}

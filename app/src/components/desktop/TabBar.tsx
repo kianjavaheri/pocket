@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, EyeOff, Layers, MoreHorizontal, Pin, PinOff, Plus, UserRound, X } from 'lucide-react-native';
+import { ChevronLeft, ChevronRight, EyeOff, Layers, MoreHorizontal, PanelLeft, Pin, PinOff, Plus, UserRound, X } from 'lucide-react-native';
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, TextInput, View } from 'react-native';
 
@@ -38,6 +38,7 @@ import {
   type TabGroup,
   pickGroup,
   toggleGroupCollapsed,
+  toggleSidebar,
   toggleTabBar,
   toggleTabSelected,
   trackIdOf,
@@ -50,10 +51,14 @@ import { type DropTarget, dropTarget, type StripSpan } from './tabDrop';
 import { useTrackDrag } from './trackDrag';
 
 export const TAB_BAR_HEIGHT = isDesktop ? 46 : 40;
-/** Where the macOS traffic lights end (they're placed in tauri.conf.json). */
-const TRAFFIC_LIGHTS_END = 74;
 /** The sidebar folded up (SidebarRail.tsx). */
 export const RAIL_W = 60;
+/** The sidebar's button: next to the window's own buttons on a Mac (tauri.conf.json places those), else in the middle of the rail. */
+const TOGGLE = 28;
+const TOGGLE_X = isMacDesktop ? 83 : (RAIL_W - TOGGLE) / 2;
+export const TOGGLE_END = TOGGLE_X + TOGGLE;
+/** Windows has its title bar right above. */
+const TOP_PAD = isDesktop && !isMacDesktop ? 4 : 0;
 
 const SLIDE_EASE = 'cubic-bezier(0.2, 0.8, 0.2, 1)';
 export const tabBarKeys = shiftKeys('B');
@@ -148,8 +153,8 @@ export function TabBar({ sidebarOpen }: { sidebarOpen: boolean }) {
     <>
       <View {...dom({ dataSet: { tabBar: '' }, 'aria-hidden': hidden && !stays })} style={[styles.shade, toCorner && { marginRight: -RAIL_W }, hidden && !stays && (styles.away as object), listening && (styles.atOnce as object)]}>
         <View style={[styles.bar, noSelect]} {...dragRegion}>
-          {/* The window's own buttons are wider than the rail under them. */}
-          {isMacDesktop && !sidebarOpen ? <View style={{ width: TRAFFIC_LIGHTS_END - RAIL_W }} {...dragRegion} /> : null}
+          {/* The window's own buttons and the sidebar's are wider than the rail under them. */}
+          {isMacDesktop && !sidebarOpen ? <View style={{ width: TOGGLE_END - RAIL_W - 4 }} {...dragRegion} /> : null}
           <View {...dragRegion} style={[styles.tabs, hidden && stays && ({ visibility: 'hidden' } as object)]}>
             <View style={styles.navArrows}>
               <IconButton label={`Back (${modKey}[)`} onPress={tabBack} size={26}>
@@ -235,6 +240,17 @@ export function TabBar({ sidebarOpen }: { sidebarOpen: boolean }) {
       {drag.pos && draggedGroup ? <PickedGroupGhost group={draggedGroup} count={draggedGroupCount} x={drag.pos.x} y={drag.pos.y} /> : null}
       <TrackDragGhost />
     </>
+  );
+}
+
+/** Opens and folds up the sidebar. Over everything, so it's in the same place whatever is under it. */
+export function SidebarButton({ open }: { open: boolean }) {
+  return (
+    <View style={styles.sidebarButton}>
+      <IconButton label={`${open ? 'Fold up' : 'Open'} the sidebar (${modKey}B)`} size={TOGGLE} onPress={() => toggleSidebar(open)}>
+        <PanelLeft size={16} color={colors.textDim} strokeWidth={1.8} />
+      </IconButton>
+    </View>
   );
 }
 
@@ -706,8 +722,8 @@ function GroupChip({ group, count, drop, drag }: { group: TabGroup; count: numbe
         { backgroundColor: group.color, opacity: hover ? 0.9 : 1 },
         { outlineStyle: 'none' } as object,
         emptyPill && { paddingHorizontal: 0, width: 30 },
-        picked && { boxShadow: `0 0 0 2px ${colors.bg}, 0 0 0 3.5px ${group.color}` },
-        drop && { transform: [{ scale: 1.05 }], boxShadow: `0 0 0 2px ${colors.bg}, 0 0 0 4px ${group.color}` },
+        picked && { boxShadow: `0 0 0 2px ${colors.panel}, 0 0 0 3.5px ${group.color}` },
+        drop && { transform: [{ scale: 1.05 }], boxShadow: `0 0 0 2px ${colors.panel}, 0 0 0 4px ${group.color}` },
       ]}>
       {group.name ? (
         <Text numberOfLines={1} style={[styles.chipText, noSelect]}>
@@ -1042,10 +1058,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 8,
     gap: 4,
-    paddingTop: isDesktop && !isMacDesktop ? 4 : 0,
+    paddingTop: TOP_PAD,
+    // The sidebar's color: together they're one frame around the page.
+    backgroundColor: colors.panel,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.border,
   },
+  sidebarButton: { position: 'absolute', left: TOGGLE_X, top: (TAB_BAR_HEIGHT + TOP_PAD - TOGGLE) / 2 },
   navArrows: { flexDirection: 'row', alignItems: 'center', gap: 0 },
   // Vertical room so a group's underline (below its tabs) isn't clipped by the scroller;
   // small right padding gives a drop spot after the last item while outside the strip cancels.
@@ -1068,7 +1087,7 @@ const styles = StyleSheet.create({
     cursor: 'default' as 'auto',
   },
   tabPinned: { minWidth: 0, gap: 6, paddingLeft: 9, paddingRight: 8 },
-  pinnedDot: { position: 'absolute', left: 21, top: 5, boxShadow: `0 0 0 1.5px ${colors.bg}` } as object,
+  pinnedDot: { position: 'absolute', left: 21, top: 5, boxShadow: `0 0 0 1.5px ${colors.panel}` } as object,
   tabActive: { backgroundColor: '#27272C' },
   tabPicked: { backgroundColor: '#1C1C20' },
   // Takes the spare room, so the close button always sits at the tab's right edge.

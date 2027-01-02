@@ -80,6 +80,42 @@ export function moveTo(ids: string[], id: string, index: number): string[] {
   return rest;
 }
 
+const LOOKS_KEY = 'pocket.listLooks';
+/** How a list looks: as rows or as covers. */
+export interface ListLook {
+  covers: boolean;
+}
+/** Every list (by its path) keeps its own look on this device, like the windows of a file manager. */
+const useLooks = create<{ looks: Record<string, Partial<ListLook>> }>(() => ({ looks: {} }));
+export function useListLook(path: string): [ListLook, (look: ListLook) => void] {
+  const covers = useLooks((s) => !!s.looks[path]?.covers);
+  const look = useMemo(() => ({ covers }), [covers]);
+  return [look, (to) => {
+    const looks = { ...useLooks.getState().looks, [path]: to };
+    useLooks.setState({ looks });
+    void kv.set(LOOKS_KEY, looks);
+  }];
+}
+void kv.get<Record<string, Partial<ListLook>>>(LOOKS_KEY).then((looks) => {
+  if (looks) useLooks.setState((s) => ({ looks: { ...looks, ...s.looks } }));
+});
+
+/** What all of these songs have in common, to say once above them. */
+export function inCommon(tracks: Track[]): { producer: string | null; tagIds: string[]; ms: number } {
+  const [first] = tracks;
+  const same = tracks.length > 1 && first ? first : null;
+  return {
+    producer: same?.producer && tracks.every((t) => t.producer === same.producer) ? same.producer : null,
+    tagIds: same ? same.tagIds.filter((id) => tracks.every((t) => t.tagIds.includes(id))) : [],
+    ms: tracks.reduce((n, t) => n + (t.currentVersion?.durationMs ?? 0), 0),
+  };
+}
+/** "52 min", "1 h 4 min". Empty when it isn't known. */
+export function longTime(ms: number): string {
+  const min = Math.round(ms / 60_000);
+  return !ms ? '' : min < 1 ? 'Under a minute' : min < 60 ? `${min} min` : `${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ''}`;
+}
+
 /** Inclusive whole-BPM range; min === max for an exact tempo. */
 export interface BpmRange {
   min: number;

@@ -161,6 +161,13 @@ export function useWaveView({ position, at, duration, version, held, pinned }: {
       if (can) setPart((p) => (p !== WHOLE && f >= p.from && f <= p.to ? p : place(f - span * 0.2, span)));
     },
     whole: () => setPart(WHOLE),
+    /** As close up as it goes. */
+    closest: can && (part.to - part.from) * duration < CLOSEST * 1.001,
+    /** Twice as close, or half. Where the song is stays where it is on the screen; when that's not shown, the middle does. */
+    step: (closer: boolean) => {
+      const f = (position / duration - part.from) / (part.to - part.from);
+      if (can) setPart((p) => zoomed(p, closer ? 2 : 0.5, follow || !(f >= 0 && f <= 1) ? 0.5 : f, duration));
+    },
     /** In, around where the song is, or all the way out. */
     toggle: () => setPart(on ? WHOLE : place(position / duration - 0.5 / STEP_IN, zoomed(WHOLE, STEP_IN, 0, duration).to)),
   };

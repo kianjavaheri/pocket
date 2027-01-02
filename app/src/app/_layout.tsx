@@ -22,6 +22,7 @@ import { startWatcher, stopWatcher } from '@/lib/exportWatcher';
 import { startFolderSongs, stopFolderSongs } from '@/lib/folderSongs';
 import { startLive, stopLive } from '@/lib/live';
 import { runPendingAction } from '@/lib/remoteActions';
+import { guardUpdates } from '@/lib/uiGuard';
 import { startWidgetSync } from '@/lib/widget';
 import { backfillLibrary } from '@/lib/waveforms';
 import { useAuth } from '@/stores/auth';
@@ -37,6 +38,8 @@ import { useUploads } from '@/stores/uploads';
 import { colors } from '@/theme';
 
 void SplashScreen.preventAutoHideAsync();
+// Reanimated has been loaded by the imports above.
+guardUpdates();
 
 const theme = {
   ...DarkTheme,

@@ -4,6 +4,7 @@ import { readWav } from '@shared/wav';
 import { Directory, File, Paths } from 'expo-file-system';
 
 import { convertToWav } from '../../modules/pocket-analysis';
+import { nativePlayer } from '../../modules/pocket-player';
 import { useDownloads } from '@/stores/downloads';
 import { engine } from './engine';
 import { extOf, fromUri, type UploadSource } from './source';
@@ -63,6 +64,20 @@ export async function atRate(uri: string, rate: number): Promise<{ uri: string; 
   try {
     const out = new File(dir, `${rate}.wav`);
     await convertToWav(uri, out.uri, 24, rate);
+    return { uri: out.uri, dispose: () => drop(dir) };
+  } catch (e) {
+    drop(dir);
+    throw e;
+  }
+}
+
+/** The same sound faster or slower, its pitch kept or going along. */
+export async function atSpeed(uri: string, rate: number, speed: number, keepPitch: boolean): Promise<{ uri: string; dispose: () => void }> {
+  if (!nativePlayer?.editSpeed) throw new Error('Update Pocket on this iPhone to change the speed.');
+  const dir = openDir();
+  try {
+    const out = new File(dir, `${speed}.wav`);
+    await nativePlayer.editSpeed(uri, rate, speed, keepPitch, out.uri);
     return { uri: out.uri, dispose: () => drop(dir) };
   } catch (e) {
     drop(dir);

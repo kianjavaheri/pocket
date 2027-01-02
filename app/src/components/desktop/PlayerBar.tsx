@@ -9,8 +9,9 @@ import { useCurrentTrack, usePlayer } from '@/stores/player';
 import { colors, fonts, formatDuration } from '@/theme';
 import { Cover } from '../Cover';
 import { DevicesButton, useElsewhere } from '../Devices';
+import { FavoriteButton } from '../favorites';
 import { useGlide } from '../glide';
-import { matchedText, useMatchedDb } from '../LevelMatch';
+import { usePlayedAs } from '../LevelMatch';
 import { ListenIcon } from '../ListenIcon';
 import { IconButton, Text, Touchable } from '../primitives';
 import { QueueButton } from '../QueueButton';
@@ -42,9 +43,9 @@ export function PlayerBar() {
   const p = usePlayer.getState();
   const has = !!track;
   const elsewhere = useElsewhere();
-  const matched = useMatchedDb();
+  const playedAs = usePlayedAs();
   /** Said in amber, instead of the artist. */
-  const said = elsewhere ?? (matched == null ? null : matchedText(matched));
+  const said = elsewhere ?? playedAs;
 
   const toggleFollow = () => {
     const turningOn = !usePlayer.getState().followPlayback;
@@ -91,12 +92,13 @@ export function PlayerBar() {
               {/* Only what the owner set (artist) and which version: nothing filler. */}
               {said || song || track.artist || track.versionCount > 1 ? (
                 <Text numberOfLines={1} style={{ fontSize: 11.5, color: said ? colors.on : colors.textDim, marginTop: 1 }}>
-                  {said ?? [song && `Stem of ${song.title}`, track.artist, track.versionCount > 1 && version ? `${versionTitle(version)}${version.label ? '' : ` of ${track.versionCount}`}` : null].filter(Boolean).join(' · ')}
+                  {said ?? [song && `Stem of ${song.title}`, track.artist, track.versionCount > 1 && version ? `${versionTitle(version)}${version.label || version.flares?.length ? '' : ` of ${track.versionCount}`}` : null].filter(Boolean).join(' · ')}
                 </Text>
               ) : null}
             </View>
           </Touchable>
         ) : null}
+        {track && width >= 600 ? <FavoriteButton track={track} size={30} iconSize={15} color={colors.textDim} /> : null}
         {width < 600 ? null : (
           <View style={styles.modeButtons}>
             <ModeButton
@@ -107,13 +109,6 @@ export function PlayerBar() {
               <Navigation size={14} color={followPlayback ? colors.on : colors.textDim} fill={followPlayback ? colors.on : 'none'} strokeWidth={1.9} />
             </ModeButton>
             <StayButton />
-            <ModeButton label={repeatLabel} tooltip={repeatTip} active={repeat !== 'off'} onPress={p.cycleRepeat}>
-              {repeat === 'one' ? (
-                <Repeat1 size={15} color={colors.on} strokeWidth={2.1} />
-              ) : (
-                <Repeat size={15} color={repeat === 'all' ? colors.on : colors.textDim} strokeWidth={repeat === 'all' ? 2.1 : 1.8} />
-              )}
-            </ModeButton>
           </View>
         )}
       </View>
@@ -136,8 +131,16 @@ export function PlayerBar() {
           <IconButton label="Next" hint={`Next  ${modKey}→`} onPress={p.next} size={30}>
             <SkipForward size={16} color={canNext ? colors.text : colors.textFaint} fill={canNext ? colors.text : colors.textFaint} />
           </IconButton>
-          {/* Balances shuffle so play stays centred. */}
-          {compact ? null : <View style={{ width: 30 }} />}
+          {/* (As wide as shuffle, so play is in the middle.) */}
+          {width < 600 ? null : (
+              <ModeButton label={repeatLabel} tooltip={repeatTip} active={repeat !== 'off'} onPress={p.cycleRepeat}>
+                {repeat === 'one' ? (
+                  <Repeat1 size={15} color={colors.on} strokeWidth={2.1} />
+                ) : (
+                  <Repeat size={15} color={repeat === 'all' ? colors.on : colors.textDim} strokeWidth={repeat === 'all' ? 2.1 : 1.8} />
+                )}
+              </ModeButton>
+          )}
         </View>
         {compact ? null : (
           <View style={styles.scrub}>

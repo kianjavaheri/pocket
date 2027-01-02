@@ -36,7 +36,7 @@ export function SharePreview({ p }: { p: Preview }) {
   const color = useCoverColor(p.cover) ?? '#3A3A3F';
   return (
     <View aria-hidden pointerEvents="none" importantForAccessibility="no-hide-descendants" accessibilityElementsHidden style={styles.page}>
-      <View style={[styles.top, { backgroundImage: coverFade(color) } as object]} />
+      <View style={[styles.top, { backgroundImage: coverFade(color, 0.36) } as object]} />
       <View style={{ gap: 25 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 11 }}>
           <Cover title={p.cover.title} url={p.cover.coverUrl} size={44} radius={7} />

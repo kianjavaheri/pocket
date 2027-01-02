@@ -343,6 +343,7 @@ export const local = {
     else if (p.status) Object.assign(track, { status: p.status, statusAuto: false });
     for (const k of ['artist', 'album', 'genre', 'producer', 'vocalist', 'samples'] as const) if (p[k] !== undefined) track[k] = p[k]?.trim() || null;
     if (p.year !== undefined) track.year = p.year;
+    if (p.favoriteAt !== undefined) track.favoriteAt = p.favoriteAt;
     const next = { ...rec, track };
     await commit(next);
     return toTrack(next);
@@ -529,6 +530,7 @@ export const local = {
     if (p.label !== undefined) next.label = p.label;
     if (p.name !== undefined) next.name = p.name;
     if (p.madeFor !== undefined) next.madeFor = p.madeFor;
+    if (p.flares) next.flares = p.flares;
     await commit({ ...rec, versions: rec.versions.map((x) => (x.id === versionId ? next : x)) });
     return toVersion(next);
   },
@@ -644,6 +646,7 @@ export const local = {
         producer: a.producer ?? b.producer,
         vocalist: a.vocalist ?? b.vocalist,
         samples: a.samples ?? b.samples,
+        favoriteAt: a.favoriteAt ?? b.favoriteAt,
         updatedAt: Date.now(),
       },
     };
@@ -687,6 +690,7 @@ export const local = {
         producer: null,
         vocalist: null,
         samples: null,
+        favoriteAt: null,
         parentId: null,
         suggestedParentId: null,
         createdAt: v.createdAt,

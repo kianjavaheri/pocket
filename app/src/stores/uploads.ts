@@ -310,7 +310,7 @@ export const useUploads = create<UploadsState>((set, get) => {
             cloudId = done.id;
             before += v.sizeBytes;
             newIds.set(v.id, done.duplicateOfVersion ? done.currentVersion!.id : versionId);
-            if (v.bpmManual || v.keyManual || v.bars || v.label || v.name || v.madeFor) await direct.patchVersion(cloudId, newIds.get(v.id)!, { ...(v.bpmManual ? { bpm } : {}), ...(v.keyManual ? { key } : {}), ...(v.bars ? { bars: v.bars } : {}), ...(v.label ? { label: v.label } : {}), ...(v.name ? { name: v.name } : {}), ...(v.madeFor ? { madeFor: v.madeFor } : {}) });
+            if (v.bpmManual || v.keyManual || v.bars || v.label || v.name || v.madeFor || v.flares?.length) await direct.patchVersion(cloudId, newIds.get(v.id)!, { ...(v.bpmManual ? { bpm } : {}), ...(v.keyManual ? { key } : {}), ...(v.bars ? { bars: v.bars } : {}), ...(v.label ? { label: v.label } : {}), ...(v.name ? { name: v.name } : {}), ...(v.madeFor ? { madeFor: v.madeFor } : {}), ...(v.flares?.length ? { flares: v.flares } : {}) });
           }
           if (!cloudId) throw new Error('This song has no file.');
           stopIfCancelled(job.ctrl.signal);
@@ -337,6 +337,7 @@ export const useUploads = create<UploadsState>((set, get) => {
             producer: t.producer,
             vocalist: t.vocalist,
             samples: t.samples,
+            ...(t.favoriteAt ? { favoriteAt: t.favoriteAt } : null),
           });
           await replaceInCollections(songId, cloudId);
           const versions = await api.versions(cloudId);

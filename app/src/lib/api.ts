@@ -28,6 +28,7 @@ import type {
   TrashItem,
   StorageUse,
   User,
+  VersionFlare,
 } from '@shared/types';
 // WinterCG fetch on native (supports binary bodies + streaming); plain browser fetch on web.
 import { fetch } from 'expo/fetch';
@@ -58,6 +59,8 @@ export interface TrackPatch {
   /** The same. */
   vocalist?: string | null;
   samples?: string | null;
+  /** Null: not a favorite. */
+  favoriteAt?: number | null;
 }
 
 export const API_URL = (process.env.EXPO_PUBLIC_API_URL ?? 'https://pocket.kianjavaheri911.workers.dev').replace(/\/$/, '');
@@ -139,6 +142,8 @@ export interface VersionPatch {
   name?: string | null;
   /** A stem's file: the version of the song it was made for. */
   madeFor?: string | null;
+  /** All of them (see VERSION_FLARES). */
+  flares?: VersionFlare[];
 }
 
 // Edits go through the outbox, so they aren't lost without a connection. They give up on a stalled one sooner.
@@ -287,6 +292,9 @@ export const api = {
   /** `to` takes the places `from` has in collections. `song`: about `to`, when that's only on this device. */
   replaceInCollections: async (from: string, to: string, song?: Track) =>
     (await request<{ packs: Collection[] }>('POST', '/api/device-songs/replace', { from, to, ...(song ? { song: { ...aboutSong(song), ...(await fromHere()) } } : {}) })).packs.map(whole),
+  uploadCollectionCover: async (id: string, body: Blob | Uint8Array, contentType: string) =>
+    whole(await request<Collection>('PUT', `/api/packs/${id}/cover`, undefined, { body, headers: { 'content-type': contentType }, timeoutMs: 120_000 })),
+  removeCollectionCover: async (id: string) => whole(await request<Collection>('DELETE', `/api/packs/${id}/cover`)),
   deleteCollection: (id: string) => request<void>('DELETE', `/api/packs/${id}`),
 
   createShare: (targetId: string, settings: ShareSettings = {}, kind: 'track' | 'pack' = 'track', /** Two versions to compare: a link of its own. */ ab?: [string, string]) =>

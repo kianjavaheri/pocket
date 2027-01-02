@@ -9,6 +9,7 @@ import { colors, fonts, formatDuration, playingBg } from '@/theme';
 import { openTrackActions } from './actions';
 import { Cover } from './Cover';
 import { DownloadBadge } from './DownloadControl';
+import { FavoriteMark } from './favorites';
 import { awayLabel, explainAway } from './localSongs';
 import { IconButton, Text, Touchable } from './primitives';
 import { RowTick, SelectionContext, usePicked, useSelecting } from './SelectMode';
@@ -62,6 +63,7 @@ export const TrackRow = memo(function TrackRow({
             <Text numberOfLines={1} style={{ flexShrink: 1, fontFamily: fonts.semibold, fontSize: 15, letterSpacing: -0.2, color: isCurrent ? colors.on : colors.text }}>
               {track.title}
             </Text>
+            <FavoriteMark track={track} />
             {playing ? <Volume2 size={14} color={colors.on} strokeWidth={2.2} /> : null}
           </View>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>

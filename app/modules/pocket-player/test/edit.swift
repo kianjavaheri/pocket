@@ -136,5 +136,49 @@ do {
   let f = try! AVAudioFile(forReading: high)
   check("96 kHz as an M4A", f.fileFormat.sampleRate == 48000 && abs(Double(f.length) / 48000 - 3) < 0.1, "\(f.fileFormat.sampleRate) \(f.length)")
 }
+do {
+  // Faster and slower: a tone for the pitch, and a hit every half second for the timing.
+  let rate = 44100.0
+  let n = Int(rate) * 8
+  let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)!
+  func write(_ name: String, _ sound: (Int) -> Float) -> URL {
+    let url = dir.appendingPathComponent(name)
+    let f = try! AVAudioFile(forWriting: url, settings: [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: 2, AVLinearPCMBitDepthKey: 24], commonFormat: .pcmFormatFloat32, interleaved: false)
+    let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n))!
+    buf.frameLength = AVAudioFrameCount(n)
+    for c in 0..<2 { for i in 0..<n { buf.floatChannelData![c][i] = sound(i) } }
+    try! f.write(from: buf)
+    return url
+  }
+  let tone = write("tone.wav") { Float(0.5 * sin(2 * Double.pi * 441 * Double($0) / rate)) }
+  let hits = write("hits.wav") { i in
+    let k = (i + Int(rate) / 4) % (Int(rate) / 2)
+    return k < 3000 ? Float(0.8 * sin(Double(k) * 0.35) * exp(-Double(k) / 300)) : 0
+  }
+  for (speed, keep, to) in [(0.5, false, 44100.0), (1.5, false, 48000), (0.8, true, 44100), (1.3, true, 48000), (2, true, 44100)] {
+    let name = "\(speed)x\(keep ? ", pitch kept" : "")"
+    let out = dir.appendingPathComponent("sped.wav")
+    try! EditSpeed.make(tone, to: out, rate: to, speed: speed, keepPitch: keep)
+    let x = samples(out)[0]
+    check("\(name): as long as it should be", x.count == Int((Double(n) / rate / speed * to).rounded()), "\(x.count)")
+    var (ups, first, last) = (0, 0, 0)
+    for i in Int(to / 2)..<(x.count - Int(to / 2)) where x[i - 1] < 0 && x[i] >= 0 { if ups == 0 { first = i }; last = i; ups += 1 }
+    let pitch = Double(ups - 1) / Double(last - first) * to
+    check("\(name): pitch", abs(pitch - (keep ? 441 : 441 * speed)) < 0.5, "\(pitch)")
+    let loud = x[Int(to / 2)..<(x.count - Int(to / 2))].max()!
+    check("\(name): as loud", abs(loud - 0.5) < 0.01, "\(loud)")
+    try! EditSpeed.make(hits, to: out, rate: to, speed: speed, keepPitch: keep)
+    let y = samples(out)[0]
+    var off: [Double] = []
+    for k in 1..<14 {
+      let t = (0.25 + 0.5 * Double(k)) / speed
+      // When it gets loud: keeping the pitch softens a hit this short, so next to its own loudest.
+      let near = Int((t - 0.1) * to)..<Int((t + 0.1) * to)
+      let top = near.map { abs(y[$0]) }.max()!
+      off.append(top > 0.15 ? Double(near.first { abs(y[$0]) > top * 0.5 }!) / to - t : 1)
+    }
+    check("\(name): hits are on time", off.allSatisfy { abs($0) < (keep ? 0.012 : 0.002) }, off.map { String(format: "%.1f", $0 * 1000) }.joined(separator: " "))
+  }
+}
 print("editor sound: \(passed) passed" + (failed > 0 ? ", \(failed) FAILED" : ""))
 exit(failed > 0 ? 1 : 0)

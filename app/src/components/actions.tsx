@@ -52,6 +52,7 @@ import { openShareSheet } from './ShareSheet';
 import { openSongInfo } from './SongInfo';
 import { collectionMenu, openAddToCollection } from './collections';
 import { closeTrackTab, useTabs } from './desktop/tabs';
+import { favoriteAction } from './favorites';
 import { awayLabel, DeviceIcon, keepOnlyHere, moveToCloud, offerMoveToCloud } from './localSongs';
 import { madeForOf, setMadeFor, type SongStem } from './songStems';
 import { makeOwnSong, mergeAsVersion, openMoveToSong, openTrack } from './stems';
@@ -103,6 +104,7 @@ export function openTrackActions(track: Track, opts: { withPlay?: boolean; /** H
     });
   }
   actions.push(
+    ...favoriteAction([track.id]),
     { label: web ? 'Add to collection' : 'Add to collection…', quick: 'Add to', icon: <ListPlus {...ic} />, submenu: () => collectionMenu([track.id]), onPress: () => openAddToCollection([track.id]), separatorBefore: true },
     { label: 'Tags', quick: 'Tags', icon: <TagIcon {...ic} />, submenu: () => tagMenu(track), onPress: () => openTagPicker(track) },
     // Stems have no status.

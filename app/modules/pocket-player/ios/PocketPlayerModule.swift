@@ -41,6 +41,7 @@ public class PocketPlayerModule: Module {
   /// What's loaded, to open it again if iOS resets its audio system.
   private var loadedURL: URL?
   private var loopRange: (Double, Double)?
+  private var speed = (1.0, false)
   private var restTimer: DispatchWorkItem?
   private var observers: [NSObjectProtocol] = []
   private var sessionReady = false
@@ -112,6 +113,13 @@ public class PocketPlayerModule: Module {
       self.player.volume = Float(max(0, min(1, volume)))
     }.runOnQueue(.main)
 
+    /// 1 is as it is. With `keepPitch` only the tempo changes, without it the pitch goes along like on a tape.
+    AsyncFunction("setSpeed") { (speed: Double, keepPitch: Bool) in
+      self.speed = (speed, keepPitch)
+      self.player.setSpeed(speed, keepPitch: keepPitch)
+      self.publishElapsed()
+    }.runOnQueue(.main)
+
     AsyncFunction("stop") {
       self.player.stop()
       self.player.rest()
@@ -168,6 +176,12 @@ public class PocketPlayerModule: Module {
       try await Task.detached(priority: .userInitiated) {
         try EditMixer(parts, rate: rate, channels: channels).write(to: to, bits: bits, float: float)
       }.value
+    }
+
+    /// A file faster or slower, as a WAV.
+    AsyncFunction("editSpeed") { (from: String, rate: Double, speed: Double, keepPitch: Bool, dest: String) async throws in
+      guard let file = URL(string: from), file.isFileURL, let to = URL(string: dest), to.isFileURL else { throw EditFailure("Not a local file: \(dest)") }
+      try await Task.detached(priority: .userInitiated) { try EditSpeed.make(file, to: to, rate: rate, speed: speed, keepPitch: keepPitch) }.value
     }
 
     AsyncFunction("compress") { (from: String, dest: String) async throws in
@@ -314,6 +328,7 @@ public class PocketPlayerModule: Module {
       self.watch = nil
       self.player = self.makePlayer()
       self.player.volume = volume
+      self.player.setSpeed(self.speed.0, keepPitch: self.speed.1)
       self.watchConfig()
       if let url = self.loadedURL { try? self.player.load(url, at: self.lastPosition, loop: self.loopRange) }
       self.stateChanged()
@@ -340,7 +355,7 @@ public class PocketPlayerModule: Module {
     guard !info.isEmpty else { return }
     info[MPMediaItemPropertyPlaybackDuration] = player.duration
     info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = player.position
-    info[MPNowPlayingInfoPropertyPlaybackRate] = player.isPlaying ? 1.0 : 0.0
+    info[MPNowPlayingInfoPropertyPlaybackRate] = player.isPlaying ? player.speed : 0.0
     MPNowPlayingInfoCenter.default().nowPlayingInfo = info
   }
 

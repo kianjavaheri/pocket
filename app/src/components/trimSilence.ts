@@ -69,8 +69,8 @@ function swap(trackId: string, from: TrackVersion, to: TrackVersion, by: number)
   const at = (x: number) => Math.min(Math.max(0, x + by), (to.durationMs ?? Infinity) / 1000);
   const loop = s.loop?.trackId === trackId ? { ...s.loop, start: at(s.loop.start), end: at(s.loop.end) } : null;
   const pinned = trackById(trackId)?.currentVersion?.id !== to.id;
-  const { from: list, shuffle, repeat, stayOnTrack } = s;
-  void s.take({ index: s.index, from: list, shuffle, repeat, stayOnTrack, queue: s.queue.map((q, i) => (i === s.index ? { ...q, version: to, pinned } : q)), position: at(s.position), loop: loop && loop.end - loop.start > 0.25 ? loop : null }, s.playing);
+  const { from: list, shuffle, repeat, stayOnTrack, sped } = s;
+  void s.take({ index: s.index, from: list, shuffle, repeat, stayOnTrack, sped, queue: s.queue.map((q, i) => (i === s.index ? { ...q, version: to, pinned } : q)), position: at(s.position), loop: loop && loop.end - loop.start > 0.25 ? loop : null }, s.playing);
 }
 
 let runs = 0;

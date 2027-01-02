@@ -22,7 +22,7 @@ const stubs = {
   '@/lib/engine': `const t = ${T}; const at = () => t.at + (t.playing ? (Date.now() - t.since) / 1000 : 0);
     export const engine = { load: async (s, p) => { t.playing = false; await new Promise((r) => setTimeout(r, 30)); t.on = s.id; t.at = p; return 100; }, play() { if (!t.playing) { t.since = Date.now(); t.playing = true; } }, pause() { t.at = at(); t.playing = false; },
     seek(s) { t.at = s; t.since = Date.now(); }, status: async () => ({ position: at(), playing: t.playing }), silenced: () => t.playing && !!t.muted, localFile: () => null, prepare: async () => {}, unlock() {},
-    stop() { t.playing = false; t.on = null; }, setLoop() {}, setVolume() {}, setNowPlaying() {}, onEnded(f) { t.end = f; }, onState() {}, onRemote(f) { t.remote = f; } };`,
+    stop() { t.playing = false; t.on = null; }, setLoop() {}, setVolume() {}, setSpeed() {}, setNowPlaying() {}, onEnded(f) { t.end = f; }, onState() {}, onRemote(f) { t.remote = f; } };`,
   '@/lib/backfill': 'export const backfillAnalysis = async () => null;',
   '@/lib/fileBars': 'export const fillBars = async () => null;',
   '@/lib/history': 'export const markPlayed = () => {};',

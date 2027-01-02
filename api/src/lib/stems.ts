@@ -65,7 +65,8 @@ export async function mergeTracks(DB: D1Database, bucket: R2Bucket, into: Row, s
 				   year = COALESCE(year, (SELECT year FROM tracks WHERE id = ?2)),
 				   producer = COALESCE(producer, (SELECT producer FROM tracks WHERE id = ?2)),
 				   vocalist = COALESCE(vocalist, (SELECT vocalist FROM tracks WHERE id = ?2)),
-				   samples = COALESCE(samples, (SELECT samples FROM tracks WHERE id = ?2))
+				   samples = COALESCE(samples, (SELECT samples FROM tracks WHERE id = ?2)),
+				   favorite_at = COALESCE(favorite_at, (SELECT favorite_at FROM tracks WHERE id = ?2))
 				 WHERE id = ?1`,
 			).bind(target.id, s.id),
 			DB.prepare("DELETE FROM tracks WHERE id = ?").bind(s.id),
@@ -110,7 +111,7 @@ export async function sameAudio(bucket: R2Bucket, a: string, b: string): Promise
 	return !!x && !!y && x.size === y.size && x.etag === y.etag;
 }
 
-type VersionLite = { id: string; r2_key: string; bpm: number | null; bpm_manual: number; musical_key: string | null; key_manual: number; size_bytes: number; peaks: string; bars: string | null; label: string | null; name: string | null; made_for: string | null };
+type VersionLite = { id: string; r2_key: string; bpm: number | null; bpm_manual: number; musical_key: string | null; key_manual: number; size_bytes: number; peaks: string; bars: string | null; label: string | null; name: string | null; made_for: string | null; flares: string | null };
 
 /**
  * Delete versions of a track whose audio is identical to an earlier version, keeping the earlier one.
@@ -118,7 +119,7 @@ type VersionLite = { id: string; r2_key: string; bpm: number | null; bpm_manual:
  */
 async function dropDuplicateVersions(DB: D1Database, trackId: string, waitUntil: (p: Promise<unknown>) => void, bucket: R2Bucket): Promise<Map<string, string>> {
 	const { results } = await DB.prepare(
-		`SELECT id, r2_key, bpm, bpm_manual, musical_key, key_manual, size_bytes, peaks, bars, label, name, made_for FROM track_versions
+		`SELECT id, r2_key, bpm, bpm_manual, musical_key, key_manual, size_bytes, peaks, bars, label, name, made_for, flares FROM track_versions
 		 WHERE track_id = ? AND status = 'ready' AND peaks IS NOT NULL ORDER BY created_at, id`,
 	)
 		.bind(trackId)
@@ -144,6 +145,7 @@ async function dropDuplicateVersions(DB: D1Database, trackId: string, waitUntil:
 		if (d.key_manual) stmts.push(DB.prepare("UPDATE track_versions SET musical_key = ?, key_manual = 1 WHERE id = ? AND key_manual = 0").bind(d.musical_key, keep));
 		if (d.bars) stmts.push(DB.prepare("UPDATE track_versions SET bars = ?1 WHERE id = ?2 AND (bars IS NULL OR (json_extract(?1, '$.manual') = 1 AND json_extract(bars, '$.manual') IS NULL))").bind(d.bars, keep));
 		if (d.label || d.name) stmts.push(DB.prepare("UPDATE track_versions SET label = COALESCE(label, ?), name = COALESCE(name, ?) WHERE id = ?").bind(d.label, d.name, keep));
+		if (d.flares) stmts.push(DB.prepare("UPDATE track_versions SET flares = COALESCE(flares, ?) WHERE id = ?").bind(d.flares, keep));
 		if (d.made_for) stmts.push(DB.prepare("UPDATE track_versions SET made_for = COALESCE(made_for, ?) WHERE id = ?").bind(d.made_for, keep));
 		stmts.push(
 			DB.prepare("UPDATE track_versions SET made_for = ?1 WHERE made_for = ?2").bind(keep, d.id),

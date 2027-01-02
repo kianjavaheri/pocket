@@ -108,7 +108,7 @@ function ProjectRow({ p }: { p: Project }) {
 /** What's on its track, small. */
 function Shape({ p }: { p: Project }) {
   const by = new Map(p.sources.map((s) => [s.id, s]));
-  const seconds = (c: E.Clip) => (c.out - c.in) / (by.get(c.src)?.rate ?? 44100);
+  const seconds = (c: E.Clip) => (c.out - c.in) / ((by.get(c.src)?.rate ?? 44100) * E.speedOf(c));
   const per = 200 / (p.length || 1);
   const rows = E.lanesOf(p.edit);
   return (

@@ -16,6 +16,7 @@ import { type MenuDialog, type SheetAction, ui } from '@/stores/ui';
 import { colors, tints } from '@/theme';
 import { EditTags, saveFiles, withStems } from './actions';
 import { collectionMenu, openAddToCollection } from './collections';
+import { favoriteAction } from './favorites';
 import { moveToCloud } from './localSongs';
 import { patchAll, tracksOf } from './patchAll';
 import { Text, Touchable } from './primitives';
@@ -178,6 +179,7 @@ export function openBulkMenu(ids: string[], { extra = [], done }: { extra?: Shee
   const actions: SheetAction[] = [
     { label: `Play ${songs(n)}`, icon: <Play {...ic} />, onPress: () => bulkPlay(ids) },
     { label: 'Add to queue', icon: <QueueAddIcon {...ic} />, onPress: () => queueSongs(ids) },
+    ...favoriteAction(ids),
     { label: web ? 'Add to collection' : 'Add to collection…', quick: 'Add to', icon: <ListPlus {...ic} />, submenu: () => collectionMenu(ids), onPress: () => openAddToCollection(ids), separatorBefore: true },
     { label: web ? 'Tags' : 'Tags…', quick: 'Tags', icon: <TagIcon {...ic} />, submenu: () => bulkTagMenu(ids), onPress: () => openBulkTags(ids) },
     { label: web ? 'Status' : 'Status…', quick: 'Status', icon: <CircleDot {...ic} />, submenu: () => bulkStatusMenu(ids), onPress: () => openBulkStatus(ids) },

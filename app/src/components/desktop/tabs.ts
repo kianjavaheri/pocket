@@ -54,6 +54,8 @@ export interface ClosingTab {
 /** Tab ids created interactively (not restored), consumed once by TabBar for its slide-in animation. */
 export const openingTabs = new Set<string>();
 
+export type SidebarGroup = 'status' | 'tags' | 'collections';
+
 interface TabsState {
   tabs: WorkspaceTab[];
   groups: TabGroup[];
@@ -71,6 +73,8 @@ interface TabsState {
   closeAsked: string | null;
   sidebarOpen: boolean;
   sidebarWidth: number;
+  /** Groups in the sidebar that are folded up. In the narrow one they aren't there at all. */
+  folded: SidebarGroup[];
   /** The queue, at the right of the window. */
   queueOpen: boolean;
   queueWidth: number;
@@ -115,6 +119,7 @@ export const useTabs = create<TabsState>(() => ({
   closeAsked: null,
   sidebarOpen: true,
   sidebarWidth: SIDEBAR_DEFAULT,
+  folded: [],
   queueOpen: false,
   queueWidth: QUEUE_DEFAULT,
   versionsOpen: false,
@@ -216,8 +221,8 @@ function normalize(
 let restored = false;
 const save = () => {
   if (!restored) return; // don't clobber the saved session before it's been read
-  const { tabs, groups, order, active, place, sidebarOpen, sidebarWidth, queueOpen, queueWidth, versionsOpen, stemsOpen, tabsHidden } = useTabs.getState();
-  void kv.set(KEY, { tabs, groups, order, active, place, sidebarOpen, sidebarWidth, queueOpen, queueWidth, versionsOpen, stemsOpen, tabsHidden });
+  const { tabs, groups, order, active, place, sidebarOpen, sidebarWidth, folded, queueOpen, queueWidth, versionsOpen, stemsOpen, tabsHidden } = useTabs.getState();
+  void kv.set(KEY, { tabs, groups, order, active, place, sidebarOpen, sidebarWidth, folded, queueOpen, queueWidth, versionsOpen, stemsOpen, tabsHidden });
 };
 useTabs.subscribe(save);
 
@@ -259,6 +264,7 @@ export async function restoreTabs(): Promise<string | null> {
     restored: true,
     sidebarOpen: saved.sidebarOpen ?? true,
     sidebarWidth: clampSidebar(saved.sidebarWidth ?? SIDEBAR_DEFAULT),
+    folded: saved.folded ?? [],
     queueOpen: saved.queueOpen ?? false,
     queueWidth: clampQueue(saved.queueWidth ?? QUEUE_DEFAULT),
     versionsOpen: saved.versionsOpen ?? false,
@@ -268,6 +274,10 @@ export async function restoreTabs(): Promise<string | null> {
   const { path } = hereOf(useTabs.getState());
   return path !== HOME ? path : null;
 }
+
+/** `fold`: to say which way. */
+export const foldGroup = (id: SidebarGroup, fold = !useTabs.getState().folded.includes(id)) =>
+  useTabs.setState((s) => ({ folded: [...s.folded.filter((x) => x !== id), ...(fold ? [id] : [])] }));
 
 const go = (path: string) => router.push(path as '/');
 

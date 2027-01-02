@@ -15,7 +15,7 @@ const stubs = {
   '@/lib/storage': 'export const kv = { get: async (k) => (__t.store.has(k) ? JSON.parse(__t.store.get(k)) : null), set: async (k, v) => void __t.store.set(k, JSON.stringify(v)), remove: async (k) => void __t.store.delete(k) };',
   '@/lib/api': 'export const api = { versions: async (id) => __t.versions[id] ?? [] };',
   '@/lib/engine': `export const engine = { load: async (s, at) => { __t.engine.push([s.id, at, s.url]); __t.at = at; return 143; }, play() { __t.playing = true; }, pause() { __t.playing = false; }, seek(s) { __t.at = s; },
-    status: async () => ({ position: __t.at, playing: __t.playing }), localFile: () => null, prepare: async (s) => void __t.engine.push(['prepare', s.id]), unlock() {}, stop() {}, setLoop() {}, setVolume() {}, setNowPlaying() {}, onEnded() {}, onState() {}, onRemote() {} };`,
+    status: async () => ({ position: __t.at, playing: __t.playing }), localFile: () => null, prepare: async (s) => void __t.engine.push(['prepare', s.id]), unlock() {}, stop() {}, setLoop() {}, setVolume() {}, setSpeed() {}, setNowPlaying() {}, onEnded() {}, onState() {}, onRemote() {} };`,
   '@/lib/backfill': 'export const backfillAnalysis = async () => null;',
   '@/lib/fileBars': 'export const fillBars = async () => null;',
   '@/lib/history': 'export const markPlayed = () => {};',

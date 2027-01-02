@@ -1,5 +1,5 @@
 import type { Context } from "hono";
-import { AUDIO_EXTENSIONS, autoStatus, MAX_VERSION_LABEL, MAX_VERSION_NAME, stripAudioExt, titleFromFilename, titleKey } from "../../../shared/types.ts";
+import { AUDIO_EXTENSIONS, autoStatus, MAX_VERSION_LABEL, MAX_VERSION_NAME, stripAudioExt, titleFromFilename, titleKey, VERSION_FLARES } from "../../../shared/types.ts";
 import type { BarInfo, CompleteUploadResponse, CreateUploadResponse, SplitVersionResponse, UploadCheckResponse } from "../../../shared/types.ts";
 import { carryBars, MAX_MARKER_NAME, MAX_MARKERS, measuredBpm, roundBpm, sameLength, tidyMarkers } from "../../../shared/bars.ts";
 import { type AppEnv, createRouter, fail, newId, now, originOf } from "../context.ts";
@@ -456,6 +456,8 @@ tracks.patch("/:id", async (c) => {
 			vocalist: details,
 			samples: z.string().trim().max(2000).nullable().optional(),
 			year: z.number().int().min(1000).max(9999).nullable().optional(),
+			/** When it was starred (it may have waited for a connection); null when it isn't a favorite. */
+			favoriteAt: z.number().int().positive().nullable().optional(),
 			/** A status, or "auto" to hand it back to Pocket. */
 			status: z.enum(["idea", "wip", "mixing", "refining", "done", "none", "auto"]).optional(),
 			/** File under a song as a stem, or null: "this is its own song" (also dismisses a suggestion). */
@@ -508,6 +510,7 @@ tracks.patch("/:id", async (c) => {
 		if (value === undefined) continue;
 		stmts.push(DB.prepare(`UPDATE tracks SET ${field} = ? WHERE id = ?`).bind(value === "" ? null : value, t.id));
 	}
+	if (input.favoriteAt !== undefined) stmts.push(DB.prepare("UPDATE tracks SET favorite_at = ? WHERE id = ?").bind(input.favoriteAt, t.id));
 	if (input.title !== undefined) {
 		stmts.push(DB.prepare("UPDATE tracks SET title = ?, title_key = ? WHERE id = ?").bind(input.title, titleKey(input.title), t.id));
 	}
@@ -565,7 +568,7 @@ tracks.patch("/:id/versions/:versionId", async (c) => {
 	const t = await ownedTrack(c, c.req.param("id"));
 	const v = await ownedVersion(c, c.req.param("versionId"));
 	if (v.track_id !== t.id) fail(404, "not_found", "Version not found.");
-	const input = await body(c, z.object({ durationMs, peaks, analysis, bpm, key: musicalKey, bars, fileBars: bars, label: oneLine(MAX_VERSION_LABEL), name: oneLine(MAX_VERSION_NAME), madeFor: z.string().max(64).nullable().optional() }));
+	const input = await body(c, z.object({ durationMs, peaks, analysis, bpm, key: musicalKey, bars, fileBars: bars, label: oneLine(MAX_VERSION_LABEL), name: oneLine(MAX_VERSION_NAME), madeFor: z.string().max(64).nullable().optional(), flares: z.array(z.enum(VERSION_FLARES.map((f) => f.id))).max(20).optional() }));
 	const { DB } = c.env;
 	const stmts = [
 		DB.prepare("UPDATE track_versions SET duration_ms = COALESCE(?, duration_ms), peaks = COALESCE(?, peaks) WHERE id = ?").bind(
@@ -580,6 +583,7 @@ tracks.patch("/:id/versions/:versionId", async (c) => {
 	if (input.label !== undefined) stmts.push(DB.prepare("UPDATE track_versions SET label = ? WHERE id = ?").bind(input.label, v.id));
 	if (input.name !== undefined) stmts.push(DB.prepare("UPDATE track_versions SET name = ? WHERE id = ?").bind(input.name, v.id));
 	if (input.madeFor !== undefined) stmts.push(DB.prepare("UPDATE track_versions SET made_for = ? WHERE id = ?").bind(input.madeFor, v.id));
+	if (input.flares) stmts.push(DB.prepare("UPDATE track_versions SET flares = ? WHERE id = ?").bind(input.flares.length ? JSON.stringify([...new Set(input.flares)]) : null, v.id));
 	if (input.analysis) stmts.push(analysisUpdate(DB, v.id, input.analysis));
 	if (input.bpm !== undefined) {
 		// Clearing a typed tempo also clears analyzed_at so a client re-detects it.

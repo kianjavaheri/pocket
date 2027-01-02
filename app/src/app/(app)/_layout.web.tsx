@@ -5,6 +5,7 @@ import { StyleSheet, useWindowDimensions, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 
 import { dragRegion, installFocusStyle, installScrollbarStyle } from '@/components/desktop/dom';
+import { FAVORITES } from '@/components/favorites';
 import { PageFade } from '@/components/CoverFade';
 import { Palette } from '@/components/desktop/Palette';
 import { closePalette, openPalette, usePalette } from '@/components/desktop/paletteStore';
@@ -18,7 +19,7 @@ import { goTo, goToLibrary, importFiles, searchLibrary, Sidebar } from '@/compon
 import { SettingsWindow } from '@/components/desktop/SettingsWindow';
 import { RAIL_W, SidebarRail } from '@/components/desktop/SidebarRail';
 import { SidebarResizer } from '@/components/desktop/SidebarResizer';
-import { groupShortcut, TabBar } from '@/components/desktop/TabBar';
+import { groupShortcut, SidebarButton, TabBar } from '@/components/desktop/TabBar';
 import { PinnedHint } from '@/components/desktop/PinnedHint';
 import { TabsHandle } from '@/components/desktop/TabsHandle';
 import { installTooltips } from '@/components/desktop/tooltips';
@@ -195,6 +196,7 @@ function DesktopShell() {
         <QueueSide open={queueOpen} width={queueWidth} still={!!resizing} />
         {queueOpen ? <SidebarResizer queue width={queueWidth} max={width - PAGE_MIN - (sideOpen ? sidebarWidth : RAIL_W)} onResizing={dragEdge(true)} /> : null}
       </View>
+      <SidebarButton open={sideOpen} />
       {bar}
       <PinnedHint />
       <SettingsWindow />
@@ -253,7 +255,7 @@ function useTabSync(path: string) {
     pruneTabs((p) => {
       const [, kind, id] = p.split('/');
       if (kind === 'track') return !!findTrack(lib, id);
-      if (kind === 'collections' && id && id !== 'folders') return collections.some((c) => c.id === id);
+      if (kind === 'collections' && id && id !== 'folders' && id !== FAVORITES) return collections.some((c) => c.id === id);
       if (kind === 'tag') return tags.some((t) => t.id === id);
       return true;
     });

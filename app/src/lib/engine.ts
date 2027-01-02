@@ -92,6 +92,7 @@ export const engine: Engine = {
   seek: (s) => call(nativePlayer?.seek(s)),
   setLoop: (l) => call(nativePlayer?.setLoop(l?.start ?? null, l?.end ?? null)),
   setVolume: (v) => call(nativePlayer?.setVolume(v)),
+  setSpeed: (speed, keepPitch) => call(nativePlayer?.setSpeed?.(speed, keepPitch)),
   stop() {
     loads++;
     call(nativePlayer?.stop());

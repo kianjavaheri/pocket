@@ -189,22 +189,23 @@ fn device_name() -> String {
   name.trim().to_owned()
 }
 
-/// App icon choice. The bundle ships the dark tile; "light" swaps in the black-on-white one.
+/// App icon choice. The bundle ships the dark tile; "light" swaps in the black-on-white one, and "-mono" has
+/// the ball in the color of the ring instead of amber.
 #[tauri::command]
 fn set_app_icon(window: tauri::WebviewWindow, variant: String) {
   #[cfg(not(target_os = "macos"))]
   use tauri::Manager;
-  let light = variant == "light";
   #[cfg(target_os = "macos")]
   {
-    let _ = window.run_on_main_thread(move || macos_icon::apply(light));
+    let _ = window.run_on_main_thread(move || macos_icon::apply(&variant));
   }
   #[cfg(not(target_os = "macos"))]
   {
-    let bytes: &[u8] = if light {
-      include_bytes!("../icons/variants/win-light.png")
-    } else {
-      include_bytes!("../icons/variants/win-dark.png")
+    let bytes: &[u8] = match variant.as_str() {
+      "light" => include_bytes!("../icons/variants/win-light.png"),
+      "light-mono" => include_bytes!("../icons/variants/win-light-mono.png"),
+      "dark-mono" => include_bytes!("../icons/variants/win-dark-mono.png"),
+      _ => include_bytes!("../icons/variants/win-dark.png"),
     };
     if let Ok(image) = tauri::image::Image::from_bytes(bytes) {
       if let Some(tray) = window.app_handle().tray_by_id("main") {
@@ -216,7 +217,7 @@ fn set_app_icon(window: tauri::WebviewWindow, variant: String) {
     {
       let on = window.clone();
       let _ = window.run_on_main_thread(move || {
-        if let Err(e) = windows_icon::apply(&on, light) {
+        if let Err(e) = windows_icon::apply(&on, &variant) {
           log::warn!("app icon: {e}");
         }
       });
@@ -248,8 +249,13 @@ mod windows_icon {
 
   type Outcome<T> = Result<T, Box<dyn Error>>;
 
-  pub fn apply(window: &tauri::WebviewWindow, light: bool) -> Outcome<()> {
-    let bytes: &[u8] = if light { include_bytes!("../icons/variants/win-light.ico") } else { include_bytes!("../icons/icon.ico") };
+  pub fn apply(window: &tauri::WebviewWindow, variant: &str) -> Outcome<()> {
+    let bytes: &[u8] = match variant {
+      "light" => include_bytes!("../icons/variants/win-light.ico"),
+      "light-mono" => include_bytes!("../icons/variants/win-light-mono.ico"),
+      "dark-mono" => include_bytes!("../icons/variants/win-dark-mono.ico"),
+      _ => include_bytes!("../icons/icon.ico"),
+    };
     let file = keep(&window.app_handle().path().app_local_data_dir()?, bytes)?;
     let hwnd = window.hwnd()?;
     for (which, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
@@ -364,12 +370,15 @@ mod macos_icon {
 
   /// Dock icon while running, plus the bundle's Finder/Dock/Launchpad icon so it sticks when the
   /// app is closed. Dark clears the custom icon, falling back to the bundled one.
-  pub fn apply(light: bool) {
+  pub fn apply(variant: &str) {
     let Some(mtm) = MainThreadMarker::new() else { return };
-    let image = light.then(|| {
-      let data = NSData::with_bytes(include_bytes!("../icons/variants/mac-light.png"));
-      NSImage::initWithData(NSImage::alloc(), &data)
-    }).flatten();
+    let bytes: Option<&[u8]> = match variant {
+      "light" => Some(include_bytes!("../icons/variants/mac-light.png")),
+      "light-mono" => Some(include_bytes!("../icons/variants/mac-light-mono.png")),
+      "dark-mono" => Some(include_bytes!("../icons/variants/mac-dark-mono.png")),
+      _ => None,
+    };
+    let image = bytes.and_then(|b| NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(b)));
     let app = NSApplication::sharedApplication(mtm);
     unsafe { app.setApplicationIconImage(image.as_deref()) };
 

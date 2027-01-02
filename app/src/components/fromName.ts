@@ -11,6 +11,7 @@ export function useFromName(): string | null {
     if (from === '/') return 'Library';
     if (kind === 'recent') return 'Recently played';
     if (kind === 'files') return 'Files';
+    if (kind === 'collections' && id === 'favorites') return 'Favorites';
     if (kind === 'collections') return s.collections.find((c) => c.id === id)?.name ?? null;
     if (kind === 'tag') return s.tags.find((t) => t.id === id)?.name ?? null;
     if (kind === 'status') return TRACK_STATUSES.find((x) => x.id === id)?.label ?? null;

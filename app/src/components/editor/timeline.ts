@@ -2,6 +2,7 @@
 // clips with a title bar, slice / slip / mute tools, right-click deletes, Shift-drag copies, Ctrl-wheel zooms.
 import { barStart, gridOf } from '@shared/bars';
 import * as E from '@shared/edit';
+import { speedText } from '@shared/speed';
 import { ArrowDown, ArrowLeftToLine, ArrowRightToLine, ArrowUp, Copy, RotateCcw, Scissors, SlidersHorizontal, Trash2, Volume2, VolumeX, ZoomIn } from 'lucide-react-native';
 import { createElement } from 'react';
 
@@ -283,7 +284,7 @@ export class Timeline {
     for (const c of clips) {
       now.add(c.id);
       let v = this.shown.get(c.id);
-      if (!v) this.shown.set(c.id, (v = { at: c.at, lane: E.laneOf(c), alpha: this.last.some((p) => p.src === c.src && p.in <= c.in && p.out >= c.out && Math.abs(p.at + (c.in - p.in) / sourceOf(c.src).rate - c.at) < 0.001) ? 1 : 0, seen: true }));
+      if (!v) this.shown.set(c.id, (v = { at: c.at, lane: E.laneOf(c), alpha: this.last.some((p) => p.src === c.src && p.in <= c.in && p.out >= c.out && Math.abs(p.at + (c.in - p.in) / E.rateOf(c, sourceOf) - c.at) < 0.001) ? 1 : 0, seen: true }));
       v.lane = ease(v.lane, E.laneOf(c), 24, 0.005);
       if (held?.includes(c.id)) continue;
       v.at = this.drag?.kind === 'edge' ? c.at : ease(v.at, c.at, 22, 0.3 / this.zoom);
@@ -326,8 +327,7 @@ export class Timeline {
       const edge = Math.min(EDGE, w / 4);
       const fades = (tool === 'move' || tool === 'select') && w > 40 && y > top + TITLE - 2 && y < top + TITLE + 14 && (sel.includes(c.id) || (this.mouse && this.mouse.x >= a && this.mouse.x <= b));
       if (fades && x >= a && x <= b) {
-        const { rate } = sourceOf(c.src);
-        const long = (c.out - c.in) / rate;
+        const long = E.lengthOf(c, sourceOf);
         if (Math.abs(x - (a + clamp(c.fadeIn, 0, long) * this.zoom + 9)) < 8 && !(c.fadeIn === 0 && x < a + 3)) return { on: 'fadeIn', clip: c };
         if (Math.abs(x - (b - clamp(c.fadeOut, 0, long) * this.zoom - 9)) < 8 && !(c.fadeOut === 0 && x > b - 3)) return { on: 'fadeOut', clip: c };
       }
@@ -505,7 +505,7 @@ export class Timeline {
         const next = E.trimClip(base, d.id, d.edge, f, sourceOf);
         const mine = next.clips.find((k) => k.id === d.id)!;
         during(next);
-        if (next.joined && !c.lane && d.edge === 'in') this.scroll = this.toScroll = this.scroll - (mine.in - now.in) / s.rate;
+        if (next.joined && !c.lane && d.edge === 'in') this.scroll = this.toScroll = this.scroll - (mine.in - now.in) / E.rateOf(c, sourceOf);
         this.edgeOut(x);
         useEditor.setState({ peek: { src: c.src, time: Math.max(0, d.edge === 'in' ? mine.in : mine.out - 1) / s.rate } });
         return;
@@ -514,7 +514,7 @@ export class Timeline {
         const c = base.clips.find((k) => k.id === d.id);
         if (!c) return;
         const { rate } = sourceOf(c.src);
-        const next = E.slipClip(base, d.id, (d.t - t) * rate, sourceOf);
+        const next = E.slipClip(base, d.id, (d.t - t) * E.rateOf(c, sourceOf), sourceOf);
         during(next);
         useEditor.setState({ peek: { src: c.src, time: next.clips.find((k) => k.id === d.id)!.in / rate } });
         return;
@@ -579,8 +579,9 @@ export class Timeline {
         for (const c of rest) {
           if (a < c.at || a > E.endOf(c, sourceOf)) continue;
           const s = sourceOf(c.src);
-          const line = E.linesNear(s, a - c.at + c.in / s.rate, reach);
-          if (line !== null) spots.push(c.at + line - c.in / s.rate);
+          const speed = E.speedOf(c);
+          const line = E.linesNear(s, (a - c.at) * speed + c.in / s.rate, reach * speed);
+          if (line !== null) spots.push(c.at + (line - c.in / s.rate) / speed);
         }
       }
       let pull = 0;
@@ -762,8 +763,9 @@ export class Timeline {
     if (!c || !v) return;
     const src = sourceOf(c.src);
     const whole: E.Clip = { ...c, in: 0, out: src.frames, fadeIn: 0, fadeOut: 0 };
-    const a = this.x(v.at) - (c.in / src.rate) * this.zoom;
-    const wide = (src.frames / src.rate) * this.zoom;
+    const rate = E.rateOf(c, sourceOf);
+    const a = this.x(v.at) - (c.in / rate) * this.zoom;
+    const wide = (src.frames / rate) * this.zoom;
     const { y, h } = this.row(v.lane);
     const TITLE = this.title;
     if (a > w || a + wide < 0 || (c.in === 0 && c.out === src.frames)) return;
@@ -821,7 +823,7 @@ export class Timeline {
     const { y: top, h: tall } = this.row(lane);
     const TITLE = this.title;
     const a = this.x(at);
-    const long = ((c.out - c.in) / s.rate) * this.zoom;
+    const long = ((c.out - c.in) / (s.rate * E.speedOf(c))) * this.zoom;
     if (a > w || a + long < 0) return;
     // A thin line between clips that touch.
     const wide = Math.max(2, long - 1);
@@ -885,7 +887,7 @@ export class Timeline {
       }
       g.fillStyle = 'rgba(0,0,0,0.82)';
       g.font = `11px ${fonts.semibold}`;
-      g.fillText(`${c.muted ? 'Muted · ' : ''}${c.name || s.name}`, from > a + 46 ? from + 6 : a + (TITLE > 15 ? 47 : 21), mid);
+      g.fillText(`${c.muted ? 'Muted · ' : ''}${c.speed ? `${speedText(c.speed)} · ` : ''}${c.name || s.name}`, from > a + 46 ? from + 6 : a + (TITLE > 15 ? 47 : 21), mid);
     } else if (n && wide > 14) {
       g.font = `10px ${fonts.bold}`;
       g.textAlign = 'center';
@@ -918,12 +920,14 @@ export class Timeline {
   private bars(c: E.Clip, s: Source, a: number, wide: number, y: number, h: number) {
     const { g, w } = this;
     const grid = gridOf(s.timed);
-    const pos = (t: number) => a + (t - c.in / s.rate) * this.zoom;
+    // Pixels for a second of the file.
+    const zoom = this.zoom / E.speedOf(c);
+    const pos = (t: number) => a + (t - c.in / s.rate) * zoom;
     if (grid) {
-      const px = grid.bar * this.zoom;
+      const px = grid.bar * zoom;
       let every = 1;
       while (px * every < 22) every *= every === 1 ? 4 : 2;
-      const from = (Math.max(0, -a) / this.zoom + c.in / s.rate - grid.start) / grid.bar;
+      const from = (Math.max(0, -a) / zoom + c.in / s.rate - grid.start) / grid.bar;
       for (let b = Math.floor(from / every) * every; ; b += every) {
         const x = pos(barStart(grid, b + 1));
         if (x > Math.min(w, a + wide)) break;
@@ -957,13 +961,14 @@ export class Timeline {
     const { g, w, dpr } = this;
     const mid = y + h / 2;
     const half = h / 2;
-    const perPx = s.rate / this.zoom / dpr;
+    const rate = s.rate * E.speedOf(c);
+    const perPx = rate / this.zoom / dpr;
     const from = Math.max(0, Math.floor(Math.max(a, 0) * dpr));
     const to = Math.min(Math.ceil(w * dpr), Math.ceil((a + wide) * dpr));
-    const frameAt = (px: number) => c.in + (px / dpr - a) * (s.rate / this.zoom);
+    const frameAt = (px: number) => c.in + (px / dpr - a) * (rate / this.zoom);
     const loud = (f: number) => {
-      const t = (f - c.in) / s.rate;
-      const left = (c.out - f) / s.rate;
+      const t = (f - c.in) / rate;
+      const left = (c.out - f) / rate;
       return c.gain * Math.min(1, c.fadeIn ? Math.max(0, t / c.fadeIn) : 1, c.fadeOut ? Math.max(0, left / c.fadeOut) : 1);
     };
     g.fillStyle = rgba(tint, 0.95);
@@ -979,7 +984,7 @@ export class Timeline {
       const f1 = Math.min(c.out - 1, Math.ceil(frameAt(to)) + 1);
       for (let f = f0; f <= f1; f++) {
         const v = chs.length > 1 ? (chs[0]![f]! + chs[1]![f]!) / 2 : chs[0]![f]!;
-        g.lineTo(a + ((f - c.in) / s.rate) * this.zoom, mid - clamp(v * loud(f), -1, 1) * half);
+        g.lineTo(a + ((f - c.in) / rate) * this.zoom, mid - clamp(v * loud(f), -1, 1) * half);
       }
       g.stroke();
       return;
@@ -1051,13 +1056,13 @@ export class Timeline {
   /** Where the slice tool would cut. */
   private knife(c: E.Clip) {
     const { g } = this;
-    const s = sourceOf(c.src);
+    const rate = E.rateOf(c, sourceOf);
     const f = cutFrame(c, this.t(this.mouse!.x), this.mouse!.alt ? 0 : PULL / this.zoom, position());
-    const x = Math.round(this.x(c.at + (f - c.in) / s.rate));
+    const x = Math.round(this.x(c.at + (f - c.in) / rate));
     const { y, h } = this.row(E.laneOf(c));
     g.fillStyle = colors.on;
     g.fillRect(x, y - 4, 1.5, h + 8);
-    const label = clock(c.at + (f - c.in) / s.rate, 3);
+    const label = clock(c.at + (f - c.in) / rate, 3);
     g.font = `10.5px ${fonts.semibold}`;
     const wide = g.measureText(label).width + 12;
     const lx = clamp(x + 6, 4, this.w - wide - 4);

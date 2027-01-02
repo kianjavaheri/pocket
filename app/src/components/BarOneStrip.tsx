@@ -91,8 +91,8 @@ function Pill({ label, hint = '', main, plain, disabled, onPress }: { label: str
   );
 }
 
-/** A millisecond at a time; held down it keeps going, faster and faster. */
-function Nudge({ label, onStep, children }: { label: string; onStep: () => void; children: ReactNode }) {
+/** A little at a time; held down it keeps going, faster and faster. */
+export function Nudge({ label, onStep, children }: { label: string; onStep: () => void; children: ReactNode }) {
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const step = useRef(onStep);
   useEffect(() => {

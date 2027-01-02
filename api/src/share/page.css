@@ -9,12 +9,12 @@ a { color: inherit; text-decoration: none; }
 .in { width: 100%; max-width: 1180px; margin: 0 auto; padding: 0 36px; }
 
 /* The top has the color of the cover, gone before the waveform, like a song's page in the app (desktop/coverColor.ts). */
-.top { min-height: 340px; display: flex; flex-direction: column; background: linear-gradient(color-mix(in srgb, var(--c) 74%, var(--bg)), color-mix(in srgb, var(--c) 58%, var(--bg)) 42%, color-mix(in srgb, var(--c) 51%, var(--bg)) 54%, color-mix(in srgb, var(--c) 39%, var(--bg)) 65%, color-mix(in srgb, var(--c) 23%, var(--bg)) 77%, color-mix(in srgb, var(--c) 8%, var(--bg)) 88%, color-mix(in srgb, var(--c) 1.5%, var(--bg)) 95%, var(--bg)); }
+.top { min-height: 340px; display: flex; flex-direction: column; background: linear-gradient(color-mix(in srgb, var(--c) 74%, var(--bg)), color-mix(in srgb, var(--c) 60%, var(--bg)) calc(100% - 200px), color-mix(in srgb, var(--c) 52%, var(--bg)) calc(100% - 120px), color-mix(in srgb, var(--c) 47%, var(--bg)) calc(100% - 88px), color-mix(in srgb, var(--c) 37%, var(--bg)) calc(100% - 64px), color-mix(in srgb, var(--c) 20%, var(--bg)) calc(100% - 40px), color-mix(in srgb, var(--c) 5%, var(--bg)) calc(100% - 18px), var(--bg)); }
 .top > .in:first-child { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 20px; padding-top: 22px; }
 .sent { font-size: 13px; color: rgba(255, 255, 255, .82); }
 .sent b { font-weight: 600; color: #fff; }
 .brand { font-weight: 650; font-size: 14px; color: rgba(255, 255, 255, .82); }
-.hero { flex: 1; display: flex; gap: 24px; align-items: flex-end; padding-top: 28px; padding-bottom: 28px; }
+.hero { flex: 1; display: flex; gap: 24px; align-items: flex-end; padding-top: 28px; padding-bottom: 46px; }
 .art { width: 208px; height: 208px; border-radius: 10px; object-fit: cover; flex: none; background: var(--bg); box-shadow: 0 0 0 1px rgba(255, 255, 255, .08); }
 .mono { display: grid; place-items: center; font-weight: 650; font-size: 92px; line-height: 1; }
 .about { min-width: 0; flex: 1; }
@@ -34,7 +34,7 @@ h1 { font-size: 40px; font-weight: 700; letter-spacing: -.035em; line-height: 1.
 .btn svg { width: 14px; height: 14px; }
 
 .band { padding: 18px 0 2px; }
-.tools { display: flex; align-items: center; gap: 10px; min-height: 30px; margin-bottom: 12px; flex-wrap: wrap; }
+.tools { position: relative; display: flex; align-items: center; gap: 10px; min-height: 30px; margin-bottom: 12px; flex-wrap: wrap; }
 .ab { display: flex; border-radius: 15px; background: rgba(255, 255, 255, .06); }
 .ab button { height: 30px; padding: 0 14px; border-radius: 15px; font-weight: 600; font-size: 13px; color: rgba(255, 255, 255, .82); display: flex; align-items: center; gap: 6px; max-width: 40vw; }
 .ab button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -48,10 +48,41 @@ h1 { font-size: 40px; font-weight: 700; letter-spacing: -.035em; line-height: 1.
 .tool svg { width: 16px; height: 16px; }
 .tool[aria-pressed=true] { color: var(--on); }
 #zoom[aria-pressed=true] { color: #fff; }
-#zoom, #part { font-variant-numeric: tabular-nums; }
+#zoom, #part, #speed { font-variant-numeric: tabular-nums; }
 /* As wide whatever they say, so what's beside them stays where it is. */
 #zoom span { min-width: 37px; text-align: left; }
 #part[aria-pressed=true] span { min-width: 72px; text-align: left; }
+#speed span { min-width: 40px; text-align: left; }
+.pop { position: absolute; z-index: 5; width: 272px; max-width: 100%; padding: 12px 14px 14px; border-radius: 12px; background: var(--surface); box-shadow: 0 0 0 1px rgba(255, 255, 255, .1), 0 14px 40px rgba(0, 0, 0, .55); }
+.pop .big { display: flex; align-items: center; gap: 10px; }
+.pop .whole { margin-right: auto; }
+.pop label { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--dim); }
+.pop label[hidden] { display: none; }
+.pop label input { flex: none; width: 52px; height: 28px; border-radius: 8px; background: rgba(255, 255, 255, .07); font-size: 13px; font-weight: 550; text-align: center; color: var(--text); font-variant-numeric: tabular-nums; }
+.pop .big b { font-size: 21px; line-height: 28px; letter-spacing: -.025em; font-variant-numeric: tabular-nums; }
+.pop .big.on b { color: var(--on); }
+.pop .big span { display: flex; border-radius: 15px; background: rgba(255, 255, 255, .07); }
+.pop .big span button { width: 32px; height: 28px; display: grid; place-items: center; touch-action: manipulation; }
+.pop .big span button:hover { color: #fff; }
+.pop svg { width: 14px; height: 14px; }
+.pop p, .pop small { font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.pop input[type=range] { display: block; width: 100%; margin-top: 9px; }
+.ticks { display: flex; justify-content: space-between; margin-top: 1px; font-size: 11px; color: var(--dim); }
+.ticks button:hover { color: var(--text); }
+.keep { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; font-size: 13px; font-weight: 550; }
+.keep small { display: block; font-weight: 400; }
+.keep button { flex: none; position: relative; width: 34px; height: 20px; border-radius: 10px; background: rgba(255, 255, 255, .16); transition: background .15s; }
+.keep button::after { content: ""; position: absolute; left: 2px; top: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .15s; }
+.keep button[aria-checked=true] { background: #34C759; }
+.keep button[aria-checked=true]::after { transform: translateX(14px); }
+/* On a screen you touch: out, how close it is (a tap goes back to the whole song), and in. */
+.step { display: none; align-items: center; border-radius: 16px; background: rgba(255, 255, 255, .08); }
+.step button { width: 38px; height: 32px; display: grid; place-items: center; font-weight: 550; font-size: 13px; font-variant-numeric: tabular-nums; touch-action: manipulation; }
+.step button:nth-child(2) { width: 42px; }
+.step button:disabled { cursor: default; }
+.step button:disabled:not(:nth-child(2)) { opacity: .3; }
+.step button:nth-child(2):disabled { color: rgba(255, 255, 255, .7); }
+.step svg { width: 16px; height: 16px; }
 .away { visibility: hidden; }
 .end { margin-left: auto; display: flex; align-items: center; gap: 16px; }
 .vol { display: flex; align-items: center; gap: 3px; }
@@ -100,6 +131,7 @@ h2 span { color: var(--faint); margin-left: 6px; }
 
 .write { border-radius: 12px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--border); padding: 5px 6px 5px 14px; }
 .write:focus-within { box-shadow: inset 0 0 0 1px #3A3A40; }
+.here { margin-top: 10px; }
 .line { display: flex; align-items: center; gap: 10px; }
 .write .at { color: var(--on); font-weight: 600; font-size: 13px; font-variant-numeric: tabular-nums; flex: none; }
 input, input:focus-visible { outline: 0; }
@@ -112,9 +144,10 @@ input::placeholder { color: var(--faint); }
 .as { font-size: 12px; color: var(--faint); margin: 7px 2px 0; }
 .as button { color: var(--dim); font-weight: 550; }
 .as button:hover { color: var(--text); }
-.none { color: var(--faint); font-size: 13.5px; margin-top: 16px; }
+.none { color: var(--faint); font-size: 13.5px; }
 
 .thread { padding: 14px 0 12px; border-bottom: 1px solid var(--border); }
+.thread:first-child { padding-top: 0; }
 .thread:last-child { border-bottom: 0; }
 .note { display: flex; gap: 11px; }
 .face { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-weight: 650; font-size: 12px; flex: none; }
@@ -160,9 +193,13 @@ input::placeholder { color: var(--faint); }
 	.songs { order: -1; }
 	.general { order: 1; }
 }
+@media (max-width: 560px), (pointer: coarse) {
+	.step { display: flex; }
+	#zoom { display: none; }
+}
 @media (max-width: 560px) {
 	.top { min-height: 0; }
-	.hero { flex-direction: column; align-items: flex-start; gap: 18px; padding-top: 24px; padding-bottom: 22px; }
+	.hero { flex-direction: column; align-items: flex-start; gap: 18px; padding-top: 24px; padding-bottom: 40px; }
 	.hero > .art { width: 156px; height: 156px; }
 	.hero > .mono { font-size: 68px; }
 	.about { width: 100%; }
@@ -170,8 +207,18 @@ input::placeholder { color: var(--faint); }
 	canvas { height: 76px; }
 	/* Any smaller and iPhones zoom in on it. */
 	input { font-size: 16px; }
-	.tools { column-gap: 14px; }
-	.end { margin-left: 0; width: 100%; justify-content: space-between; }
-	.vol[hidden] + .time { margin-left: auto; }
+	/* Two rows: what it plays, and then how close up it is with the time. */
+	.tools { column-gap: 10px; }
+	/* The speed's icon or how fast, as wide as each other, and not the word: with a part looped this row is full. */
+	#speed { width: 46px; justify-content: center; }
+	#speed[aria-pressed=false] span, #speed[aria-pressed=true] svg { display: none; }
+	#speed span { min-width: 0; }
+	.tools::after { content: ""; order: 1; flex-basis: 100%; margin-top: -10px; }
+	.end { display: contents; }
+	#step, #follow { order: 2; }
+	.time { order: 3; margin-left: auto; }
+	/* (Phones have buttons for it.) */
+	#level { display: none; }
 }
+@media (max-width: 385px) { #repeat span { display: none; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

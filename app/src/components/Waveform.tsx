@@ -45,7 +45,6 @@ export interface WaveMark {
  */
 export function Waveform({
   peaks,
-  progress,
   at,
   onSeek,
   onScrub,
@@ -62,8 +61,7 @@ export function Waveform({
   wide,
 }: {
   peaks: ArrayLike<number> | null;
-  progress: number; // 0..1
-  /** The same of all of the song, gliding (glide.ts), and where the finger is while there's one: for the ball on the line. */
+  /** Where the song is, 0 to 1 of all of it, gliding (glide.ts), and where the finger is while there's one. */
   at: SharedValue<number>;
   onSeek?: (fraction: number) => void;
   /** Where the finger is while scrubbing (for a live time readout); null once it's let go. */
@@ -211,7 +209,6 @@ export function Waveform({
   /** A line goes in the gap in front of the bar that starts there. */
   const before = (line ? 0 : (pitch - SLOT) / 2) + 0.5;
 
-  const shown = drag ?? progress;
   const close = part !== WHOLE;
   const inside = (f: number) => f >= -0.002 && f <= 1.002;
   const frac = (e: GestureResponderEvent) => clamp01((e.nativeEvent.pageX - x0.current) / Math.max(1, width));
@@ -241,9 +238,9 @@ export function Waveform({
       {line ? <SeekLine at={at} width={width} active={drag != null} loop={loop} /> : null}
       {line ? null : (
         <View pointerEvents="none" style={{ flex: 1, overflow: close ? 'hidden' : 'visible' }}>
-          {/* Close up the song goes through each bar slowly enough to see: there it's filled as it plays, not one bar at a time. */}
-          <Bars slots={slots} pitch={pitch} width={width} height={height} from={loop?.start} to={loop?.end} played={close ? 0 : shown} />
-          {close && width > 0 ? <Played at={at} part={part} width={width} height={height} slots={slots} pitch={pitch} from={loop?.start} to={loop?.end} /> : null}
+          {/* Each little bar is filled as the song goes through it, not all at once. */}
+          <Bars slots={slots} pitch={pitch} width={width} height={height} from={loop?.start} to={loop?.end} />
+          {width > 0 ? <Played at={at} part={part} width={width} height={height} slots={slots} pitch={pitch} from={loop?.start} to={loop?.end} /> : null}
         </View>
       )}
       {lines.map((f, i) => (
@@ -286,8 +283,8 @@ export function Waveform({
   return native ? <GestureDetector gesture={fingers}>{view}</GestureDetector> : view;
 }
 
-/** The waveform itself. `from` and `to`: the loop. `played`: up to where it's bright. `lit`: only what plays, all of it bright. */
-const Bars = memo(function Bars({ slots, pitch, width, height, from, to, played, lit }: { slots: Slots['slots']; pitch: number; width: number; height: number; from?: number; to?: number; played: number; lit?: boolean }) {
+/** The waveform itself. `from` and `to`: the loop. `lit`: only what plays, all of it bright. */
+export const Bars = memo(function Bars({ slots, pitch, width, height, from, to, lit }: { slots: Slots['slots']; pitch: number; width: number; height: number; from?: number; to?: number; lit?: boolean }) {
   return (
     <View style={{ height, flexDirection: 'row', alignItems: 'center', gap: pitch - SLOT, marginLeft: slots[0]?.x ?? 0 }}>
       {slots.map(({ x, v }, i) => {
@@ -302,7 +299,7 @@ const Bars = memo(function Bars({ slots, pitch, width, height, from, to, played,
               height: Math.max(2, v * height),
               borderRadius: SLOT / 2,
               // Outside of the loop nothing plays: the same on both sides, whether it's been played or not.
-              backgroundColor: (lit || x / width < played) && !outside ? colors.accent : '#3A3936',
+              backgroundColor: lit && !outside ? colors.accent : '#3A3936',
               opacity: outside ? (lit ? 0 : 0.35) : 1,
             }}
           />
@@ -317,7 +314,7 @@ export function putAt(el: unknown, x: number) {
   if (web && el) (el as HTMLElement).style.transform = `translateX(${x}px)`;
 }
 
-/** Zoomed in: the bright part and a line at its end, gliding. A window that moves over it, and what's in it the other way. */
+/** What has been played: bright, gliding, and zoomed in with a line at its end. A window that moves over it, and what's in it the other way. */
 function Played({ at, part, width, height, ...bars }: { at: SharedValue<number>; part: Part; width: number; height: number; slots: Slots['slots']; pitch: number; from?: number; to?: number }) {
   const fixed = useFixedPoint(part);
   /** All of the song this close up. */
@@ -343,10 +340,10 @@ function Played({ at, part, width, height, ...bars }: { at: SharedValue<number>;
     <>
       <Animated.View ref={a} style={[{ position: 'absolute', left: off - long, top: 0, width: long, height, overflow: 'hidden' }, open]}>
         <Animated.View ref={b} style={[{ position: 'absolute', left: long - off, top: 0, width, height }, back]}>
-          <Bars {...bars} width={width} height={height} played={1} lit />
+          <Bars {...bars} width={width} height={height} lit />
         </Animated.View>
       </Animated.View>
-      <Animated.View ref={c} style={[{ position: 'absolute', left: off - 0.75, top: 0, bottom: 0, width: 1.5, backgroundColor: colors.accent }, line]} />
+      {part === WHOLE ? null : <Animated.View ref={c} style={[{ position: 'absolute', left: off - 0.75, top: 0, bottom: 0, width: 1.5, backgroundColor: colors.accent }, line]} />}
     </>
   );
 }

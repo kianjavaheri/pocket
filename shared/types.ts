@@ -58,6 +58,8 @@ export interface TrackVersion {
 	bars?: BarInfo | null;
 	/** On a stem's file: the version of the song its owner said it was made for. Read `versionOfStem` (stemVersions.ts). */
 	madeFor?: string | null;
+	/** What's special about it (see VERSION_FLARES). Missing: from a server that doesn't know them. */
+	flares?: VersionFlare[];
 	createdAt: number;
 	/** Signed, expiring URL that streams/downloads this version (supports Range). */
 	url: string;
@@ -66,11 +68,22 @@ export interface TrackVersion {
 /** Short enough to go on a button. */
 export const MAX_VERSION_LABEL = 12;
 export const MAX_VERSION_NAME = 120;
+/** Shown as a small icon by a version's number, so that it doesn't have to be in its name. `has`: in a menu, `said`: in a line of text. */
+export const VERSION_FLARES = [{ id: "vocals", label: "Vocals", has: "Has vocals", said: "with vocals" }] as const;
+export type VersionFlare = (typeof VERSION_FLARES)[number]["id"];
+/** The ones that are known here, always in the same order. */
+export const flaresOf = (v: Pick<TrackVersion, "flares"> | null | undefined): VersionFlare[] => VERSION_FLARES.filter((f) => v?.flares?.includes(f.id)).map((f) => f.id);
+const flaresSaid = (v: Pick<TrackVersion, "flares">) => VERSION_FLARES.filter((f) => v.flares?.includes(f.id)).map((f) => ` ${f.said}`).join("");
+
 type Named = Pick<TrackVersion, "versionNumber" | "label">;
 /** On a button: "v6", or what the owner calls it. */
 export const versionTag = (v: Named) => v.label || `v${v.versionNumber}`;
-/** In a line of text: "Version 6", or what the owner calls it. */
-export const versionTitle = (v: Named) => v.label || `Version ${v.versionNumber}`;
+/** The same where its flares can't be shown: "v6 with vocals". */
+export const versionTagSaid = (v: Named & Pick<TrackVersion, "flares">) => versionTag(v) + flaresSaid(v);
+/** "Version 6", or what the owner calls it. For where its flares are shown beside it. */
+export const versionName = (v: Named) => v.label || `Version ${v.versionNumber}`;
+/** In a line of text: "Version 6 with vocals". */
+export const versionTitle = (v: Named & Pick<TrackVersion, "flares">) => versionName(v) + flaresSaid(v);
 /** The file it came from, or what the owner calls that. */
 export const versionFile = (v: Pick<TrackVersion, "filename" | "name">) => v.name || v.filename;
 
@@ -267,6 +280,8 @@ export interface Track {
 	vocalist?: string | null;
 	/** What's known about the samples in it: where they're from, whether they're cleared. */
 	samples?: string | null;
+	/** When it was made a favorite. Missing from older servers. */
+	favoriteAt?: number | null;
 	/** Set on stems: the song this is a part of. Stems stay out of the main track list. */
 	parentId: string | null;
 	/** Only in the apps: the name of the device it's on, when that's another one. It can't be played here. */
@@ -347,6 +362,8 @@ export interface FolderMap {
 /** Comments from shared links. Newer than `seenAt`: not looked at yet. */
 export interface CommentNews {
 	items: Note[];
+	/** What they started or answered: every comment in those conversations, yours too. Missing: from an older server. */
+	threads?: Note[];
 	seenAt: number;
 }
 
@@ -499,6 +516,8 @@ export interface MediaUrl {
 export interface PublicShare {
 	kind: "track" | "pack";
 	title: string;
+	/** The picture that was chosen for the collection. Null: the songs' own. */
+	coverUrl: string | null;
 	/** Who made the link. That needn't be who made the music: see `producer`. */
 	ownerName: string;
 	createdAt: number;

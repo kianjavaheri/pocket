@@ -35,7 +35,7 @@ function find(edit: E.Edit): EditGrid | null {
   if (g) return { ...g, beats: all.beats };
   for (const c of [...edit.clips].sort((a, b) => E.laneOf(a) - E.laneOf(b) || a.at - b.at)) {
     const { rate, timed } = sourceOf(c.src);
-    const bars = cutBars(timed, c.in / rate, c.out / rate);
+    const bars = E.barsAt(cutBars(timed, c.in / rate, c.out / rate), E.speedOf(c));
     const own = bars && gridOf({ bpm: bars.bpm, bpmManual: false, bars });
     if (own) return { start: own.start + c.at, bar: own.bar, beats: bars.beats };
   }

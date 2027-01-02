@@ -495,7 +495,7 @@ function GhostRow({ first, onPress }: { first: boolean; onPress: () => void }) {
         title: 'Add a point',
       })}
       style={[styles.bulletRow, styles.editRow, { cursor: 'default' as 'auto' }, hover && { backgroundColor: colors.hover }]}>
-      <View style={[styles.dot, { backgroundColor: hover ? colors.textDim : colors.textFaint }]} />
+      <View style={[styles.dot, styles.dotOn, { backgroundColor: hover ? colors.textDim : colors.textFaint }]} />
       <Text style={[styles.ghostText, { color: hover ? colors.textDim : colors.textFaint, opacity: first || hover ? 1 : 0 }]}>
         {first ? 'A point to remember…' : 'Add a point'}
       </Text>
@@ -526,13 +526,13 @@ const styles = StyleSheet.create({
   areaPlain: { height: 'auto', minHeight: 44, fieldSizing: 'content', resize: 'none', paddingTop: 0, paddingBottom: 0, paddingHorizontal: 0, backgroundColor: 'transparent', borderWidth: 0, borderRadius: 0, fontSize: 13.5, lineHeight: 21 } as object,
   list: web ? { minHeight: 132, gap: 1, marginHorizontal: -8 } : { padding: 6, borderRadius: 12, backgroundColor: colors.surface },
   editRow: { alignItems: 'center', minHeight: web ? 30 : 38, paddingLeft: 10, paddingRight: 4, paddingVertical: web ? 5 : 8, borderRadius: 6 },
-  dotOn: { backgroundColor: colors.text, marginTop: 0, alignSelf: 'flex-start', top: web ? 7 : 8.5 },
+  dotOn: { backgroundColor: colors.text, alignSelf: 'flex-start', top: web ? 7 : 8.5 },
   ghostText: { flex: 1, fontSize: web ? 13 : 15, lineHeight: web ? 19 : 22 },
   /** Takes as much room as the dot, so the words stay in line. */
   tick: { width: 5, alignSelf: 'flex-start', alignItems: 'center', overflow: 'visible', top: 2.5, left: web ? -2 : -4 },
   box: { width: web ? 14 : 18, height: web ? 14 : 18, borderRadius: 9, borderWidth: 1.5, borderColor: TODO_COLOR, alignItems: 'center', justifyContent: 'center' },
   bulletRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 9 },
-  dot: { width: 5, height: 5, borderRadius: 2.5, backgroundColor: colors.textDim, marginTop: 7.5 },
+  dot: { width: 5, height: 5, borderRadius: 2.5, backgroundColor: colors.textDim },
   bulletInput: { flex: 1, minWidth: 0, color: colors.text, fontFamily: fonts.regular, fontSize: web ? 13 : 15, lineHeight: web ? 19 : 22, padding: 0, paddingTop: 0, paddingBottom: 0, minHeight: web ? 19 : 22, borderWidth: 0 },
   segs: { flexDirection: 'row', gap: 2, padding: 2, borderRadius: web ? 7 : 9, backgroundColor: colors.surface },
   seg: { width: web ? 24 : 32, height: web ? 20 : 26, borderRadius: web ? 5 : 7, alignItems: 'center', justifyContent: 'center' },
